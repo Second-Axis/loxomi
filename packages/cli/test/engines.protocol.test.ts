@@ -1,0 +1,766 @@
+import { test, expect, spyOn } from "bun:test";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import type { Attempt } from "@secondaxis/core";
+import { Claude, nativeStep } from "../src/claude";
+import { Codex, codexWorkdir } from "../src/codex";
+import { Subscriptions } from "../src/subscriptions";
+import { Accounts } from "../src/accounts";
+
+function fixture(program: string) {
+  const root = mkdtempSync(join(tmpdir(), "loxomi-fake-"));
+  const bin = join(root, "cli");
+  writeFileSync(bin, "#!/usr/bin/env bun\nconst send = (x) => console.log(JSON.stringify(x));\n" + program, {
+    mode: 0o700,
+  });
+  const store = new Accounts(root);
+  const text: string[] = [],
+    tools: string[] = [],
+    quotas: number[] = [];
+  const turn: Attempt = {
+    account: { name: "demo", provider: "codex", tags: [] },
+    cwd: root,
+    prompt: "test",
+    instructions: "test",
+    tools: [{ name: "read", inputSchema: { type: "object" }, description: "test" }],
+    signal: AbortSignal.timeout(5000),
+    async call(c) {
+      tools.push(c.tool);
+      return "observed";
+    },
+    text(s) {
+      text.push(s);
+    },
+    usage() {},
+    quota(q) {
+      quotas.push(q.used);
+    },
+  };
+  return { bin, store, turn, text, tools, quotas };
+}
+const codexProgram = `
+let resumed = false, readOnly = false;
+for await (const line of console) {
+ const m=JSON.parse(line);
+ const reply=result=>send({id:m.id,result});
+ if (m.method==="thread/start" || m.method==="thread/resume") readOnly = m.params.sandbox==="read-only";
+ // Every turn states its shell access: none on a coordination turn, the local environment on a native one.
+ const env = m.params?.environments;
+ if (m.method==="turn/start" && !(readOnly ? Array.isArray(env) && !env.length : env?.length===1 && env[0].environmentId==="local" &&
+   Object.keys(env[0]).length===2 && require("node:fs").realpathSync(env[0].cwd)===process.cwd())) process.exit(5);
+ if (m.method==="initialize") reply({});
+ if (m.method==="account/read") reply({account:{type:"chatgpt"}});
+ if (m.method==="account/rateLimits/read") reply({rateLimits:{primary:{usedPercent:18}}});
+ if (m.method==="model/list") reply({data:[{model:"supported",isDefault:true}]});
+ if (m.method==="thread/start"){
+   if(m.params.dynamicTools.some(t=>t.deferLoading&&!t.namespace)) {
+     send({id:m.id,error:{message:"deferred dynamic tool must include a namespace"}});continue;
+   }
+   if(m.params.model==="unsupported"){send({id:m.id,error:{message:"model_not_found"}});continue;}
+   if(m.params.sandbox!=="read-only"||m.params.dynamicTools[0].name!=="loxomi_read")process.exit(2);
+   reply({model:m.params.model,thread:{id:"thread"}});
+ }
+ if (m.method==="thread/resume"){
+   if (m.params.threadId!=="thread") process.exit(3);
+   resumed = true;
+   reply({model:m.params.model,thread:{id:m.params.threadId}});
+ }
+ if (m.method==="turn/start"){
+   reply({turn:{id:"turn"}});
+   if(m.params.input[0].text==="oversized"){
+     send({method:"turn/completed",params:{threadId:"thread",turn:{
+       id:"turn",status:"failed",error:{codexErrorInfo:"contextWindowExceeded"}
+     }}});
+     continue;
+   }
+   if(resumed) send({method:"item/completed",params:{threadId:"thread",item:{type:"contextCompaction"}}});
+   send({method:"item/tool/call",id:201,params:{threadId:"thread",tool:"loxomi_read",arguments:{path:"file"},callId:"call"}});
+ }
+ if(m.id===201 && m.result) {
+   const text=(resumed?"resumed ":"")+m.result.contentItems[0].text;
+   send({method:"item/completed",params:{threadId:"thread",item:{type:"agentMessage",text}}});
+   send({method:"turn/completed",params:{threadId:"thread",turn:{id:"turn",status:"completed"}}});
+ }
+}`;
+test("Codex usage counts fresh samples once across resume and stream retries", async () => {
+  // A resume emits the previous turn's last sample before turn/start.
+  // A retry can also re-emit the same cumulative usage within the new turn.
+  const f = fixture(`
+    function sample(turnId, totalTokens) {
+      const last = { inputTokens: 200, cachedInputTokens: 150, outputTokens: 10, totalTokens: 210 };
+      const tokenUsage = { last, total: { totalTokens }, modelContextWindow: 8000 };
+      send({ method: "thread/tokenUsage/updated", params: { threadId: "thread", turnId, tokenUsage } });
+    }
+  ` + codexProgram
+    .replace('reply({model:m.params.model,thread:{id:m.params.threadId}});', '$& sample("old", 210);')
+    .replace('reply({turn:{id:"turn"}});', `
+      $&
+      sample("turn", 420);
+      sample("old", 210);
+      sample("turn", 420);
+      sample("turn", 630);
+    `));
+  const usage: unknown[] = [];
+  await new Codex(f.store, f.bin).run({ ...f.turn, resume: "thread", usage: value => usage.push(value) });
+  const entry = { inputTokens: 200, cachedInputTokens: 150, outputTokens: 10, context: 210, window: 8000 };
+  expect(usage).toEqual([entry, entry]);
+  expect(f.text).toEqual(["resumed observed"]);
+});
+
+// Simulate a quiet native tool without making a test take three minutes.
+const quietCommand = codexProgram.replace('m.params.sandbox!=="read-only"||', "").replace('reply({turn:{id:"turn"}});', `
+  reply({turn:{id:"turn"}});
+  send({method:"item/started",params:{threadId:"thread",item:{type:"commandExecution",id:"cmd"}}});
+  await Bun.sleep(150);
+  send({method:"item/completed",params:{threadId:"thread",item:{type:"commandExecution",id:"cmd"}}});
+`);
+
+test("a quiet Codex command can outlive the CLI idle timer", async () => {
+  const f = fixture(quietCommand);
+  const schedule = globalThis.setTimeout;
+  let ticks = 0;
+  let active = false;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) =>
+    active && ms === 180_000
+      ? schedule(() => { ticks++; fn(); }, 15)
+      : schedule(fn, ms, ...args)) as typeof setTimeout);
+  try {
+    f.turn.nativeTools = {
+      async confirm() { return false; },
+      trace(_, __, phase) { active = phase === "started"; },
+    };
+    expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+    expect(ticks).toBeGreaterThan(0);
+    expect(f.tools).toEqual(["read"]);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+test("owner cancellation still interrupts a quiet Codex command", async () => {
+  const f = fixture(quietCommand);
+  const cancel = new AbortController();
+  f.turn.signal = cancel.signal;
+  f.turn.nativeTools = {
+    async confirm() { return false; },
+    trace(_, __, phase) { if (phase === "started") cancel.abort(); },
+  };
+  expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("aborted");
+  expect(f.tools).toEqual([]);
+});
+
+test("Codex JSON-RPC falls back only before work, tool replies return to the same thread", async () => {
+  const f = fixture(codexProgram);
+  expect(await new Codex(f.store, f.bin, "unsupported", ["default"]).run(f.turn)).toEqual({
+    outcome: "end",
+    session: "thread",
+  });
+  expect(f.tools).toEqual(["read"]);
+  expect(f.text).toEqual(["observed"]);
+  expect(f.quotas).toEqual([18, 18]);
+});
+for (const accepted of [true, false]) {
+  test("Codex keeps tool data separate from " + (accepted ? "accepted" : "rejected") + " steering", async () => {
+    const f = fixture(codexProgram.replace("if(m.id===201 && m.result)", `
+      if(m.method==="turn/steer"){
+        if(m.params.threadId!=="thread" || m.params.expectedTurnId!=="turn" ||
+            m.params.input[0].text!=="correction") process.exit(5);
+        globalThis.sawSteer=true;
+        if (${accepted}) reply({turnId:"turn"});
+        else send({id:m.id,error:{message:"turn mismatch"}});
+      }
+      if(m.id===201 && m.result && globalThis.sawSteer)`));
+    let count = 0;
+    f.turn.previewSteering = () => ({ text: "correction", accept: () => { count++; } });
+    f.turn.call = async () => '{"answer":42}';
+    expect(await new Codex(f.store, f.bin).run(f.turn)).toEqual({ outcome: "end", session: "thread" });
+    expect(f.text).toEqual(['{"answer":42}']);
+    expect(count).toBe(accepted ? 1 : 0);
+  });
+}
+test("Codex accepts a new delegate-only thread with future owner override tools", async () => {
+  const f = fixture(codexProgram);
+  f.turn.deferredTools = [{ name: "bash", description: "shell", inputSchema: { type: "object" } }];
+  expect(await new Codex(f.store, f.bin).run(f.turn)).toEqual({ outcome: "end", session: "thread" });
+});
+
+test("Codex blocks non-subscription auth before a turn", async () => {
+  const f = fixture(codexProgram.replace('"chatgpt"', '"apiKey"'));
+  expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("auth");
+  expect(f.tools).toEqual([]);
+});
+test("Codex preserves the thread when a turn exceeds the context window", async () => {
+  const f = fixture(codexProgram);
+  const codex = new Codex(f.store, f.bin);
+  expect(await codex.run({ ...f.turn, prompt: "oversized" })).toEqual({ outcome: "context", session: "thread" });
+  expect(await codex.run({ ...f.turn, resume: "thread" }))
+    .toEqual({ outcome: "end", session: "thread" });
+  expect(f.text).toEqual(["resumed observed"]);
+});
+test("Claude Code keeps the initialized session through a context error and resumes after compaction", async () => {
+  const f = fixture(`
+    for await (const line of console) {
+      const resume = process.argv.indexOf("--resume");
+      send({type:"system",subtype:"init",session_id:"native"});
+      if (resume < 0) {
+        send({type:"result",is_error:true,result:"Prompt is too long"});
+      } else {
+        if(process.argv[resume+1]!=="native" || JSON.parse(line).session_id!=="native") process.exit(2);
+        send({type:"system",subtype:"compact_boundary",session_id:"native"});
+        send({type:"result",subtype:"success",session_id:"native",result:"ok"});
+      }
+      break;
+    }`);
+  f.store.token = async () => "dummy-value";
+  const claude = new Claude(f.store, f.bin);
+  expect(await claude.run(f.turn)).toEqual({ outcome: "context", session: "native" });
+  expect(await claude.run({ ...f.turn, resume: "native" })).toEqual({ outcome: "end", session: "native" });
+});
+test("Claude preserves the native session when the first turn is interrupted after init", async () => {
+  const f = fixture(`for await (const line of console) {
+    send({type:"system",subtype:"init",session_id:"native",model:"test"});
+    send({type:"assistant",message:{content:[]}});
+  }`);
+  f.store.token = async () => "dummy-value";
+  const stop = new AbortController();
+  const result = await new Claude(f.store, f.bin).run({
+    ...f.turn, signal: stop.signal, model: () => stop.abort(),
+  });
+  expect(result).toEqual({ outcome: "aborted", session: "native" });
+});
+test("Codex detects exhausted account before thread creation", async () => {
+  const f = fixture(codexProgram.replace("usedPercent:18", "usedPercent:100"));
+  expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("limit");
+  expect(f.tools).toEqual([]);
+});
+test("Claude stream-json only exposes authenticated Loxomi tools, scrubs token and reports limit", async () => {
+  const f = fixture(`
+    for await(const line of console){
+      if(!JSON.parse(line).message.content)process.exit(1);
+      const arg=process.argv[process.argv.indexOf("--mcp-config")+1];
+      const server=(await Bun.file(arg).json()).mcpServers.loxomi;
+      const post=(body,headers={})=>fetch(server.url,{method:"POST",headers,body:JSON.stringify({id:1,...body})});
+      if((await post({method:"tools/list"})).status!==403)process.exit(2);
+      const result=await (await post({method:"tools/call",params:{name:"read",arguments:{}}},server.headers)).json();
+      send({type:"assistant",message:{content:[{type:"text",text:result.result.content[0].text+" "+process.env.CLAUDE_CODE_OAUTH_TOKEN}]}});
+      send({type:"rate_limit_event",rate_limit_info:{status:"rejected",resetsAt:5500}});
+      send({type:"result",is_error:true,result:"usage limit"});
+      break;
+    }`);
+  f.store.token = async () => "dummy-value";
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("limit");
+  expect(f.text).toEqual(["observed [redacted]"]);
+  expect(f.tools).toEqual(["read"]);
+  expect(f.quotas).toEqual([100]);
+});
+
+test("device login, subscription detection and inference share the Loxomi-local Codex CLI", async () => {
+  const f = fixture(`
+if (process.argv.slice(2).join(" ") === "login status") {
+  console.log("Logged in using ChatGPT");
+  process.exit(0);
+}
+${codexProgram}`);
+  expect(f.store.codexBinary).toBe("codex");
+  const dir = join(f.store.root, "runtime", "node_modules", ".bin");
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(f.bin, join(dir, "codex"));
+  expect(f.store.codexBinary).toBe(join(dir, "codex"));
+  expect((await new Subscriptions(f.store).accounts()).map((a) => a.name)).toEqual(["codex-local"]);
+  expect((await new Codex(f.store).run(f.turn)).outcome).toBe("end");
+  expect(f.tools).toEqual(["read"]);
+});
+
+function benchmarkCodex(networkAccess: boolean) {
+  const f = fixture(`
+    for (const flag of ["sandbox_workspace_write.network_access=false","sandbox_workspace_write.writable_roots=[]",
+      'web_search="disabled"',"mcp_servers.demo.enabled=false","hooks","plugins","apps","memories"]) {
+      if(!process.argv.includes(flag)) process.exit(1);
+    }
+    for await (const line of console) {
+      const {method,params:p,id,result}=JSON.parse(line);
+      const reply=result=>send({id,result});
+      if(method==="initialize") reply({});
+      if(method==="account/read") reply({account:{type:"chatgpt"}});
+      if(method==="account/rateLimits/read") reply({});
+      if(method==="model/list") reply({data:[{model:"supported",isDefault:true}]});
+      if(method==="thread/start" || method==="thread/resume"){
+        if(p.sandbox!=="workspace-write" || p.approvalPolicy!=="never" || "environments" in p) process.exit(2);
+        if(method==="thread/start" && p.dynamicTools[0].name!=="loxomi_factory_task") process.exit(3);
+        if(method==="thread/resume" && p.threadId!=="thread") process.exit(4);
+        reply({model:p.model,thread:{id:"thread"},approvalPolicy:"never",
+          sandbox:{type:"workspaceWrite",networkAccess:${networkAccess},writableRoots:[]}});
+      }
+      if(method==="turn/start"){
+        reply({turn:{id:"turn"}});
+        send({method:"item/started",params:{threadId:"thread",item:{type:"fileChange",id:"file"}}});
+        send({method:"item/fileChange/requestApproval",id:200,params:{threadId:"thread",turnId:"turn",itemId:"file"}});
+      }
+      if(id===200 && result?.decision==="decline")
+        send({method:"item/tool/call",id:201,params:{threadId:"thread",tool:"loxomi_factory_task",arguments:{task:1},callId:"call"}});
+      if(id===201 && result?.success)
+        send({method:"turn/completed",params:{threadId:"thread",turn:{id:"turn",status:"completed"}}});
+    }`);
+  const home = f.store.home("demo");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "config.toml"), "[mcp_servers.demo]\nenabled=true\n");
+  const traces: string[] = [];
+  f.turn.tools = [{ name: "factory_task", description: "Queue", inputSchema: {} }];
+  f.turn.nativeTools = {
+    benchmark: true,
+    async confirm() { throw new Error("unexpected prompt"); },
+    trace(_, tool) { traces.push(tool); },
+  };
+  return { ...f, traces, codex: new Codex(f.store, f.bin) };
+}
+
+test("native Codex benchmark uses offline workspace-write on start and resume, without an approval relay", async () => {
+  const f = benchmarkCodex(false);
+  expect((await f.codex.run(f.turn)).outcome).toBe("end");
+  expect((await f.codex.run({ ...f.turn, resume: "thread" })).outcome).toBe("end");
+  expect(f.tools).toEqual(["factory_task", "factory_task"]);
+  expect(f.traces).toEqual(["codex.fileChange", "codex.fileChange"]);
+});
+
+test("native Claude benchmark keeps the CLI's coding tools, sandboxed offline, with no prompts or user settings", async () => {
+  const f = fixture(`
+for await (const line of console) {
+  send({ type: "system", subtype: "init", session_id: "s" });
+  send({ type: "result", subtype: "success", session_id: "s", result: JSON.stringify(process.argv.slice(2)) });
+  break;
+}`);
+  f.turn.account = { name: "demo", provider: "claude", tags: [] };
+  f.store.token = async () => "fake-oauth";
+  f.turn.nativeTools = { benchmark: true, async confirm() { throw new Error("unexpected prompt"); }, trace() {} };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  const args = JSON.parse(f.text.at(-1)!) as string[];
+  const flag = (name: string) => args[args.indexOf(name) + 1]!;
+  expect(flag("--tools").split(",")).toEqual(expect.arrayContaining(["Bash", "Edit", "Read", "Task", "Write"]));
+  for (const tool of ["WebFetch", "WebSearch", "SendMessage"]) expect(flag("--tools").split(",")).not.toContain(tool);
+  expect(flag("--allowedTools").split(",")).toContain("mcp__loxomi");
+  expect(flag("--permission-mode")).toBe("dontAsk");
+  expect(flag("--setting-sources")).toBe("");
+  expect(args).not.toContain("--permission-prompt-tool=stdio");
+  expect(JSON.parse(flag("--settings")).sandbox).toMatchObject({
+    enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, network: { allowedDomains: [] },
+  });
+});
+
+const claudeTurns = (events: string) => {
+  const f = fixture(`
+const done = (result) => send({ type: "result", subtype: "success", session_id: "s", result });
+const init = () => send({ type: "system", subtype: "init", session_id: "s" });
+const tasks = (...ids) => send({ type: "system", subtype: "background_tasks_changed", tasks: ids.map(task_id => ({ task_id, task_type: "local_bash" })) });
+const finished = (task_id) => send({ type: "system", subtype: "task_notification", task_id, status: "completed" });
+const tool = (id) => send({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: {} }] } });
+const toolDone = (id) => send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+for await (const line of console) {
+  init();
+  ${events}
+}`);
+  f.turn.account = { name: "demo", provider: "claude", tags: [] };
+  f.store.token = async () => "fake-oauth";
+  f.turn.nativeTools = { async confirm() { return false; }, trace() {} };
+  return f;
+};
+
+test("Claude Code stays open until its background work ends and it has answered", async () => {
+  const f = claudeTurns(`
+  tasks("one", "two"); done("waiting for both");
+  await Bun.sleep(100); finished("one"); tasks("two"); init(); done("one finished");
+  await Bun.sleep(100); finished("two"); tasks(); init(); done("both finished");`);
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(f.text).toEqual(["waiting for both", "one finished", "both finished"]);
+});
+
+test("an error Claude Code recovers from does not fail the turn, and a last one does", async () => {
+  const problem = `send({ type: "assistant", error: "invalid_request", message: { content: [{ type: "text", text: "API Error: an image was removed." }] } });`;
+  const recovered = claudeTurns(`${problem} tool("one"); toolDone("one"); done("finished anyway");`);
+  expect((await new Claude(recovered.store, recovered.bin).run(recovered.turn)).outcome).toBe("end");
+  expect(recovered.text).toEqual(["finished anyway"]);
+  // A subagent that carries on says nothing about the worker's own error.
+  const last = claudeTurns(`tool("one"); toolDone("one"); ${problem}
+  send({ type: "assistant", parent_tool_use_id: "sub", message: { content: [{ type: "text", text: "still here" }] } }); done("");`);
+  await expect(new Claude(last.store, last.bin).run(last.turn)).rejects.toThrow("failed turn");
+});
+
+test("a Claude turn that only waits for its background work shows an open background call", async () => {
+  const f = claudeTurns(`
+  tool("cmd"); toolDone("cmd"); tasks("one"); done("waiting");
+  await Bun.sleep(50); finished("one"); tasks(); init(); done("finished");`);
+  const trace: string[] = [];
+  f.turn.nativeTools = { async confirm() { return false; }, trace(_id, tool, phase) { trace.push(tool + " " + phase); } };
+  await new Claude(f.store, f.bin).run(f.turn);
+  expect(trace).toEqual(["claude.Bash started", "claude.Bash completed", "claude.background started", "claude.background completed"]);
+});
+
+test("a Claude call is described by its file name or its own short description, never by a command, path or content", () => {
+  expect(nativeStep("Bash", { command: "curl -H 'token: abc'", description: "Check the\n  health page" })).toBe("Check the health page");
+  expect(nativeStep("Bash", { command: "ls" })).toBe("");
+  expect(nativeStep("Edit", { file_path: "/Users/someone/work/app/page.tsx", old_string: "a", new_string: "b" })).toBe("Edit page.tsx");
+  expect(nativeStep("Read", {})).toBe("");
+  // Another server's tool may use the same field for content.
+  expect(nativeStep("mcp__tickets__create", { description: "Customer data" })).toBe("");
+  expect(nativeStep("Agent", { description: "x".repeat(500), prompt: "p" })).toHaveLength(120);
+});
+
+test("background work that ends during a Claude turn keeps the follow-up turn, and ends cleanly without one", async () => {
+  const followed = claudeTurns(`tasks("one"); finished("one"); tasks(); done("first"); await Bun.sleep(100); init(); done("second");`);
+  const alone = claudeTurns(`tasks("one"); finished("one"); tasks(); done("only");`);
+  const [a, b] = await Promise.all([followed, alone].map(f => new Claude(f.store, f.bin).run(f.turn)));
+  expect([a!.outcome, b!.outcome]).toEqual(["end", "end"]);
+  expect(followed.text).toEqual(["first", "second"]);
+  expect(alone.text).toEqual(["only"]);
+});
+
+test("a background task that is stopped ends the turn, even with other events after the answer", async () => {
+  const f = claudeTurns(`tasks("one"); done("only"); await Bun.sleep(50); tasks(); send({ type: "system", subtype: "task_updated" }); await Bun.sleep(60_000);`);
+  f.turn.signal = AbortSignal.timeout(15_000);
+  const started = Date.now();
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(f.text).toEqual(["only"]);
+}, 20_000);
+
+/** A fake Claude Code that echoes a message when it reads it, like the real one. The program runs once per stdin line. */
+const claudeSteering = (program: string) => {
+  const f = fixture(`
+if (process.argv.includes("--version")) { console.log("2.1.346 (Claude Code)"); process.exit(0); }
+if (!process.argv.includes("--replay-user-messages")) process.exit(4);
+const done = (result) => send({ type: "result", subtype: "success", session_id: "s", result });
+const init = () => send({ type: "system", subtype: "init", session_id: "s" });
+const tool = (id) => send({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: {} }] } });
+const toolDone = (id) => send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+const read = (m) => send({ ...m, isReplay: true });
+const said = (m) => m.message.content + (m.isSynthetic ? " (from the Queue)" : "");
+let n = 0;
+for await (const line of console) {
+  const m = JSON.parse(line);
+  ${program}
+}`);
+  f.turn.account = { name: "demo", provider: "claude", tags: [] };
+  f.store.token = async () => "fake-oauth";
+  const pending: { text: string; wake?: true }[] = [], consumed: string[] = [];
+  let notify: (() => void) | undefined, detached = 0;
+  f.turn.onSteering = fn => { notify = fn; return () => { notify = undefined; detached++; }; };
+  f.turn.previewSteering = () => {
+    const batch = pending[0];
+    return batch && { ...batch, accept: () => { expect(pending.shift()).toBe(batch); consumed.push(batch.text); } };
+  };
+  const message = (text: string, wake?: true) => { pending.push({ text, ...(wake ? { wake } : {}) }); notify?.(); };
+  return { ...f, pending, consumed, message, detached: () => detached, listening: () => !!notify };
+};
+
+test("a message reaches Claude Code during a running command, once, and later ones follow in order", async () => {
+  // The command only ends after the first message has arrived.
+  const f = claudeSteering(`
+  n++;
+  if (n === 1) { init(); tool("cmd"); }
+  if (n === 2) { toolDone("cmd"); read(m); tool("next"); }
+  if (n === 3) { toolDone("next"); read(m); done("saw " + said(m)); }`);
+  let sent = false;
+  f.turn.nativeTools = { async confirm() { return false; }, trace(id, _, phase) {
+    if (id !== "cmd" || phase !== "started" || sent) return;
+    sent = true;
+    f.message("first");
+    f.message("second", true);
+    expect(f.consumed).toEqual([]);
+  } };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(f.consumed).toEqual(["first", "second"]);
+  expect(f.text).toEqual(["saw second (from the Queue)"]);
+  expect([f.detached(), f.listening()]).toEqual([1, false]);
+});
+
+test("a message that arrives as Claude Code finishes gets one more turn", async () => {
+  const f = claudeSteering(`
+  n++;
+  if (n === 1) { init(); tool("cmd"); }
+  if (n === 2) { toolDone("cmd"); done("first answer"); await Bun.sleep(100); init(); read(m); done("saw " + said(m)); }`);
+  f.turn.nativeTools = { async confirm() { return false; }, trace(_, __, phase) { if (phase === "started") f.message("late"); } };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(f.text).toEqual(["first answer", "saw late"]);
+  expect(f.consumed).toEqual(["late"]);
+});
+
+// The order Claude Code 2.1.346 really uses. A message from the host that gets its own turn has no echo,
+// and every message is reported as completed after the result.
+test("a wake that arrives as Claude Code finishes is consumed, and the turn ends without waiting", async () => {
+  const f = claudeSteering(`
+  const life = (state) => send({ type: "command_lifecycle", command_uuid: m.uuid, state, uuid: "event", session_id: "s" });
+  n++;
+  if (n === 1) { init(); tool("cmd"); }
+  if (n > 1) life("queued");
+  if (n === 2) { toolDone("cmd"); done("first answer"); }
+  if (n > 1) { life("started"); init(); done("saw " + said(m)); life("completed"); }`);
+  f.turn.nativeTools = { async confirm() { return false; }, trace(_, __, phase) {
+    if (phase !== "started") return;
+    f.message("one", true);
+    f.message("two", true);
+  } };
+  const started = Date.now();
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(f.text).toEqual(["first answer", "saw one (from the Queue)", "saw two (from the Queue)"]);
+  expect(f.consumed).toEqual(["one", "two"]);
+  expect(f.pending).toEqual([]);
+});
+
+test("a message Claude Code never reads stays queued", async () => {
+  const f = claudeSteering(`
+  n++;
+  if (n === 1) { init(); tool("cmd"); }
+  if (n === 2) { read({ ...m, uuid: "another-message" }); toolDone("cmd");
+    send({ type: "result", subtype: "error", is_error: true, session_id: "s", result: "prompt is too long" }); }`);
+  f.turn.nativeTools = { async confirm() { return false; }, trace(_, __, phase) { if (phase === "started") f.message("unread"); } };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("context");
+  expect(f.consumed).toEqual([]);
+  expect(f.pending.map(p => p.text)).toEqual(["unread"]);
+});
+
+test("force-stopping a Claude Code that ignores TERM also stops its commands", async () => {
+  const mark = "64." + String(process.pid).padStart(6, "0");
+  const f = claudeTurns(`
+  process.on("SIGTERM", () => {});
+  Bun.spawn(["sleep", "${mark}"], { detached: true, stdio: ["ignore", "ignore", "ignore"] });
+  tool("cmd"); await Bun.sleep(60_000);`);
+  const running = () => Bun.spawnSync(["pgrep", "-f", "sleep " + mark]).stdout.toString().trim() !== "";
+  const cancel = new AbortController();
+  f.turn.signal = cancel.signal;
+  let before = false;
+  f.turn.nativeTools = { async confirm() { return false; }, trace() { before = running(); cancel.abort(); } };
+  await new Claude(f.store, f.bin).run(f.turn).catch(() => {});
+  expect(before).toBe(true);
+  await Bun.sleep(100);
+  expect(running()).toBe(false);
+}, 10_000);
+
+test("a quiet Claude command or background task can outlive the CLI idle timer", async () => {
+  const f = claudeTurns(`
+  tool("cmd"); await Bun.sleep(150); toolDone("cmd");
+  tasks("one"); done("waiting"); await Bun.sleep(150); finished("one"); tasks(); init(); done("finished");`);
+  const schedule = globalThis.setTimeout;
+  let ticks = 0, active = false;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) =>
+    active && ms === 180_000 ? schedule(() => { ticks++; fn(); }, 15) : schedule(fn, ms, ...args)) as typeof setTimeout);
+  try {
+    f.turn.nativeTools = { async confirm() { return false; }, trace(_, __, phase) { if (phase === "started") active = true; } };
+    expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+    expect(ticks).toBeGreaterThan(5);
+    expect(f.text).toEqual(["waiting", "finished"]);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+test("a Claude subagent's messages stay out of the worker's reply and context meter", async () => {
+  const f = claudeTurns(`
+  send({ type: "assistant", message: { content: [{ type: "text", text: "mine" }], usage: { input_tokens: 10, output_tokens: 1 } } });
+  send({ type: "assistant", parent_tool_use_id: "sub", message: { content: [{ type: "text", text: "helper" }], usage: { input_tokens: 500, output_tokens: 1 } } });
+  done("mine");`);
+  const context: number[] = [];
+  f.turn.usage = u => { context.push(u.context!); };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(f.text).toEqual(["mine"]);
+  expect(context.at(-1)).toBe(11);
+});
+
+test("the context meter uses the window of the model that answers, also while it works", async () => {
+  const f = claudeTurns(`
+  send({ type: "assistant", message: { model: "claude-opus-5-5", content: [], usage: { input_tokens: 150_000, output_tokens: 1 } } });
+  send({ type: "assistant", parent_tool_use_id: "sub", message: { model: "claude-haiku-5-5", content: [], usage: { input_tokens: 5, output_tokens: 1 } } });
+  send({ type: "result", subtype: "success", session_id: "s", result: "ok",
+    modelUsage: { "claude-haiku-5-5": { contextWindow: 200_000 }, "claude-opus-5-5": { contextWindow: 900_000 } } });`);
+  const windows: number[] = [];
+  f.turn.usage = u => { windows.push(u.window!); };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(windows).toEqual([1_000_000, 1_000_000, 900_000]);
+});
+
+test("native benchmark stops before model input when Codex reports a networked workspace", async () => {
+  const f = benchmarkCodex(true);
+  await expect(f.codex.run(f.turn)).rejects.toThrow("offline benchmark workspace");
+  expect(f.tools).toEqual([]);
+  expect(f.traces).toEqual([]);
+});
+
+for (const allow of [false, true]) {
+  test("native Codex keeps profile defaults and forwards a provider decision once, allow=" + allow, async () => {
+    const program = codexProgram.replace('m.params.sandbox!=="read-only"',
+      '"sandbox" in m.params || "approvalPolicy" in m.params || "environments" in m.params')
+      .replace('send({method:"item/tool/call",id:201', 'send({method:"item/commandExecution/requestApproval",id:200,params:{threadId:"thread",turnId:"turn",itemId:"shell",command:"git status"}}); send({method:"item/tool/call",id:201')
+      .replace('if(m.id===201 && m.result)', `
+        if(m.id===200 && m.result?.decision==="${allow ? "accept" : "decline"}") globalThis.checked=true;
+        if(m.id===201 && m.result && globalThis.checked)`);
+    const f = fixture(program);
+    const seen: string[] = [];
+    f.turn.nativeTools = {
+      confirm: async (tool, input) => { seen.push(tool); expect(JSON.stringify(input)).toContain("git status"); return allow; },
+      trace() {},
+    };
+    expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+    expect(seen).toEqual(["codex.commandExecution"]);
+    expect(f.tools).toEqual(["read"]);
+  });
+
+  test("native Claude Auto uses built-ins and forwards only outstanding permission requests, allow=" + allow, async () => {
+    const f = fixture(`
+      if (["--tools","--setting-sources","--strict-mcp-config","--dangerously-skip-permissions"].some(x=>process.argv.includes(x)) ||
+          process.argv[process.argv.indexOf("--permission-mode")+1]!=="auto" ||
+          !process.argv.includes("--permission-prompt-tool=stdio")) process.exit(1);
+      for await (const line of console) {
+        const m=JSON.parse(line);
+        if(m.type==="user") {
+          send({type:"system",subtype:"init",session_id:"native"});
+          send({type:"control_request",request_id:"a",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"git status",token:"never-store"}}});
+        } else if(m.type==="control_response") {
+          const answer=m.response.response;
+          if(m.response.request_id!=="a" || answer.behavior!=="${allow ? "allow" : "deny"}")process.exit(2);
+          if(${allow} && answer.updatedInput.command!=="git status")process.exit(3);
+          send({type:"result",subtype:"success",session_id:"native",result:"finished"});
+          break;
+        }
+      }`);
+    f.store.token = async () => "fake";
+    const seen: string[] = [];
+    f.turn.nativeTools = {
+      confirm: async (tool, input) => {
+        seen.push(tool);
+        expect(JSON.stringify(input)).not.toContain("never-store");
+        expect(JSON.stringify(input)).toContain("git status");
+        return allow;
+      }, trace() {},
+    };
+    expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+    expect(seen).toEqual(["claude.Bash"]);
+    expect(f.tools).toEqual([]);
+  });
+}
+
+test("native Claude permission requests reach the owner as the full command and cwd, or the file and change, redacted", async () => {
+  // #158: the card showed only 'fields: preview'. The fake CLI asks for a Bash call carrying two
+  // credentials and the account's own token, then a Write, and checks it gets the original input back.
+  const command = "cd relay && GITHUB_TOKEN=ghp_" + "a".repeat(36) + " node release.mjs \\\n  --header 'Authorization: Bearer abcdefghijklmnop' --token=oat-account-secret-0001";
+  const f = fixture(`
+    const asks = [
+      {tool_name:"Bash",input:{command:${JSON.stringify(command)},description:"Release the relay",timeout:120000}},
+      {tool_name:"Write",input:{file_path:"/srv/app/config.ts",content:"export const a = 1;\\nexport const b = 2;\\n"}},
+    ];
+    let i = 0;
+    for await (const line of console) {
+      const m=JSON.parse(line);
+      if(m.type==="user") {
+        send({type:"system",subtype:"init",session_id:"native"});
+        send({type:"control_request",request_id:"r0",request:{subtype:"can_use_tool",...asks[0]}});
+      } else if(m.type==="control_response") {
+        if(m.response.request_id!=="r"+i || m.response.response.behavior!=="allow")process.exit(2);
+        if(JSON.stringify(m.response.response.updatedInput)!==JSON.stringify(asks[i].input))process.exit(3);
+        if(++i<asks.length) send({type:"control_request",request_id:"r"+i,request:{subtype:"can_use_tool",...asks[i]}});
+        else {send({type:"result",subtype:"success",session_id:"native",result:"finished"});break;}
+      }
+    }`);
+  f.store.token = async () => "oat-account-secret-0001";
+  const asked: [string, unknown][] = [];
+  f.turn.nativeTools = { confirm: async (tool, input) => { asked.push([tool, input]); return true; }, trace() {} };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(asked.map(([tool]) => tool)).toEqual(["claude.Bash", "claude.Write"]);
+  const [bash, write] = asked.map(([, input]) => input as Record<string, string>);
+  const shown = "cd relay && GITHUB_TOKEN=[hidden] node release.mjs \\\n  --header 'Authorization: [hidden] [hidden]' --token=[hidden]";
+  expect(bash).toEqual({ command: shown, cwd: f.turn.cwd, description: "Release the relay", preview: "cwd: " + f.turn.cwd + "\n$ " + shown });
+  expect(write).toEqual({ path: "/srv/app/config.ts", change: "Create or replace with 2 lines (40 bytes)",
+    preview: "Write /srv/app/config.ts\nCreate or replace with 2 lines (40 bytes):\nexport const a = 1;\nexport const b = 2;" });
+  for (const secret of ["ghp_", "abcdefghijklmnop", "oat-account-secret"]) expect(JSON.stringify(asked)).not.toContain(secret);
+});
+
+for (const accept of [true, false]) {
+  test("Codex offers steering during a silent native wait, ack=" + accept, async () => {
+    // A long-running command never emits item/completed in this fixture.
+    // A second message arrives before the response to the first turn/steer.
+    const f = fixture(codexProgram.split('if(m.params.input[0].text==="oversized"){')[0] + `
+      send({method:"account/rateLimits/updated",params:{rateLimits:{primary:{usedPercent:22}}}});
+      continue;
+    }
+    if(m.method==="turn/steer"){
+      const value=m.params.input[0].text;
+      if(m.params.threadId!=="thread" || m.params.expectedTurnId!=="turn")process.exit(6);
+      if(value==="first"){
+        send({method:"account/rateLimits/updated",params:{rateLimits:{primary:{usedPercent:23}}}});
+        if (${accept}) {reply({turnId:"turn"});continue;}
+        send({id:m.id,error:{message:"turn mismatch"}});
+      }else if(value==="second" && ${accept})reply({turnId:"turn"});
+      else process.exit(7);
+      send({method:"turn/completed",params:{threadId:"thread",turn:{id:"turn",status:"completed"}}});
+      continue;
+    }
+    }`);
+    const pending: string[] = [];
+    let notify: (() => void) | undefined;
+    let detached = 0;
+    f.turn.onSteering = fn => {
+      notify = fn;
+      return () => { notify = undefined; detached++; };
+    };
+    f.turn.previewSteering = () => {
+      const text = pending[0];
+      if (text) return { text, accept: () => { expect(pending.shift()).toBe(text); } };
+    };
+    f.turn.quota = q => {
+      if (q.used < 22) return;
+      pending.push(q.used === 22 ? "first" : "second");
+      notify?.();
+    };
+    expect(await new Codex(f.store, f.bin).run(f.turn)).toEqual({ outcome: "end", session: "thread" });
+    expect(pending).toEqual(accept ? [] : ["first", "second"]);
+    expect(detached).toBe(1);
+    expect(notify).toBeUndefined();
+  }, 8000);
+}
+
+// #178: where the agent works, from Claude Code's own calls. It starts each run where init says, keeps a
+// main-agent cd for later calls, and reports a cd or a written file's folder once the call succeeds.
+test("Claude Code reports where its main agent worked: a successful cd, then a write there, never a failed call or a subagent's", async () => {
+  const f = fixture(`
+const use = (id, name, input, parent) => send({ type: "assistant", parent_tool_use_id: parent ?? null, message: { content: [{ type: "tool_use", id, name, input }] } });
+const result = (id, is_error) => send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error }] } });
+for await (const line of console) {
+  send({ type: "system", subtype: "init", session_id: "s", cwd: "/repo" });
+  use("t0", "Bash", { command: "cd .worktrees/missing && pwd" }); result("t0", true);
+  use("t1", "Bash", { command: "git worktree add -b agent/x .worktrees/x dev && cd .worktrees/x" }); result("t1");
+  use("t2", "Bash", { command: "cd apps/ui && bun test" }); result("t2");
+  use("t3", "Read", { file_path: "/repo/README.md" }); result("t3");
+  use("t4", "Task", { description: "look around" }); use("s1", "Bash", { command: "cd /elsewhere" }, "t4"); result("s1"); result("t4");
+  use("t5", "Edit", { file_path: "/repo/.worktrees/x/src/pill.tsx" }); result("t5");
+  use("t6", "mcp__loxomi__factory_task", { task: 1 }); result("t6");
+  send({ type: "result", subtype: "success", session_id: "s", result: "done" });
+  break;
+}`);
+  f.turn.account = { name: "demo", provider: "claude", tags: [] };
+  f.store.token = async () => "fake-oauth";
+  const worked: string[] = [];
+  f.turn.nativeTools = { async confirm() { return false; }, trace() {}, workdir: (dir) => worked.push(dir) };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(worked).toEqual(["/repo/.worktrees/x", "/repo/.worktrees/x/apps/ui", "/repo/.worktrees/x/src"]);
+});
+
+test("Codex reports a command run in its own workdir and the folder a change wrote, never the thread's own directory", () => {
+  expect(codexWorkdir({ type: "commandExecution", cwd: "/repo/.worktrees/x" }, "/repo")).toBe("/repo/.worktrees/x");
+  expect(codexWorkdir({ type: "commandExecution", cwd: "/repo" }, "/repo")).toBeUndefined();
+  expect(codexWorkdir({ type: "commandExecution", cwd: "relative" }, "/repo")).toBeUndefined();
+  expect(codexWorkdir({ type: "fileChange", changes: [{ path: "/repo/.worktrees/x/a.ts", kind: "update" }] }, "/repo")).toBe("/repo/.worktrees/x");
+  expect(codexWorkdir({ type: "fileChange", changes: [{ path: "src/a.ts" }] }, "/repo")).toBe("/repo/src");
+  expect(codexWorkdir({ type: "fileChange", changes: [] }, "/repo")).toBeUndefined();
+  expect(codexWorkdir({ type: "mcpToolCall" }, "/repo")).toBeUndefined();
+});
+
+test("a finished Codex command in a worktree reaches the host; a failed one does not", async () => {
+  const f = fixture(codexProgram.replace('m.params.sandbox!=="read-only"||', "").replace('reply({turn:{id:"turn"}});', `
+  reply({turn:{id:"turn"}});
+  send({method:"item/completed",params:{threadId:"thread",item:{type:"commandExecution",id:"bad",cwd:"/repo/.worktrees/gone",status:"failed"}}});
+  send({method:"item/completed",params:{threadId:"thread",item:{type:"commandExecution",id:"cmd",cwd:"/repo/.worktrees/x",status:"completed"}}});
+`));
+  const worked: string[] = [];
+  f.turn.nativeTools = { async confirm() { return false; }, trace() {}, workdir: (dir) => worked.push(dir) };
+  expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(worked).toEqual(["/repo/.worktrees/x"]);
+});

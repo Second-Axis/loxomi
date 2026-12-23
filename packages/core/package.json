@@ -1,0 +1,13 @@
+{
+  "name": "@secondaxis/core",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ledger": "./src/ledger.ts",
+    "./projection": "./src/projection.ts",
+    "./memory": "./src/memory/store.ts",
+    "./policy": "./src/policy/broker.ts"
+  }
+}

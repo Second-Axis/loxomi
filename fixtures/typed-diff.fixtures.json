@@ -1,0 +1,25 @@
+{
+  "description": "Synthetic typed-value update pairs. Each 'update' pair is the same statement skeleton with a mutated typed value — cosine lookalikes that naive dedup silently discards. 'distinct' pairs must NOT trigger the typed-update path. 'known_gap' documents the person-substitution class (expected to fail until closed; see DESIGN.md 8.2).",
+  "updates": [
+    { "prev": "The SOC 2 audit is scheduled for August 2026", "next": "The SOC 2 audit is scheduled for October 2026" },
+    { "prev": "Team plan costs $100 per seat per month", "next": "Team plan costs $120 per seat per month" },
+    { "prev": "The warm pool keeps 2 sandboxes ready", "next": "The warm pool keeps 8 sandboxes ready" },
+    { "prev": "Conversion rate improved to 3.2% after the onboarding change", "next": "Conversion rate improved to 4.1% after the onboarding change" },
+    { "prev": "The backend runs on node 20.11.1 in production", "next": "The backend runs on node 22.14.0 in production" },
+    { "prev": "Standup moved to 9:30 am on 2026-03-01", "next": "Standup moved to 10:00 am on 2026-06-15" },
+    { "prev": "Example Corp pilot renewal is due 2031-01-15 at $12,345", "next": "Example Corp pilot renewal is due 2031-04-15 at $13,579" },
+    { "prev": "Rate limit is 500 requests per minute for the free tier", "next": "Rate limit is 300 requests per minute for the free tier" }
+  ],
+  "distinct": [
+    { "prev": "The SOC 2 audit is scheduled for August 2026", "next": "Customer churn analysis shipped in the Q3 report" },
+    { "prev": "Team plan costs $100 per seat per month", "next": "The design system migration to tokens is complete" },
+    { "prev": "Aakash prefers dark mode in all internal tools", "next": "The staging cluster lives in us-east-1" },
+    { "prev": "Line length is 120 for backend Python", "next": "Frontend uses Chakra UI with React Router" }
+  ],
+  "no_typed_values": [
+    { "prev": "Aakash prefers concise answers without marketing speak", "next": "Aakash prefers detailed answers with citations" }
+  ],
+  "known_gap_person_substitution": [
+    { "prev": "Priya owns the billing migration", "next": "Rahul owns the billing migration" }
+  ]
+}

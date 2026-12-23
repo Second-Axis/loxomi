@@ -1,0 +1,13 @@
+{
+  "name": "@secondaxis/gateway",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "description": "The integration gateway: a long-lived plane that owns MCP connections, manifests, and credentials, with agents as thin clients.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@secondaxis/core": "workspace:*"
+  }
+}

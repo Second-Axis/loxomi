@@ -1,0 +1,45 @@
+// The Home window's whole reach into the app: named calls, each checked again in the main process.
+// LM web app windows get no preload at all.
+import { contextBridge, ipcRenderer } from "electron";
+
+const call = (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
+
+contextBridge.exposeInMainWorld("lm", {
+  state: () => call("lm:state"),
+  setView: (view: string) => call("lm:view", view),
+  openFolder: () => call("lm:open-folder"),
+  openProject: (id: string) => call("lm:open-project", id),
+  removeProject: (id: string) => call("lm:remove-project", id),
+  stopHost: (id: string) => call("lm:stop-host", id),
+  reveal: (id: string) => call("lm:reveal", id),
+  refresh: () => call("lm:refresh"),
+  addMachine: (form: unknown) => call("lm:add-machine", form),
+  editMachine: (id: string, form: unknown) => call("lm:edit-machine", id, form),
+  removeMachine: (id: string, stopRemote: boolean) => call("lm:remove-machine", id, stopRemote),
+  disconnectMachine: (id: string) => call("lm:disconnect-machine", id),
+  connect: (id: string, path: string) => call("lm:connect", id, path),
+  testMachine: (id: string) => call("lm:test-machine", id),
+  setupMachine: (id: string) => call("lm:setup-machine", id),
+  installKey: (id: string, choice: unknown) => call("lm:install-key", id, choice),
+  answer: (key: string, promptId: string, answer: unknown) => call("lm:op-answer", key, promptId, answer),
+  cancelPrompt: (key: string, promptId: string) => call("lm:op-cancel-prompt", key, promptId),
+  confirmSetup: (key: string, confirm: boolean) => call("lm:op-setup", key, confirm),
+  offerKey: (key: string, choice: unknown) => call("lm:op-install-key", key, choice),
+  stopOp: (key: string) => call("lm:op-stop", key),
+  dismissOp: (key: string) => call("lm:op-dismiss", key),
+  machineProjects: (id: string) => call("lm:machine-projects", id),
+  sshHosts: () => call("lm:ssh-hosts"),
+  sshKeys: () => call("lm:ssh-keys"),
+  createKey: () => call("lm:create-key"),
+  copyPublicKey: (path: string) => call("lm:copy-public-key", path),
+  chooseKeyFile: () => call("lm:choose-key-file"),
+  trustFetch: (id: string) => call("lm:trust-fetch", id),
+  trust: (id: string, fingerprint: string) => call("lm:trust", id, fingerprint),
+  replaceHostKey: (id: string, fingerprint: string) => call("lm:replace-host-key", id, fingerprint),
+  chooseLmRoot: () => call("lm:choose-lm-root"),
+  resetLmRoot: () => call("lm:reset-lm-root"),
+  showData: () => call("lm:show-data"),
+  restartWeb: () => call("lm:restart-web"),
+  onState: (fn: (state: unknown) => void) => { ipcRenderer.on("lm:state", (_e, s) => fn(s)); },
+  onCommand: (fn: (command: string) => void) => { ipcRenderer.on("lm:command", (_e, c) => fn(c)); },
+});

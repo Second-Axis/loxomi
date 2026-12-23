@@ -1,0 +1,33 @@
+{
+  "about": "Synthetic /sessions rows for one standalone chat, poll by poll (#2749). They follow the host: running is the main stream's flag, set when a turn starts and cleared only when its queue drains, after a completion, failure or cancel; events counts visible events only; nothing in a row says a turn waits on a decision, as on a host before #2777 (its waiting field is covered by tests/fixtures/session-waiting).",
+  "sessionId": "chat_fixture_0001",
+  "sequences": {
+    "completed": [
+      { "running": false, "events": 2, "want": "2 events" },
+      { "running": true, "events": 3, "want": "Working" },
+      { "running": true, "events": 4, "want": "Working" },
+      { "running": false, "events": 5, "want": "5 events" }
+    ],
+    "failed": [
+      { "running": false, "events": 0, "want": "0 events" },
+      { "running": true, "events": 1, "want": "Working" },
+      { "running": false, "events": 2, "want": "2 events" }
+    ],
+    "cancelled": [
+      { "running": true, "events": 7, "want": "Working" },
+      { "running": false, "events": 8, "want": "8 events" }
+    ],
+    "waiting-on-approval": [
+      { "running": true, "events": 3, "want": "Working" },
+      { "running": true, "events": 4, "want": "Working" },
+      { "running": true, "events": 5, "want": "Working" },
+      { "running": false, "events": 6, "want": "6 events" }
+    ],
+    "queued-follow-up": [
+      { "running": true, "events": 1, "want": "Working" },
+      { "running": true, "events": 3, "want": "Working" },
+      { "running": true, "events": 4, "want": "Working" },
+      { "running": false, "events": 5, "want": "5 events" }
+    ]
+  }
+}

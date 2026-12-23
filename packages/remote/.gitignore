@@ -1,0 +1,5 @@
+dist/
+.test-tmp/
+.test-ui-root
+.test-host-root
+remote.local.json

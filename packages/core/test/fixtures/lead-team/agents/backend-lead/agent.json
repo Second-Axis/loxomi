@@ -1,0 +1,12 @@
+{
+  "id": "backend-lead",
+  "name": "Backend Lead",
+  "role": "engineer",
+  "reportsTo": "orchestrator",
+  "skills": [
+    "edit-agent-instructions"
+  ],
+  "permissions": {
+    "editPrompts": "direct-reports"
+  }
+}

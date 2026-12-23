@@ -1,0 +1,17 @@
+/* A sidebar row and its pin button, which takes the place of the row's status while the pointer is on the
+   row or the button has keyboard focus. Opacity, not display, so the button stays reachable by Tab. */
+.navRow { position:relative }
+.navRow > .pin { position:absolute; top:50%; right:3px; transform:translateY(-50%); opacity:0 }
+.navRow > .pin:focus-visible { opacity:1 }
+.navRow:has(> .pin:focus-visible) .mantine-NavLink-section[data-position=right] { opacity:0 }
+@media (hover:hover) {
+  .navRow:hover > .navItem { background:#ededed }
+  .navRow:hover > .pin { opacity:1 }
+  .navRow:hover .mantine-NavLink-section[data-position=right] { opacity:0 }
+}
+/* Touch has no hover: the button is always there, beside the status. */
+@media (hover:none) {
+  .navRow > .pin { opacity:1 }
+  .navRow > .navItem { padding-right:46px }
+  .navRow:has(> .pin:focus-visible) .mantine-NavLink-section[data-position=right] { opacity:1 }
+}

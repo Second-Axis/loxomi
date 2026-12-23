@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://loxomi.dev/schemas/remote-machines-v1.json",
+  "title": "LM remote machines contract v1",
+  "description": "Shapes shared by `lm machines --json`, the relay POST /v1/factory and the host POST /factory. Source of truth: packages/cli/src/machines/contract.ts. Additive changes only; ignore unknown fields.",
+  "$defs": {
+    "MachineId": { "type": "string", "pattern": "^(local|[a-z0-9][a-z0-9-]{0,39})$" },
+    "ProjectId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "Time": { "type": "string", "format": "date-time" },
+    "MachineState": { "enum": ["disconnected", "connecting", "checking", "setup-required", "setting-up", "connected", "reconnecting", "error"] },
+    "MachineErrorCode": { "enum": ["invalid_target", "invalid_name", "duplicate", "not_found", "ssh_missing", "host_key_unknown", "host_key_changed", "auth_failed", "unreachable", "ssh_failed", "unsupported_remote", "prerequisite_missing", "setup_required", "setup_failed", "project_missing", "host_failed", "web_failed", "port_in_use", "busy", "not_connected", "invalid_request", "internal", "no_internet", "disk_full", "cancelled", "key_failed"] },
+    "MachineError": {
+      "type": "object", "required": ["code", "message", "at"],
+      "properties": {
+        "code": { "$ref": "#/$defs/MachineErrorCode" }, "message": { "type": "string" }, "at": { "$ref": "#/$defs/Time" },
+        "fix": { "$ref": "#/$defs/MachineFix" }, "command": { "type": "string" }, "hostKey": { "$ref": "#/$defs/HostKeyChange" }
+      }
+    },
+    "MachineFix": { "enum": ["retry", "trust-host-key", "replace-host-key", "set-up-key-login", "install-lm", "update-lm", "edit-machine"] },
+    "HostKeyChange": {
+      "type": "object", "required": ["host", "keyType", "fingerprint", "previous", "knownHostsFile"],
+      "properties": {
+        "host": { "type": "string" }, "keyType": { "type": "string" }, "fingerprint": { "type": "string" },
+        "previous": { "type": "array", "items": { "type": "object", "required": ["keyType", "fingerprint", "file"], "properties": { "keyType": { "type": "string" }, "fingerprint": { "type": "string" }, "file": { "type": "string" }, "line": { "type": "integer" } } } },
+        "knownHostsFile": { "type": "string" }
+      }
+    },
+    "MachineSshOptions": {
+      "type": "object",
+      "properties": { "identityFile": { "type": "string" }, "proxyJump": { "type": "string" }, "sshConfigHost": { "type": "string" } }
+    },
+    "MachineAddress": {
+      "oneOf": [
+        { "type": "object", "required": ["kind", "alias"], "properties": { "kind": { "const": "alias" }, "alias": { "type": "string" } } },
+        { "type": "object", "required": ["kind", "host"], "properties": { "kind": { "const": "address" }, "host": { "type": "string" }, "user": { "type": "string" }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } } }
+      ]
+    },
+    "MachineRecord": {
+      "type": "object", "required": ["id", "name", "target", "address", "addedAt", "recentProjects"],
+      "properties": {
+        "id": { "$ref": "#/$defs/MachineId" }, "name": { "type": "string" }, "target": { "type": "string" },
+        "address": { "$ref": "#/$defs/MachineAddress" }, "addedAt": { "$ref": "#/$defs/Time" },
+        "lastConnectedAt": { "$ref": "#/$defs/Time" }, "installedCommit": { "type": "string" },
+        "recentProjects": { "type": "array", "items": { "type": "string" }, "maxItems": 20 },
+        "ssh": { "$ref": "#/$defs/MachineSshOptions" }
+      }
+    },
+    "SetupStep": {
+      "type": "object", "required": ["id", "description"],
+      "properties": { "id": { "enum": ["install-bun", "copy-lm", "install-deps", "install-ui-deps", "select"] }, "description": { "type": "string" } }
+    },
+    "RemoteCheck": {
+      "type": "object", "required": ["machine", "os", "arch", "home", "tools", "lm", "ready", "steps", "blockers"],
+      "properties": {
+        "machine": { "$ref": "#/$defs/MachineId" }, "os": { "type": "string" }, "arch": { "type": "string" }, "home": { "type": "string" },
+        "tools": {
+          "type": "object", "required": ["bun", "node", "npm", "tar", "curl", "unzip"],
+          "properties": {
+            "bun": { "type": ["string", "null"] }, "node": { "type": ["string", "null"] }, "npm": { "type": ["string", "null"] },
+            "tar": { "type": "boolean" }, "curl": { "type": "boolean" }, "unzip": { "type": "boolean" }, "gzip": { "type": "boolean" }
+          }
+        },
+        "diskFreeMb": { "type": "integer" }, "bunTarget": { "type": "string" },
+        "lm": {
+          "type": "object", "required": ["localCommit", "installedCommit", "current"],
+          "properties": { "localCommit": { "type": "string" }, "installedCommit": { "type": ["string", "null"] }, "current": { "type": "boolean" } }
+        },
+        "ready": { "type": "boolean" },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/SetupStep" } },
+        "blockers": {
+          "type": "array",
+          "items": { "type": "object", "required": ["code", "message"], "properties": { "code": { "enum": ["unsupported_remote", "prerequisite_missing", "disk_full"] }, "message": { "type": "string" } } }
+        }
+      }
+    },
+    "ProjectStatus": {
+      "type": "object", "required": ["agents", "working", "waitingApproval", "waitingAnswer", "idle", "approvals", "needsYou", "openTasks"],
+      "properties": {
+        "agents": { "type": "integer" }, "working": { "type": "integer" }, "waitingApproval": { "type": "integer" },
+        "waitingAnswer": { "type": "integer" }, "idle": { "type": "integer" }, "approvals": { "type": "integer" },
+        "needsYou": { "type": "integer" }, "openTasks": { "type": ["integer", "null"] }
+      }
+    },
+    "ProjectView": {
+      "type": "object", "required": ["id", "machine", "name", "online"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ProjectId" }, "machine": { "$ref": "#/$defs/MachineId" }, "name": { "type": "string" },
+        "path": { "type": "string" }, "online": { "type": "boolean" }, "status": { "$ref": "#/$defs/ProjectStatus" }, "detail": { "type": "string" }
+      }
+    },
+    "OpenProject": {
+      "type": "object", "required": ["machine", "project", "url", "origin", "localPort"],
+      "properties": {
+        "machine": { "$ref": "#/$defs/MachineId" },
+        "project": { "type": "object", "required": ["id", "path", "name"], "properties": { "id": { "$ref": "#/$defs/ProjectId" }, "path": { "type": "string" }, "name": { "type": "string" } } },
+        "url": { "type": "string" }, "origin": { "type": "string" }, "localPort": { "type": "integer" },
+        "ui": { "enum": ["local", "none", "remote"] }, "target": { "$ref": "#/$defs/RemoteTarget" }, "uiProject": { "type": "string" }
+      }
+    },
+    "MachineView": {
+      "type": "object", "required": ["id", "name", "kind", "state", "detail", "setupNeeded", "projects"],
+      "properties": {
+        "id": { "$ref": "#/$defs/MachineId" }, "name": { "type": "string" }, "kind": { "enum": ["local", "ssh"] },
+        "target": { "type": "string" }, "state": { "$ref": "#/$defs/MachineState" }, "detail": { "type": "string" },
+        "since": { "$ref": "#/$defs/Time" }, "lastError": { "$ref": "#/$defs/MachineError" },
+        "setupNeeded": { "type": ["boolean", "null"] }, "check": { "$ref": "#/$defs/RemoteCheck" },
+        "projects": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/ProjectView" } }] },
+        "open": { "type": "array", "items": { "$ref": "#/$defs/OpenProject" } },
+        "lastConnectedAt": { "$ref": "#/$defs/Time" },
+        "recentProjects": { "type": "array", "items": { "type": "string" } },
+        "address": { "$ref": "#/$defs/MachineAddress" }, "ssh": { "$ref": "#/$defs/MachineSshOptions" },
+        "login": { "enum": ["key", "password"] }, "updateAvailable": { "type": "boolean" }
+      }
+    },
+    "MachinePrompt": {
+      "type": "object", "required": ["id", "kind", "host", "text", "at"],
+      "properties": {
+        "id": { "type": "string" }, "kind": { "enum": ["host-key", "password", "passphrase", "code"] }, "host": { "type": "string" }, "text": { "type": "string" },
+        "keyType": { "type": "string" }, "fingerprint": { "type": "string" }, "keyFile": { "type": "string" }, "retry": { "type": "boolean" }, "at": { "$ref": "#/$defs/Time" }
+      }
+    },
+    "SshKey": {
+      "type": "object", "required": ["path", "publicKey", "type", "bits", "fingerprint", "comment", "encrypted", "lm"],
+      "properties": {
+        "path": { "type": "string" }, "publicKey": { "type": "string" }, "type": { "type": "string" }, "bits": { "type": "integer" },
+        "fingerprint": { "type": "string" }, "comment": { "type": "string" }, "encrypted": { "type": "boolean" }, "lm": { "type": "boolean" }
+      }
+    },
+    "ConnectionEvent": {
+      "oneOf": [
+        { "type": "object", "required": ["type", "machine", "state", "detail", "at"], "properties": { "type": { "const": "state" }, "machine": { "type": "string" }, "state": { "$ref": "#/$defs/MachineState" }, "detail": { "type": "string" }, "at": { "$ref": "#/$defs/Time" }, "attempt": { "type": "integer" } } },
+        { "type": "object", "required": ["type", "machine", "check"], "properties": { "type": { "const": "check" }, "machine": { "type": "string" }, "check": { "$ref": "#/$defs/RemoteCheck" } } },
+        { "type": "object", "required": ["type", "machine", "check"], "properties": { "type": { "const": "setup-required" }, "machine": { "type": "string" }, "check": { "$ref": "#/$defs/RemoteCheck" } } },
+        { "type": "object", "required": ["type", "machine", "step", "status"], "properties": { "type": { "const": "setup" }, "machine": { "type": "string" }, "step": { "type": "string" }, "status": { "enum": ["running", "done", "failed"] }, "detail": { "type": "string" } } },
+        { "type": "object", "required": ["type", "machine", "open"], "properties": { "type": { "const": "ready" }, "machine": { "type": "string" }, "open": { "$ref": "#/$defs/OpenProject" } } },
+        { "type": "object", "required": ["type", "machine", "error", "fatal"], "properties": { "type": { "const": "error" }, "machine": { "type": "string" }, "error": { "$ref": "#/$defs/MachineError" }, "fatal": { "type": "boolean" } } },
+        { "type": "object", "required": ["type", "machine", "reason", "stoppedRemote"], "properties": { "type": { "const": "closed" }, "machine": { "type": "string" }, "reason": { "enum": ["requested", "signal", "stdin", "error"] }, "stoppedRemote": { "type": "boolean" } } },
+        { "type": "object", "required": ["type", "machine", "step", "status"], "properties": { "type": { "const": "step" }, "machine": { "type": "string" }, "step": { "enum": ["connect", "check", "setup", "start", "open"] }, "status": { "enum": ["running", "done", "failed", "skipped"] }, "detail": { "type": "string" } } },
+        { "type": "object", "required": ["type", "machine", "prompt"], "properties": { "type": { "const": "prompt" }, "machine": { "type": "string" }, "prompt": { "$ref": "#/$defs/MachinePrompt" } } },
+        { "type": "object", "required": ["type", "machine", "id", "reason"], "properties": { "type": { "const": "prompt-closed" }, "machine": { "type": "string" }, "id": { "type": "string" }, "reason": { "enum": ["answered", "cancelled", "timeout", "gone"] } } },
+        { "type": "object", "required": ["type", "machine", "keys", "suggested"], "properties": { "type": { "const": "key-login-offer" }, "machine": { "type": "string" }, "keys": { "type": "array", "items": { "$ref": "#/$defs/SshKey" } }, "suggested": { "type": ["string", "null"] } } },
+        { "type": "object", "required": ["type", "machine", "status"], "properties": { "type": { "const": "key-login" }, "machine": { "type": "string" }, "status": { "enum": ["running", "done", "failed"] }, "key": { "$ref": "#/$defs/SshKey" }, "detail": { "type": "string" } } }
+      ]
+    },
+    "RemoteTarget": {
+      "type": "object", "required": ["machine", "project"], "additionalProperties": false,
+      "properties": { "machine": { "$ref": "#/$defs/MachineId" }, "project": { "$ref": "#/$defs/ProjectId" } }
+    },
+    "MachineOpRequest": {
+      "oneOf": [
+        { "type": "object", "required": ["op", "project"], "properties": { "op": { "const": "machines" }, "project": { "$ref": "#/$defs/ProjectId" }, "machine": { "$ref": "#/$defs/MachineId" } } },
+        { "type": "object", "required": ["op", "project", "machine"], "properties": { "op": { "const": "machine-connect" }, "project": { "$ref": "#/$defs/ProjectId" }, "machine": { "$ref": "#/$defs/MachineId" } } },
+        { "type": "object", "required": ["op", "project", "machine", "confirm"], "properties": { "op": { "const": "machine-setup" }, "project": { "$ref": "#/$defs/ProjectId" }, "machine": { "$ref": "#/$defs/MachineId" }, "confirm": { "const": true } } },
+        { "type": "object", "required": ["op", "project", "machine"], "properties": { "op": { "const": "machine-disconnect" }, "project": { "$ref": "#/$defs/ProjectId" }, "machine": { "$ref": "#/$defs/MachineId" }, "stopRemote": { "type": "boolean" } } }
+      ]
+    },
+    "MachineOpReply": {
+      "oneOf": [
+        { "type": "object", "required": ["machines"], "properties": { "machines": { "type": "array", "items": { "$ref": "#/$defs/MachineView" } } } },
+        { "type": "object", "required": ["machine"], "properties": { "machine": { "$ref": "#/$defs/MachineView" } } },
+        { "type": "object", "required": ["error", "code"], "properties": { "error": { "type": "string" }, "code": { "$ref": "#/$defs/MachineErrorCode" } } }
+      ]
+    },
+    "RoutedOwnerRequest": {
+      "description": "Any existing owner op with an optional target. Every other field and the reply shape are unchanged.",
+      "type": "object", "required": ["op", "project"],
+      "properties": { "op": { "type": "string" }, "project": { "$ref": "#/$defs/ProjectId" }, "target": { "$ref": "#/$defs/RemoteTarget" } }
+    }
+  }
+}

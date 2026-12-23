@@ -1,0 +1,16 @@
+{
+  "id": "orchestrator",
+  "name": "Orchestrator",
+  "role": "coordinator",
+  "model": "gpt-6.3-astra",
+  "reportsTo": null,
+  "skills": [
+    "define-contract",
+    "edit-agent-instructions"
+  ],
+  "workerRole": "engineer",
+  "permissions": {
+    "editPrompts": "direct-reports",
+    "manageEffort": "reports"
+  }
+}

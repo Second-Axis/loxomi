@@ -1,0 +1,9 @@
+{
+  "name": "todo-api",
+  "license": "SEE LICENSE IN LICENSE",
+  "private": true,
+  "main": "src/index.ts",
+  "scripts": {
+    "start": "bun src/index.ts"
+  }
+}

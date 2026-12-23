@@ -1,0 +1,13 @@
+{
+  "name": "@secondaxis/server",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "exports": { ".": "./src/server.ts" },
+  "dependencies": {
+    "@secondaxis/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@secondaxis/gateway": "workspace:*"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "sessionId": "<sessionId>",
+  "role": "owner",
+  "members": 1,
+  "events": 5,
+  "running": true,
+  "streams": 1,
+  "waiting": "approval"
+}

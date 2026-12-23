@@ -1,0 +1,16 @@
+{
+  "name": "@secondaxis/remote",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "private": true,
+  "description": "Remote access for Loxomi factories: a Google Workspace authenticated relay, an outbound local connector and a static hosted shell.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "relay": "bun src/relay-main.ts",
+    "connector": "bun src/connector-main.ts",
+    "build:web": "node scripts/build-web.mjs"
+  }
+}

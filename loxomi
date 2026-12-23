@@ -1,0 +1,11 @@
+#!/bin/zsh -f
+set -eu
+umask 077
+# Help and usage text name the command the user typed: the PATH name (`lm`) when
+# it finds this launcher, else the path they ran (`./loxomi`). Read before PATH changes.
+found=$(whence -p -- "${0:t}" 2>/dev/null || true)
+if [[ -n $found && ${found:A} == ${0:A} ]]; then export LOXOMI_COMMAND=${0:t}
+elif [[ $0 == */* ]]; then export LOXOMI_COMMAND=$0
+fi
+export PATH="$HOME/.bun/bin:$PATH"
+exec bun --no-env-file "${0:A:h}/packages/cli/src/main.ts" "$@"

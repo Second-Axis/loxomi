@@ -1,0 +1,2687 @@
+{
+  "tree": {
+    "version": 1,
+    "viewer": {
+      "role": "owner",
+      "canCreate": true,
+      "canEdit": true
+    },
+    "workers": [
+      {
+        "id": "backend-lead",
+        "name": "Backend Lead",
+        "running": false,
+        "paused": false,
+        "queuedJobs": 0
+      },
+      {
+        "id": "ci-management",
+        "name": "CI Lead",
+        "running": false,
+        "paused": false,
+        "queuedJobs": 0
+      },
+      {
+        "id": "frontend-lead",
+        "name": "Frontend Lead",
+        "running": false,
+        "paused": false,
+        "queuedJobs": 0
+      },
+      {
+        "id": "orchestrator",
+        "name": "Orchestrator",
+        "running": false,
+        "paused": false,
+        "queuedJobs": 0
+      },
+      {
+        "id": "pr-review",
+        "name": "PR Review Lead",
+        "running": false,
+        "paused": false,
+        "queuedJobs": 0
+      }
+    ],
+    "unattributed": {
+      "tasks": 0,
+      "jobs": 0,
+      "monitors": 0
+    },
+    "tasks": [
+      {
+        "id": 3,
+        "revision": 1,
+        "title": "Add the download button",
+        "titleSource": "derived",
+        "assignee": "frontend-lead",
+        "requester": {
+          "kind": "user",
+          "id": "aakash",
+          "name": "Aakash"
+        },
+        "participants": [
+          "frontend-lead"
+        ],
+        "status": "queued",
+        "legacyState": "queued",
+        "needsOwner": false,
+        "urgency": "normal",
+        "tags": [],
+        "parent": 1,
+        "children": [],
+        "related": [],
+        "source": "api",
+        "visibility": "private",
+        "createdAt": "2026-12-13T09:00:03.000Z",
+        "updatedAt": "2026-12-13T09:00:03.000Z",
+        "blocker": null,
+        "active": false,
+        "caps": {
+          "canComment": true,
+          "canCancel": true,
+          "canRetry": true,
+          "canEdit": true,
+          "canShare": true,
+          "canReassign": true,
+          "canResolve": true
+        }
+      },
+      {
+        "id": 1,
+        "revision": 3,
+        "title": "Billing export ships",
+        "titleSource": "explicit",
+        "assignee": "orchestrator",
+        "requester": {
+          "kind": "user",
+          "id": "aakash",
+          "name": "Aakash"
+        },
+        "participants": [
+          "orchestrator"
+        ],
+        "status": "queued",
+        "legacyState": "queued",
+        "needsOwner": false,
+        "urgency": "normal",
+        "tags": [],
+        "parent": null,
+        "children": [
+          2,
+          3
+        ],
+        "related": [],
+        "source": "api",
+        "visibility": "private",
+        "createdAt": "2026-12-13T09:00:01.000Z",
+        "updatedAt": "2026-12-13T09:00:03.000Z",
+        "blocker": null,
+        "active": false,
+        "caps": {
+          "canComment": true,
+          "canCancel": true,
+          "canRetry": true,
+          "canEdit": true,
+          "canShare": true,
+          "canReassign": true,
+          "canResolve": true
+        }
+      },
+      {
+        "id": 2,
+        "revision": 1,
+        "title": "Build the CSV endpoint",
+        "titleSource": "derived",
+        "assignee": "backend-lead",
+        "requester": {
+          "kind": "user",
+          "id": "aakash",
+          "name": "Aakash"
+        },
+        "participants": [
+          "backend-lead"
+        ],
+        "status": "queued",
+        "legacyState": "queued",
+        "needsOwner": false,
+        "urgency": "normal",
+        "tags": [],
+        "parent": 1,
+        "children": [],
+        "related": [],
+        "source": "api",
+        "visibility": "private",
+        "createdAt": "2026-12-13T09:00:02.000Z",
+        "updatedAt": "2026-12-13T09:00:02.000Z",
+        "blocker": null,
+        "active": false,
+        "caps": {
+          "canComment": true,
+          "canCancel": true,
+          "canRetry": true,
+          "canEdit": true,
+          "canShare": true,
+          "canReassign": true,
+          "canResolve": true
+        }
+      },
+      {
+        "id": 4,
+        "revision": 1,
+        "title": "Rotate the staging certificates",
+        "titleSource": "derived",
+        "assignee": "ci-management",
+        "requester": {
+          "kind": "user",
+          "id": "aakash",
+          "name": "Aakash"
+        },
+        "participants": [
+          "ci-management"
+        ],
+        "status": "queued",
+        "legacyState": "queued",
+        "needsOwner": false,
+        "urgency": "low",
+        "tags": [],
+        "parent": null,
+        "children": [],
+        "related": [],
+        "source": "api",
+        "visibility": "private",
+        "createdAt": "2026-12-13T09:00:04.000Z",
+        "updatedAt": "2026-12-13T09:00:04.000Z",
+        "blocker": null,
+        "active": false,
+        "caps": {
+          "canComment": true,
+          "canCancel": true,
+          "canRetry": true,
+          "canEdit": true,
+          "canShare": true,
+          "canReassign": true,
+          "canResolve": true
+        }
+      }
+    ]
+  },
+  "history": {
+    "open": {
+      "version": 1,
+      "viewer": {
+        "role": "owner",
+        "canCreate": true,
+        "canEdit": true
+      },
+      "workers": [
+        {
+          "id": "backend-lead",
+          "name": "Backend Lead",
+          "running": false,
+          "paused": false,
+          "queuedJobs": 0
+        },
+        {
+          "id": "ci-management",
+          "name": "CI Lead",
+          "running": false,
+          "paused": false,
+          "queuedJobs": 0
+        },
+        {
+          "id": "frontend-lead",
+          "name": "Frontend Lead",
+          "running": false,
+          "paused": false,
+          "queuedJobs": 0
+        },
+        {
+          "id": "orchestrator",
+          "name": "Orchestrator",
+          "running": false,
+          "paused": false,
+          "queuedJobs": 0
+        },
+        {
+          "id": "pr-review",
+          "name": "PR Review Lead",
+          "running": false,
+          "paused": false,
+          "queuedJobs": 0
+        }
+      ],
+      "unattributed": {
+        "tasks": 0,
+        "jobs": 0,
+        "monitors": 0
+      },
+      "tasks": [
+        {
+          "id": 63,
+          "revision": 1,
+          "title": "Open task 3",
+          "titleSource": "derived",
+          "assignee": "frontend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "frontend-lead"
+          ],
+          "status": "queued",
+          "legacyState": "queued",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:01:03.000Z",
+          "updatedAt": "2026-12-13T09:01:03.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 62,
+          "revision": 1,
+          "title": "Open task 2",
+          "titleSource": "derived",
+          "assignee": "frontend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "frontend-lead"
+          ],
+          "status": "queued",
+          "legacyState": "queued",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:01:02.000Z",
+          "updatedAt": "2026-12-13T09:01:02.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 61,
+          "revision": 1,
+          "title": "Open task 1",
+          "titleSource": "derived",
+          "assignee": "frontend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "frontend-lead"
+          ],
+          "status": "queued",
+          "legacyState": "queued",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:01:01.000Z",
+          "updatedAt": "2026-12-13T09:01:01.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        }
+      ]
+    },
+    "closedFirstPage": {
+      "tasks": [
+        {
+          "id": 60,
+          "revision": 3,
+          "title": "Closed task 60",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:01:00.000Z",
+          "updatedAt": "2026-12-13T09:01:00.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 59,
+          "revision": 3,
+          "title": "Closed task 59",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:59.000Z",
+          "updatedAt": "2026-12-13T09:00:59.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 58,
+          "revision": 3,
+          "title": "Closed task 58",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:58.000Z",
+          "updatedAt": "2026-12-13T09:00:58.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 57,
+          "revision": 2,
+          "title": "Closed task 57",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:57.000Z",
+          "updatedAt": "2026-12-13T09:00:57.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 56,
+          "revision": 3,
+          "title": "Closed task 56",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:56.000Z",
+          "updatedAt": "2026-12-13T09:00:56.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 55,
+          "revision": 3,
+          "title": "Closed task 55",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:55.000Z",
+          "updatedAt": "2026-12-13T09:00:55.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 54,
+          "revision": 3,
+          "title": "Closed task 54",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:54.000Z",
+          "updatedAt": "2026-12-13T09:00:54.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 53,
+          "revision": 2,
+          "title": "Closed task 53",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:53.000Z",
+          "updatedAt": "2026-12-13T09:00:53.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 52,
+          "revision": 3,
+          "title": "Closed task 52",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:52.000Z",
+          "updatedAt": "2026-12-13T09:00:52.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 51,
+          "revision": 3,
+          "title": "Closed task 51",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:51.000Z",
+          "updatedAt": "2026-12-13T09:00:51.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 50,
+          "revision": 3,
+          "title": "Closed task 50",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:50.000Z",
+          "updatedAt": "2026-12-13T09:00:50.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 49,
+          "revision": 2,
+          "title": "Closed task 49",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:49.000Z",
+          "updatedAt": "2026-12-13T09:00:49.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 48,
+          "revision": 3,
+          "title": "Closed task 48",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:48.000Z",
+          "updatedAt": "2026-12-13T09:00:48.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 47,
+          "revision": 3,
+          "title": "Closed task 47",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:47.000Z",
+          "updatedAt": "2026-12-13T09:00:47.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 46,
+          "revision": 3,
+          "title": "Closed task 46",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:46.000Z",
+          "updatedAt": "2026-12-13T09:00:46.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 45,
+          "revision": 2,
+          "title": "Closed task 45",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:45.000Z",
+          "updatedAt": "2026-12-13T09:00:45.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 44,
+          "revision": 3,
+          "title": "Closed task 44",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:44.000Z",
+          "updatedAt": "2026-12-13T09:00:44.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 43,
+          "revision": 3,
+          "title": "Closed task 43",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:43.000Z",
+          "updatedAt": "2026-12-13T09:00:43.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 42,
+          "revision": 3,
+          "title": "Closed task 42",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:42.000Z",
+          "updatedAt": "2026-12-13T09:00:42.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 41,
+          "revision": 2,
+          "title": "Closed task 41",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:41.000Z",
+          "updatedAt": "2026-12-13T09:00:41.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 40,
+          "revision": 3,
+          "title": "Closed task 40",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:40.000Z",
+          "updatedAt": "2026-12-13T09:00:40.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 39,
+          "revision": 3,
+          "title": "Closed task 39",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:39.000Z",
+          "updatedAt": "2026-12-13T09:00:39.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 38,
+          "revision": 3,
+          "title": "Closed task 38",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:38.000Z",
+          "updatedAt": "2026-12-13T09:00:38.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 37,
+          "revision": 2,
+          "title": "Closed task 37",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:37.000Z",
+          "updatedAt": "2026-12-13T09:00:37.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 36,
+          "revision": 3,
+          "title": "Closed task 36",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:36.000Z",
+          "updatedAt": "2026-12-13T09:00:36.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 35,
+          "revision": 3,
+          "title": "Closed task 35",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:35.000Z",
+          "updatedAt": "2026-12-13T09:00:35.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 34,
+          "revision": 3,
+          "title": "Closed task 34",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:34.000Z",
+          "updatedAt": "2026-12-13T09:00:34.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 33,
+          "revision": 2,
+          "title": "Closed task 33",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:33.000Z",
+          "updatedAt": "2026-12-13T09:00:33.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 32,
+          "revision": 3,
+          "title": "Closed task 32",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:32.000Z",
+          "updatedAt": "2026-12-13T09:00:32.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 31,
+          "revision": 3,
+          "title": "Closed task 31",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:31.000Z",
+          "updatedAt": "2026-12-13T09:00:31.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 30,
+          "revision": 3,
+          "title": "Closed task 30",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:30.000Z",
+          "updatedAt": "2026-12-13T09:00:30.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 29,
+          "revision": 2,
+          "title": "Closed task 29",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:29.000Z",
+          "updatedAt": "2026-12-13T09:00:29.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 28,
+          "revision": 3,
+          "title": "Closed task 28",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:28.000Z",
+          "updatedAt": "2026-12-13T09:00:28.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 27,
+          "revision": 3,
+          "title": "Closed task 27",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:27.000Z",
+          "updatedAt": "2026-12-13T09:00:27.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 26,
+          "revision": 3,
+          "title": "Closed task 26",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:26.000Z",
+          "updatedAt": "2026-12-13T09:00:26.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 25,
+          "revision": 2,
+          "title": "Closed task 25",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:25.000Z",
+          "updatedAt": "2026-12-13T09:00:25.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 24,
+          "revision": 3,
+          "title": "Closed task 24",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:24.000Z",
+          "updatedAt": "2026-12-13T09:00:24.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 23,
+          "revision": 3,
+          "title": "Closed task 23",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:23.000Z",
+          "updatedAt": "2026-12-13T09:00:23.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 22,
+          "revision": 3,
+          "title": "Closed task 22",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:22.000Z",
+          "updatedAt": "2026-12-13T09:00:22.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 21,
+          "revision": 2,
+          "title": "Closed task 21",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:21.000Z",
+          "updatedAt": "2026-12-13T09:00:21.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 20,
+          "revision": 3,
+          "title": "Closed task 20",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:20.000Z",
+          "updatedAt": "2026-12-13T09:00:20.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 19,
+          "revision": 3,
+          "title": "Closed task 19",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:19.000Z",
+          "updatedAt": "2026-12-13T09:00:19.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 18,
+          "revision": 3,
+          "title": "Closed task 18",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:18.000Z",
+          "updatedAt": "2026-12-13T09:00:18.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 17,
+          "revision": 2,
+          "title": "Closed task 17",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:17.000Z",
+          "updatedAt": "2026-12-13T09:00:17.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 16,
+          "revision": 3,
+          "title": "Closed task 16",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:16.000Z",
+          "updatedAt": "2026-12-13T09:00:16.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 15,
+          "revision": 3,
+          "title": "Closed task 15",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:15.000Z",
+          "updatedAt": "2026-12-13T09:00:15.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 14,
+          "revision": 3,
+          "title": "Closed task 14",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:14.000Z",
+          "updatedAt": "2026-12-13T09:00:14.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 13,
+          "revision": 2,
+          "title": "Closed task 13",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "cancelled",
+          "legacyState": "cancelled",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:13.000Z",
+          "updatedAt": "2026-12-13T09:00:13.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 12,
+          "revision": 3,
+          "title": "Closed task 12",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:12.000Z",
+          "updatedAt": "2026-12-13T09:00:12.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        },
+        {
+          "id": 11,
+          "revision": 3,
+          "title": "Closed task 11",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "done",
+          "legacyState": "completed",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:11.000Z",
+          "updatedAt": "2026-12-13T09:00:11.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": true,
+            "canReassign": true,
+            "canResolve": true
+          }
+        }
+      ],
+      "next": "WzE3OTcxNTI0MTEwMDAsMTFd"
+    }
+  },
+  "legacyTitle": {
+    "task": {
+      "id": 1,
+      "revision": 1,
+      "title": "Investigate why nightly exports time out for the largest workspaces and collect timings per stage and collect timings p…",
+      "titleSource": "derived",
+      "assignee": "backend-lead",
+      "requester": {
+        "kind": "user",
+        "id": "aakash",
+        "name": "Aakash"
+      },
+      "participants": [
+        "backend-lead"
+      ],
+      "status": "queued",
+      "legacyState": "queued",
+      "needsOwner": false,
+      "urgency": "normal",
+      "tags": [],
+      "parent": null,
+      "children": [],
+      "related": [],
+      "source": "api",
+      "visibility": "private",
+      "createdAt": "2026-12-13T09:00:01.000Z",
+      "updatedAt": "2026-12-13T09:00:01.000Z",
+      "blocker": null,
+      "active": false,
+      "caps": {
+        "canComment": true,
+        "canCancel": true,
+        "canRetry": true,
+        "canEdit": true,
+        "canShare": true,
+        "canReassign": true,
+        "canResolve": true
+      }
+    },
+    "requestLength": 2014
+  },
+  "explicitTitle": {
+    "version": 1,
+    "task": {
+      "id": 2,
+      "revision": 2,
+      "title": "Board header fits at 360px",
+      "titleSource": "explicit",
+      "assignee": "frontend-lead",
+      "requester": {
+        "kind": "user",
+        "id": "aakash",
+        "name": "Aakash"
+      },
+      "participants": [
+        "frontend-lead"
+      ],
+      "status": "queued",
+      "legacyState": "queued",
+      "needsOwner": false,
+      "urgency": "normal",
+      "tags": [],
+      "parent": null,
+      "children": [],
+      "related": [],
+      "source": "api",
+      "visibility": "private",
+      "createdAt": "2026-12-13T09:00:02.000Z",
+      "updatedAt": "2026-12-13T09:00:03.000Z",
+      "blocker": null,
+      "active": false,
+      "caps": {
+        "canComment": true,
+        "canCancel": true,
+        "canRetry": true,
+        "canEdit": true,
+        "canShare": true,
+        "canReassign": true,
+        "canResolve": true
+      }
+    },
+    "request": {
+      "text": "The board header wraps on small screens. Fix it.",
+      "author": {
+        "kind": "user",
+        "id": "aakash",
+        "name": "Aakash"
+      },
+      "at": "2026-12-13T09:00:02.000Z",
+      "source": "api"
+    },
+    "activity": [
+      {
+        "id": 2,
+        "revision": 1,
+        "at": "2026-12-13T09:00:02.000Z",
+        "actor": {
+          "kind": "user",
+          "id": "aakash",
+          "name": "Aakash"
+        },
+        "kind": "created",
+        "to": "frontend-lead"
+      },
+      {
+        "id": 3,
+        "revision": 2,
+        "at": "2026-12-13T09:00:03.000Z",
+        "actor": {
+          "kind": "user",
+          "id": "aakash",
+          "name": "Aakash"
+        },
+        "kind": "retitled",
+        "from": "Header fits on phones",
+        "to": "Board header fits at 360px"
+      }
+    ],
+    "result": null
+  },
+  "blocked": {
+    "id": 3,
+    "revision": 3,
+    "title": "Rotate the production signing key",
+    "titleSource": "derived",
+    "assignee": "ci-management",
+    "requester": {
+      "kind": "user",
+      "id": "aakash",
+      "name": "Aakash"
+    },
+    "participants": [
+      "ci-management"
+    ],
+    "status": "blocked",
+    "legacyState": "blocked",
+    "needsOwner": false,
+    "urgency": "normal",
+    "tags": [],
+    "parent": null,
+    "children": [],
+    "related": [],
+    "source": "api",
+    "visibility": "private",
+    "createdAt": "2026-12-13T09:00:04.000Z",
+    "updatedAt": "2026-12-13T09:00:05.000Z",
+    "blocker": "Waiting on the owner's decision about production credentials.",
+    "active": false,
+    "caps": {
+      "canComment": true,
+      "canCancel": true,
+      "canRetry": true,
+      "canEdit": true,
+      "canShare": true,
+      "canReassign": true,
+      "canResolve": true
+    }
+  },
+  "memberView": {
+    "list": {
+      "version": 1,
+      "viewer": {
+        "role": "user",
+        "canCreate": true,
+        "canEdit": false
+      },
+      "workers": [
+        {
+          "id": "backend-lead",
+          "name": "Backend Lead",
+          "running": false,
+          "paused": false
+        },
+        {
+          "id": "ci-management",
+          "name": "CI Lead",
+          "running": false,
+          "paused": false
+        },
+        {
+          "id": "frontend-lead",
+          "name": "Frontend Lead",
+          "running": false,
+          "paused": false
+        },
+        {
+          "id": "orchestrator",
+          "name": "Orchestrator",
+          "running": false,
+          "paused": false
+        },
+        {
+          "id": "pr-review",
+          "name": "PR Review Lead",
+          "running": false,
+          "paused": false
+        }
+      ],
+      "tasks": [
+        {
+          "id": 2,
+          "revision": 2,
+          "title": "Kabir: export my team's invoices",
+          "titleSource": "derived",
+          "assignee": "backend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "kabir@example.com",
+            "name": "Kabir"
+          },
+          "participants": [
+            "backend-lead"
+          ],
+          "status": "queued",
+          "legacyState": "queued",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [
+            3
+          ],
+          "source": "member",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:02.000Z",
+          "updatedAt": "2026-12-13T09:00:04.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": false,
+            "canReassign": false,
+            "canResolve": false
+          }
+        },
+        {
+          "id": 3,
+          "revision": 1,
+          "title": "Kabir: fix the invoice date format",
+          "titleSource": "derived",
+          "assignee": "frontend-lead",
+          "requester": {
+            "kind": "user",
+            "id": "kabir@example.com",
+            "name": "Kabir"
+          },
+          "participants": [
+            "frontend-lead"
+          ],
+          "status": "queued",
+          "legacyState": "queued",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [],
+          "related": [
+            2
+          ],
+          "source": "member",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:03.000Z",
+          "updatedAt": "2026-12-13T09:00:03.000Z",
+          "blocker": null,
+          "active": false,
+          "caps": {
+            "canComment": true,
+            "canCancel": true,
+            "canRetry": true,
+            "canEdit": true,
+            "canShare": false,
+            "canReassign": false,
+            "canResolve": false
+          }
+        }
+      ]
+    },
+    "detail": {
+      "version": 1,
+      "task": {
+        "id": 2,
+        "revision": 2,
+        "title": "Kabir: export my team's invoices",
+        "titleSource": "derived",
+        "assignee": "backend-lead",
+        "requester": {
+          "kind": "user",
+          "id": "kabir@example.com",
+          "name": "Kabir"
+        },
+        "participants": [
+          "backend-lead"
+        ],
+        "status": "queued",
+        "legacyState": "queued",
+        "needsOwner": false,
+        "urgency": "normal",
+        "tags": [],
+        "parent": null,
+        "children": [],
+        "related": [
+          3
+        ],
+        "source": "member",
+        "visibility": "private",
+        "createdAt": "2026-12-13T09:00:02.000Z",
+        "updatedAt": "2026-12-13T09:00:04.000Z",
+        "blocker": null,
+        "active": false,
+        "caps": {
+          "canComment": true,
+          "canCancel": true,
+          "canRetry": true,
+          "canEdit": true,
+          "canShare": false,
+          "canReassign": false,
+          "canResolve": false
+        }
+      },
+      "request": {
+        "text": "Kabir: export my team's invoices",
+        "author": {
+          "kind": "user",
+          "id": "kabir@example.com",
+          "name": "Kabir"
+        },
+        "at": "2026-12-13T09:00:02.000Z",
+        "source": "member"
+      },
+      "activity": [
+        {
+          "id": 2,
+          "revision": 1,
+          "at": "2026-12-13T09:00:02.000Z",
+          "actor": {
+            "kind": "user",
+            "id": "kabir@example.com",
+            "name": "Kabir"
+          },
+          "kind": "created",
+          "to": "backend-lead"
+        },
+        {
+          "id": 4,
+          "revision": 2,
+          "at": "2026-12-13T09:00:04.000Z",
+          "actor": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "kind": "linked",
+          "parent": null,
+          "related": [
+            3
+          ]
+        }
+      ],
+      "result": null
+    },
+    "ownerSees": {
+      "id": 2,
+      "revision": 2,
+      "title": "Kabir: export my team's invoices",
+      "titleSource": "derived",
+      "assignee": "backend-lead",
+      "requester": {
+        "kind": "user",
+        "id": "kabir@example.com",
+        "name": "Kabir"
+      },
+      "participants": [
+        "backend-lead"
+      ],
+      "status": "queued",
+      "legacyState": "queued",
+      "needsOwner": false,
+      "urgency": "normal",
+      "tags": [],
+      "parent": 1,
+      "children": [],
+      "related": [
+        3
+      ],
+      "source": "member",
+      "visibility": "private",
+      "createdAt": "2026-12-13T09:00:02.000Z",
+      "updatedAt": "2026-12-13T09:00:04.000Z",
+      "blocker": null,
+      "active": false,
+      "caps": {
+        "canComment": true,
+        "canCancel": true,
+        "canRetry": true,
+        "canEdit": true,
+        "canShare": true,
+        "canReassign": true,
+        "canResolve": true
+      }
+    }
+  }
+}

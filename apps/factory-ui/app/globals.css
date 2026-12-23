@@ -1,0 +1,383 @@
+:root {
+  --ink:#232323;
+  --secondary:#636363;
+  --paper:#fff;
+  --soft:#f7f7f7;
+  --hover:#efefef;
+  --edge:#e6e6e6;
+  --shadow-sm:0 1px 4px rgb(25 25 25 / 7%), 0 0 0 1px rgb(25 25 25 / 6%);
+  --shadow-md:0 3px 16px rgb(25 25 25 / 7%), 0 1px 4px rgb(25 25 25 / 4%), 0 0 0 1px rgb(25 25 25 / 8%);
+  --gutter:28px;
+  --column:47rem;
+}
+body {
+  margin:0; background:var(--paper); color:var(--ink); font-size:14px; line-height:1.5;
+  --mantine-color-text:var(--ink); --mantine-color-dimmed:var(--secondary);
+  --mantine-color-placeholder:#747474; --mantine-color-error:#414141;
+  --mantine-color-default-border:#e5e5e5;
+}
+::selection { background:#dedede; color:var(--ink) }
+/* The link default sits in the base layer, under Tailwind's utilities (app/tasks/board.css). Unlayered, it beat
+   every utility, so a shadcn Button rendered as a link (asChild) lost text-primary-foreground and showed ink on
+   ink, in light and dark alike (task 171). Mantine's layer comes first, so this still overrides Mantine's links. */
+@layer base { a { color:inherit; text-underline-offset:3px } }
+hr { border:0; border-top:1px solid var(--edge); margin:1.5em 0 }
+h1,h2,h3,p { margin:0 }
+h1,h2,h3,strong,b { font-weight:600 }
+h1,h2 { font-size:19px; letter-spacing:-.025em; line-height:1.3 }
+small,.messageMeta,time,.empty p,.inspect p,dt,nav p { color:var(--secondary) }
+small { font-size:12px }
+:focus-visible { outline:2px solid #707070; outline-offset:2px }
+svg.lucide { flex:none; width:18px; height:18px; stroke-width:1.75 }
+code,pre { font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace }
+code { overflow-wrap:anywhere }
+:not(pre) > code { background:var(--hover); border-radius:5px; padding:.12em .32em; font-size:.88em }
+pre { background:var(--soft); border-radius:14px; padding:16px; margin:12px 0; overflow:auto; max-height:26rem; tab-size:2 }
+pre code { font:inherit; overflow-wrap:normal }
+.space { flex:1 }
+.stack { display:grid; grid-template-columns:minmax(0,1fr); gap:16px }
+.brand,.sectionHeading,.project,.bar,.streambar,.streamControls,.streamStatus,.name,
+.messageMeta,.toolbar,.modelControls,.actions,.answer,.dialogActions,.picker {
+  display:flex; gap:8px; align-items:center;
+}
+.identity h1,.workspaceName,.messageMeta > span,.attachments .mantine-Button-label span,.picker > span {
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+
+/* Shared component theme */
+.mantine-Button-label { gap:7px }
+.mantine-ActionIcon-root { color:#545454 }
+.mantine-ActionIcon-root:disabled { color:#989898; background:transparent }
+.mantine-ActionIcon-root:hover:enabled,.mantine-ActionIcon-root[aria-expanded=true]:not([aria-controls=navigation]),
+.picker:hover:enabled,.picker[aria-expanded=true] { color:var(--ink); background:var(--hover) }
+.mantine-InputWrapper-label { margin-bottom:5px }
+.mantine-Input-input:focus { outline:none; box-shadow:0 0 0 2px #e9e9e9 }
+.mantine-Input-input:disabled { opacity:1 }
+.mantine-Tooltip-tooltip { font-size:13px; overflow-wrap:anywhere; max-width:min(90vw,320px) }
+.picker { min-width:0; min-height:36px; border-radius:10px; padding:6px 10px; font-size:14px; font-weight:500 }
+.picker:disabled { color:#767676; cursor:default }
+.picker .chevron { margin-left:auto; width:15px; height:15px; color:var(--secondary) }
+.picker[aria-expanded=true] .chevron { transform:rotate(180deg) }
+.menuSurface {
+  padding:6px; border:0; max-height:min(56dvh,420px); overflow-y:auto; overscroll-behavior:contain;
+  max-width:calc(100vw - 24px); scrollbar-width:thin; box-shadow:var(--shadow-md),0 8px 32px rgb(25 25 25 / 6%);
+}
+.menuItem { padding:9px 11px; line-height:1.4; border-radius:10px; overflow-wrap:anywhere }
+.menuItem[aria-current=true],.menuItem[data-checked] { font-weight:550; background:var(--soft) }
+.menuItem:focus-visible,.menuItem:hover,.menuItem[data-combobox-selected] { background:#ededed; outline:none }
+.menuItem svg.lucide { width:16px; height:16px; stroke-width:2 }
+.menuLabel { padding:7px 11px 5px; font-weight:500; color:var(--secondary); font-size:13px }
+.level { text-transform:capitalize }
+.modal { overflow-wrap:anywhere }
+.modalTitle { font-size:19px; font-weight:600; letter-spacing:-.025em }
+.dialogActions { justify-content:flex-end; margin-top:4px; flex-wrap:wrap }
+.drawerBody { height:100dvh; overflow:hidden }
+
+/* Navigation and workspace */
+.shell { height:100dvh; display:flex; overflow:hidden }
+.rail,.panel { flex:none; display:flex; flex-direction:column; background:#f8f8f8; height:100%; min-height:0 }
+.rail { width:272px; padding:0 12px }
+.rail[hidden] { display:none }
+.brand { min-height:62px; font-weight:600; font-size:19px; letter-spacing:-.035em; padding:0 4px 0 6px; gap:6px }
+.brand button,.sectionHeading button { margin-left:auto }
+.project { gap:4px; margin-bottom:14px; padding:3px 4px 3px 2px; background:white; box-shadow:var(--shadow-sm); border-radius:13px }
+.project .picker { flex:1; gap:10px; padding-inline:9px }
+.newSession { padding-inline:11px; text-align:left; height:40px; border-radius:10px }
+.newSession .mantine-Button-inner { justify-content:flex-start }
+.newSession .mantine-Button-label { gap:11px }
+.searchBox { margin-top:4px }
+.searchBox input { background:transparent; border-color:transparent; padding-left:40px; font-size:14px }
+.searchBox input:focus { background:white; border-color:#cecece }
+.searchBox .mantine-Input-section { color:var(--secondary); width:39px }
+.rail nav { flex:1; overflow:auto; margin:0 -6px; padding:0 6px 16px; scrollbar-width:thin }
+.sectionHeading { margin:16px 2px 3px 11px; min-height:34px }
+.sectionHeading h2 { font-size:13px; color:var(--secondary); font-weight:600; letter-spacing:0 }
+.sectionHeading span { margin-left:4px; font-weight:400; font-variant-numeric:tabular-nums }
+.navItem { border-radius:10px; min-height:41px; padding:9px 11px }
+.navItem[data-active] { background:#eaeaea; color:var(--ink); font-weight:550 }
+.navItem:hover { background:#ededed }
+.navItem small { font-variant-numeric:tabular-nums; font-weight:400; white-space:nowrap }
+nav p { padding:6px 10px; font-size:13px }
+/* Host machine CPU and memory under Settings (task 180). The height is kept so Settings never moves. */
+.hostFooter { min-height:46px; padding:8px 11px 12px; font-size:12px; color:var(--secondary); display:flex; align-items:center }
+.hostStats { flex:1; min-width:0; display:grid; grid-template-columns:minmax(0,4fr) minmax(0,6fr); gap:14px }
+.hostMeter { min-width:0; display:grid; gap:4px }
+.hostMeter > span:first-child { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums }
+.hostMeter b { font-weight:550; color:var(--ink); margin-right:2px }
+.hostBar { height:3px; border-radius:2px; background:#e3e3e3; overflow:hidden }
+.hostBar > span { display:block; height:100%; border-radius:inherit; background:#6b6b6b; transition:width .4s ease }
+.hostOffline { display:flex; align-items:center; gap:7px; color:var(--ink); font-weight:500 }
+.hostOffline svg.lucide { width:15px; height:15px; color:var(--secondary) }
+.streamStatus i { width:7px; height:7px; background:#ccc; border-radius:50%; flex:none }
+.streamStatus i.online { background:#575757 }
+
+main { flex:1; min-width:0; display:flex; flex-direction:column; container-type:inline-size }
+.bar { min-height:70px; padding:12px 20px; flex:none; gap:12px }
+.identity { flex:1; min-width:0 }
+.subtitle,.streamStatus,.streamStatus > span { display:flex; gap:8px; align-items:center }
+.subtitle { color:var(--secondary); font-size:13px; margin-top:2px; flex-wrap:wrap; row-gap:2px }
+.workspaceName { max-width:100%; min-width:0 }
+.streamStatus { flex-wrap:wrap; gap:4px 10px; font-variant-numeric:tabular-nums; white-space:nowrap }
+.streamStatus .pendingLink { height:auto; padding:0; font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:3px }
+.role { text-transform:capitalize }
+.role::before { content:"·" }
+.streambar { min-width:0 }
+.streamControls { gap:0; min-width:0; background:var(--soft); border-radius:20px }
+.streamControls .picker { border-radius:20px; max-width:21cqi }
+.streamControls .mantine-Button-root { padding-inline:10px }
+/* #178: no branch to show (an older host, or no repository): said in secondary ink, never as a branch. */
+.streamControls .noBranch { color:var(--secondary); font-weight:400 }
+.activity { color:#505050 }
+@container (max-width:720px) {
+  .bar,.streambar { gap:6px }
+  .bar { padding:10px 12px }
+  .identity h1 { font-size:17px }
+}
+@container (max-width:660px) {
+  .bar { flex-wrap:wrap; gap:4px 8px }
+  .streambar { order:1; flex:0 0 100%; justify-content:space-between; gap:4px }
+  .streamControls .branch { max-width:41cqi }
+  .subtitle { font-size:12px; gap:2px 8px }
+}
+@container (max-width:390px) {
+  .streambar .picker { gap:5px; padding-inline:7px }
+  .streambar .activity svg:first-child { display:none }
+  .streamControls .mantine-Button-root { padding-inline:6px }
+}
+/* Conversation */
+.timeline { position:relative; flex:1; min-height:0; display:flex }
+.scroll { overflow-y:auto; width:100%; overscroll-behavior:contain; padding:0 var(--gutter) }
+.paper,.dock { width:min(100%,var(--column)); margin-inline:auto }
+.paper { padding:12px 0 6px }
+.older,.latest { display:flex; background:var(--paper); border-radius:22px; box-shadow:var(--shadow-sm) }
+.older { margin:12px auto }
+.latest { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); z-index:1 }
+.latest:disabled { display:none }
+.empty {
+  display:flex; gap:12px; padding:24px; justify-content:center; align-items:center;
+  flex-direction:column; text-align:center; overflow-wrap:anywhere;
+}
+.empty h1,.empty h2 { font-size:clamp(24px,3vw,30px); font-weight:550; letter-spacing:-.035em; text-wrap:balance }
+.empty p { max-width:54ch; text-wrap:pretty; font-size:16px; line-height:1.6 }
+.workspaceEmpty { flex:1; min-height:70dvh; padding-bottom:12dvh }
+.threadEmpty { padding:10px 0 12px }
+.day {
+  text-align:center; font-size:13px; margin:10px 0 24px; font-weight:500;
+  font-variant-numeric:tabular-nums;
+}
+article { margin:22px 0; font-size:16px; line-height:1.7; overflow-wrap:anywhere }
+.entry:last-child article { margin-bottom:8px }
+.entry time,.activityLine time { font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums }
+.speaker { display:block; margin-bottom:6px; font-size:14px }
+.human { margin-left:auto; max-width:82%; width:fit-content }
+.plain {
+  white-space:pre-wrap; background:#f2f2f2; padding:11px 18px; border-radius:22px;
+  width:fit-content; margin-left:auto; line-height:1.55;
+}
+.messageMeta { font-size:12px; line-height:1.4; margin:4px 0 0 -6px; gap:8px }
+.human .messageMeta { flex-direction:row-reverse; margin:4px -6px 0 0 }
+.messageMeta > span { max-width:40ch }
+button.copy { min-width:28px; min-height:28px; padding:6px; border-radius:8px }
+.copy svg.lucide,.log svg.lucide { width:15px; height:15px }
+@media (hover:hover) {
+  .human:not(:hover,:focus-within) .messageMeta { opacity:0 }
+  .agent:not(:hover,:focus-within) .messageMeta > :is(span,time) { opacity:0 }
+}
+.markdown :is(p,ul,ol,blockquote,pre) { margin:0 0 1em }
+.markdown :is(h1,h2,h3,h4,h5,h6) {
+  font-size:1.06em; line-height:1.35; letter-spacing:-.015em; margin:1.3em 0 .55em;
+}
+.markdown h1 { font-size:1.4em }
+.markdown h2 { font-size:1.22em }
+.markdown :is(ul,ol) { padding-left:1.55em }
+.markdown li { padding-left:.2em }
+.markdown li + li { margin-top:.35em }
+.markdown li > :is(ul,ol) { margin:.4em 0 0 }
+.markdown li > p { margin-bottom:.5em }
+.markdown blockquote { border-left:3px solid var(--edge); padding-left:16px; color:#484848 }
+.markdown > :first-child { margin-top:0 }
+.markdown > :last-child { margin-bottom:0 }
+
+/* Tables scroll within a reply, independent of the thread. */
+.tableScroll { max-width:100%; overflow-x:auto; margin:0 0 1.25em; scrollbar-width:thin }
+.tableScroll table {
+  width:100%; border-collapse:collapse; font-size:15px; line-height:1.55;
+  text-align:left; font-variant-numeric:tabular-nums;
+}
+.tableScroll :is(th,td) {
+  vertical-align:top; padding:10px 12px; min-width:6rem; border-bottom:1px solid var(--edge);
+}
+.tableScroll th { font-weight:600; border-bottom-color:#ccc }
+.tableScroll tr > :first-child { padding-left:0 }
+.tableScroll tr > :last-child { padding-right:0 }
+.tableScroll tbody tr:last-child td { border-bottom:0 }
+.tableScroll tbody tr:hover { background:var(--soft) }
+
+/* Tool activity */
+.log { margin:3px 0; font-size:14px; color:var(--secondary) }
+.log .mantine-Accordion-control { padding-inline:10px; min-height:38px; border-radius:10px }
+.log .mantine-Accordion-label { display:flex; align-items:center; min-width:0; gap:8px; padding:7px 0; font-size:14px }
+.log .mantine-Accordion-label :is(strong,span) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.log .mantine-Accordion-label span { flex:1 }
+.log strong { font-weight:500; max-width:60%; color:var(--ink) }
+.log.bad strong,.error { font-weight:600; color:var(--ink) }
+.log .mantine-Accordion-content { padding:6px 10px }
+.log p { overflow-wrap:anywhere }
+.output { position:relative; color:var(--ink) }
+.output pre { white-space:pre-wrap; overflow-wrap:anywhere; padding-right:44px }
+.output button.copy { position:absolute; top:6px; right:8px; background:var(--paper) }
+.activityLine { margin:8px 0 }
+.entry article:has(+ .activityLine) { margin-bottom:6px }
+.entry:has(.activityLine) + .entry article { margin-top:12px }
+.progressLine {
+  width:fit-content; max-width:100%; display:flex; align-items:center; gap:8px; padding:6px 0;
+  min-height:36px; font-size:14px; color:var(--secondary); line-height:1.5;
+  white-space:nowrap; text-align:left;
+}
+.progressLine svg { width:16px; height:16px }
+.progressText { min-width:0; overflow:hidden; text-overflow:ellipsis }
+button.progressLine:enabled:hover,button.progressLine[aria-expanded=true] { background:transparent; color:var(--ink) }
+.progressLine[aria-expanded=true] > svg:last-child { transform:rotate(90deg) }
+.shimmer { font-weight:500 }
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  @supports (background-clip:text) and (color:color-mix(in srgb,currentColor,white)) {
+    .shimmer {
+      background:linear-gradient(105deg,var(--ink) 40%,color-mix(in srgb,var(--ink) 82%,var(--paper)) 50%,var(--ink) 60%);
+      background-size:220% 100%; background-clip:text; color:transparent;
+      animation:activityShimmer 2.4s linear infinite;
+    }
+  }
+}
+@keyframes activityShimmer { from { background-position:110% 0 } to { background-position:-10% 0 } }
+#toolHistory .output .copy { top:36px }
+.dock { width:min(calc(100% - 2 * var(--gutter)),var(--column)); flex:none; padding:10px 0 24px }
+.composer { padding:12px; box-shadow:var(--shadow-md) }
+.composer textarea,.composer textarea:disabled {
+  font-size:16px; line-height:1.55; padding:4px 8px; resize:none; min-height:36px; max-height:22dvh;
+  background:transparent; border:0;
+}
+.composer textarea:focus { outline:none; box-shadow:none }
+.composer:has(textarea:focus-visible) { box-shadow:var(--shadow-md),0 0 0 1px #aaa }
+.toolbar { gap:6px; margin-top:10px }
+.toolbar .attach,.toolbar .send { width:36px; height:36px; border-radius:50%; flex:none }
+.toolbar .attach { background:var(--soft); color:var(--ink) }
+.attach svg.lucide,.send svg.lucide { width:21px; height:21px }
+.modelControls { gap:2px; min-width:0; color:#505050 }
+.modelControls .picker { border-radius:20px }
+.modelControls svg { width:16px; height:16px }
+.toolbar .send { background:#303030; color:white }
+.toolbar .send:enabled:hover { background:#474747; color:white }
+.toolbar .send:disabled { background:#dedede; color:white }
+.send svg.lucide { stroke-width:2.2 }
+/* While a turn runs and nothing is typed, the same circle stops it: a filled square, no word. */
+.toolbar .send[data-action=stop] svg.lucide { width:14px; height:14px; fill:currentColor }
+.reason { display:block; font-size:13px; margin-top:10px; text-align:center; overflow-wrap:anywhere; white-space:pre-wrap; max-height:16dvh; overflow:auto }
+@media (min-height:641px) {
+  .timeline:has(.threadEmpty) { flex:0 1 auto; margin-top:auto }
+  .timeline:has(.threadEmpty) + .dock { margin-bottom:auto; padding-bottom:min(12dvh,120px) }
+}
+
+.decisions { margin:18px 2px; scroll-margin-block:16px }
+.decision { padding:18px; margin-bottom:14px; box-shadow:var(--shadow-md); font-size:15px; overflow-wrap:anywhere }
+.decision svg { vertical-align:middle }
+.decision p { white-space:pre-wrap; margin:8px 0 }
+.actions { flex-wrap:wrap; margin:12px 0 0 }
+.actions button { max-width:100% }
+.decision .actions button { height:auto; min-height:36px; padding-block:7px }
+.decision .mantine-Button-label { white-space:normal; line-height:1.45; overflow-wrap:anywhere }
+.composer .actions { max-height:16dvh; overflow:auto; margin:0 0 6px; padding:4px }
+.answer { margin-top:12px }
+.answer .mantine-TextInput-root { flex:1; min-width:0 }
+.notice {
+  margin:4px auto; padding:9px 16px; flex:none; max-width:95%; font-size:14px; white-space:pre-wrap;
+  overflow-wrap:anywhere; max-height:16dvh; overflow:auto;
+}
+.panel { overflow:auto; padding:18px; width:300px }
+.drawerBody :is(.rail,.panel) { width:100% }
+.panel > button { align-self:flex-end }
+.inspect { overflow-wrap:anywhere }
+.inspect h2 { min-height:34px; display:flex; align-items:center; font-size:17px }
+.panel > button + .inspect h2 { margin:-34px 36px 0 0 }
+.panel .notice { margin:8px 0 }
+.inspect .name { font-size:16px; font-weight:550; margin:22px 0 6px }
+.inspect p { margin:10px 0 20px; line-height:1.6 }
+dl { display:grid; grid-template-columns:1fr 1.2fr; gap:12px 6px; padding:8px 0 }
+dt { text-transform:capitalize }
+dd { margin:0; text-align:right }
+dd:has(code) { grid-column:1/-1; text-align:left; user-select:all }
+.pair { display:contents }
+
+@container (max-width:500px) {
+  .toolbar { gap:4px }
+  .effort span,.effort .chevron { display:none }
+  .effort { flex:none; padding-inline:9px }
+  .model { padding-inline:6px; gap:4px }
+}
+@media(max-width:760px) {
+  :root { --gutter:16px }
+  .navItem,.picker,.log .mantine-Accordion-control { min-height:40px }
+  .mantine-ActionIcon-root { min-width:38px; min-height:38px }
+  .searchBox input,.answer input,.modal .mantine-Input-input { font-size:16px }
+  .dock { padding:6px 0 max(12px,env(safe-area-inset-bottom)) }
+  .composer { padding:9px }
+  .toolbar { margin-top:6px }
+  .human { max-width:92% }
+  .plain { padding:10px 16px; border-radius:20px }
+  .messageMeta > span { max-width:44vw }
+  .paper { padding:4px 0 10px }
+  article { margin:18px 0 }
+}
+@media(max-width:380px) { :root { --gutter:12px } }
+@media(max-height:640px) {
+  main,.rail { overflow:auto }
+  nav { min-height:100px }
+  .bar { min-height:0; padding-block:6px }
+  .rail > * { flex-shrink:0 }
+  .timeline { min-height:120px }
+}
+@media(prefers-reduced-motion:reduce) { * { animation:none!important; transition:none!important } }
+
+/* Settings → Resources */
+.settingsLink { margin-top:auto; flex:none }
+.settingsLink[aria-current=page] { background:#eaeaea; font-weight:550 }
+.queueTab { flex:none; margin-bottom:6px; border-radius:10px }
+.resources { width:min(100%,var(--column)); margin-inline:auto; padding:8px 0 32px; display:grid; gap:28px }
+.resources > [role=status]:first-child { display:flex; gap:10px; align-items:center; color:var(--secondary) }
+.resourceSection { display:grid; gap:10px }
+.resourceSection h2,.resourceHeading { display:flex; align-items:center; gap:8px }
+.resourceHeading { justify-content:space-between; flex-wrap:wrap; row-gap:8px }
+.resourceSection > p,.resourceBlocked p { color:var(--secondary); max-width:62ch }
+.resourceList { list-style:none; margin:0; padding:0; display:grid; gap:8px }
+.resourceRow { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 16px; align-items:center;
+  padding:12px 14px; background:var(--paper); border-radius:13px; box-shadow:var(--shadow-sm) }
+.resourceRow[aria-busy=true] { background:var(--soft) }
+.resourceMain { display:grid; min-width:0; overflow-wrap:anywhere }
+.resourceState { display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end }
+.resourceActions { grid-column:1 / -1; display:flex; gap:12px; align-items:center; flex-wrap:wrap; color:var(--secondary) }
+.resourceEmpty { display:flex; gap:8px; align-items:center; padding:12px 14px; background:var(--soft); border-radius:13px }
+.resourceBlocked { display:grid; gap:12px; justify-items:start; padding:20px; background:var(--soft); border-radius:13px }
+.boundary ul { margin:6px 0 0; padding-left:18px; display:grid; gap:4px }
+@container (max-width:480px) {
+  .resourceRow { grid-template-columns:minmax(0,1fr) }
+  .resourceState { justify-content:flex-start }
+}
+.resourceViewer { color:var(--secondary) }
+.resourceSection h2 small { font-weight:400; color:var(--secondary) }
+.resourcePast { box-shadow:none; background:var(--soft) }
+.settingsPanel { display:grid; gap:28px; padding-top:20px }
+.settingsTabs .mantine-Tabs-list { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none }
+.settingsTabs .mantine-Tabs-tab { white-space:nowrap }
+.settingsTabs .mantine-Tabs-tab:focus-visible { outline:2px solid var(--ink); outline-offset:-2px }
+.settingsLoading { display:flex; gap:8px; align-items:center; color:var(--secondary) }
+.resourceSection h3 { font-size:14px; color:var(--secondary); font-weight:500 }
+.resourceList.nested { grid-column:1 / -1 }
+.resourceList.nested .resourceRow { box-shadow:none; background:var(--soft) }
+.codeRow { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+.codeRow code { font-size:20px; letter-spacing:.08em; background:var(--soft); padding:6px 10px; border-radius:8px; overflow-wrap:anywhere }
+.deviceCode a { display:inline-flex; gap:4px; align-items:center; font-weight:550 }
+.deviceCode [role=status] { display:flex; gap:8px; align-items:center; color:var(--secondary) }
+.teamJob { padding:16px; background:var(--soft); border-radius:13px }
+.memberShell { height:100dvh; display:flex; flex-direction:column; overflow:hidden }
+.memberShell main { flex:1; min-height:0 }
+.memberSwitch { padding-top:0; color:var(--secondary) }
+.signIn { max-width:28rem }

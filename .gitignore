@@ -1,0 +1,19 @@
+node_modules/
+.env
+*.db
+*.db-*
+.DS_Store
+__pycache__/
+.secondaxis/
+.loxomi/
+/Add Claude Logins.command
+.env.*
+!.env.example
+.claude/settings.local.json
+.worktrees/
+.playwright-mcp/
+*.log
+*.tsbuildinfo
+# Local output and a stray test artifact in the main checkout
+/output/
+/undefined/

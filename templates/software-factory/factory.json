@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "git": "autonomous",
+  "id": "software-factory",
+  "defaultModel": "claude-opus-5-6",
+  "sharedSkills": [],
+  "roles": {
+    "coordinator": {
+      "execution": "delegate",
+      "purpose": "Turn requests and reported problems into owned work and verify the combined result.",
+      "skills": ["dispatch-work", "coordinate-peers", "verify-delivery"]
+    },
+    "engineer": {
+      "purpose": "Own a job from the request to a verified result.",
+      "skills": ["manage-worktree", "coordinate-peers", "verify-delivery", "dispatch-work", "implement-change", "define-contract", "design-interface", "review-change", "diagnose-ci"]
+    },
+    "watcher": {
+      "execution": "watch",
+      "effort": "high",
+      "purpose": "Check one thing on a schedule and report real problems. Takes no other work.",
+      "skills": []
+    },
+    "setup": {
+      "execution": "staff",
+      "effort": "max",
+      "purpose": "Decide which standing agents this project needs, create them and keep the team useful. Takes no other work.",
+      "skills": []
+    }
+  }
+}

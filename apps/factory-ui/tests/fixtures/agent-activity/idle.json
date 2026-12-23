@@ -1,0 +1,12 @@
+{
+  "name": "frontend-lead",
+  "running": false,
+  "queued": 0,
+  "queuedMessages": 0,
+  "queuedNotices": 0,
+  "activity": {
+    "state": "idle",
+    "since": "2026-12-14T19:00:00.000Z",
+    "at": "2026-12-14T19:00:05.000Z"
+  }
+}

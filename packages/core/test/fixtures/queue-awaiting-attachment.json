@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "note": "Produced by the host (#1631, confirmed on #1607 r8-r9): GET /session/:id/queue on a Factory agent chat after a double failure, and the tick's expiry drop. Shape rules, never literal values: ids match idPattern and are written att_<id>; queuedAt and expiresAt are ISO 8601 (written <iso>) with expiresAt = queuedAt + sendWindowMs; task is the send's Queue task id (written <task>). Only the send's author sees its rows. Rows without `state` are ordinary queued inputs.",
+  "idPattern": "^att_[A-Za-z0-9_-]{24}$",
+  "sendWindowMs": 600000,
+  "requests": {
+    "imageOnly": {
+      "text": "Check the screenshot",
+      "requestKey": "k_aw1",
+      "images": [{ "mediaType": "image/png", "data": "iVBORw0KGgoB" }]
+    },
+    "mixed": {
+      "text": "Compare with this config",
+      "requestKey": "k_aw2",
+      "images": [{ "mediaType": "image/png", "data": "iVBORw0KGgoC" }],
+      "files": [{ "name": "settings.json", "mediaType": "application/json", "data": "eyJyZXRyaWVzIjozfQ==" }]
+    }
+  },
+  "listing": {
+    "inputs": [
+      {
+        "requestKey": "k_aw1",
+        "text": "Check the screenshot",
+        "images": [{ "mediaType": "image/png", "size": 9 }],
+        "position": null,
+        "queuedAt": "<iso>",
+        "state": "awaiting_attachment",
+        "expiresAt": "<iso>",
+        "task": "<task>",
+        "streamId": "main"
+      },
+      {
+        "requestKey": "k_aw2",
+        "text": "Compare with this config",
+        "images": [{ "mediaType": "image/png", "size": 9 }],
+        "files": [{ "id": "att_<id>", "name": "settings.json", "mediaType": "application/json", "size": 13 }],
+        "position": null,
+        "queuedAt": "<iso>",
+        "state": "awaiting_attachment",
+        "expiresAt": "<iso>",
+        "task": "<task>",
+        "streamId": "main"
+      }
+    ]
+  },
+  "legacyRow": {
+    "requestKey": "k_aw1",
+    "text": "Check the screenshot",
+    "imagesUnknown": true,
+    "position": null,
+    "queuedAt": "<iso>",
+    "state": "awaiting_attachment",
+    "expiresAt": "<iso>",
+    "task": "<task>",
+    "streamId": "main"
+  },
+  "expiryDrop": {
+    "kind": "message.dropped",
+    "author": { "kind": "system", "id": "queue" },
+    "payload": { "requestKey": "k_aw1", "streamId": "main", "reason": "failed", "cause": "attachment_expired" },
+    "requestKey": "k_aw1",
+    "audience": "user:owner"
+  }
+}

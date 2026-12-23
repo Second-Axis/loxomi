@@ -1,0 +1,41 @@
+/* Composer attachments and the page-wide drop target. Uses the app's existing variables only. */
+.thumbs { display:flex; flex-wrap:wrap; gap:8px; list-style:none; margin:0 0 8px; padding:0 }
+.thumb {
+  position:relative; display:grid; grid-template-rows:64px auto; gap:4px; width:84px; padding:4px;
+  border:1px solid var(--edge); border-radius:10px; background:var(--soft);
+}
+.thumb img { width:100%; height:64px; object-fit:cover; border-radius:6px; background:var(--paper) }
+.thumbName { font-size:12px; color:var(--secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.thumb .thumbRemove { position:absolute; top:2px; right:2px; background:var(--paper); box-shadow:var(--shadow-sm) }
+.thumb .thumbRemove svg { width:16px; height:16px }
+
+.dropOverlay {
+  position:fixed; inset:8px; z-index:300; display:grid; place-items:center; pointer-events:none;
+  border:2px dashed var(--secondary); border-radius:16px; background:rgb(255 255 255 / 86%);
+}
+.dropOverlay { align-content:center; gap:8px }
+.dropOverlay small { color:var(--secondary); font-size:13px }
+.dropOverlay svg { width:18px; height:18px; vertical-align:-3px; margin-right:6px }
+.dropOverlay span { padding:10px 16px; border-radius:999px; background:var(--paper); box-shadow:var(--shadow-md); color:var(--ink); font-weight:550 }
+@media (prefers-reduced-motion:no-preference) { .dropOverlay { animation:dropIn .12s ease-out } }
+@keyframes dropIn { from { opacity:0 } to { opacity:1 } }
+@media (max-width:640px) { .thumb { width:72px; grid-template-rows:52px auto } .thumb img { height:52px } }
+
+/* Outgoing messages not yet picked up (#745): the user's own message, slightly quieter.
+   State is conveyed to assistive tech (aria-busy, hidden text), never as visible notices. */
+.pendingList { list-style:none; margin:0 0 8px; padding:0; display:grid; gap:8px; max-height:40dvh; overflow:auto }
+.entry.pending article { margin:0 0 0 auto }
+.entry.pending:not(.failed) article { opacity:.6 }
+.pendingImages { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; list-style:none; margin:0 0 6px; padding:0 }
+.pendingImages img { width:64px; height:64px; object-fit:cover; border-radius:8px; border:1px solid var(--edge) }
+.pendingError { margin-top:6px }
+.pendingActions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; margin-top:4px }
+@media (prefers-reduced-motion:no-preference) { .entry.pending article { transition:opacity .15s ease-out } }
+.pendingImages .pendingPlaceholder { display:grid; place-items:center; width:64px; height:64px; border-radius:8px;
+  background:var(--ui-muted, #f2f2f2); color:var(--secondary, #767676) }
+.pendingImages .pendingPlaceholder svg { width:20px; height:20px }
+.entry.pending:not(.failed) article { position:relative }
+.entry.pending .pendingRemove { position:absolute; top:2px; left:-28px; opacity:0 }
+@media (prefers-reduced-motion:no-preference) { .entry.pending .pendingRemove { transition:opacity .15s } }
+.entry.pending:hover .pendingRemove, .entry.pending:focus-within .pendingRemove { opacity:1 }
+@media (hover:none) { .entry.pending .pendingRemove { opacity:1 } }

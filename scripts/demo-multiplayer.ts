@@ -1,0 +1,13 @@
+import { AgentLoop, CapabilityBroker, coreTools, Ledger, LocalWorkspace, WorkspaceManager, type Principal } from "../packages/core/src/index";
+import { makeProvider } from "../packages/providers/src/index";
+import { curlFetch } from "../packages/cli/src/curl-fetch";
+import { mkdtemp } from "node:fs/promises"; import { tmpdir } from "node:os"; import { join } from "node:path";
+const provider = makeProvider({ type: "openai-compatible", baseUrl: process.env.SAH_BASE_URL!, apiKey: process.env.SAH_API_KEY!, model: process.env.SAH_MODEL!, fetchFn: curlFetch });
+const ledger = new Ledger(":memory:"); const sessionId = ledger.createSession();
+const dir = await mkdtemp(join(tmpdir(), "sah-demo-"));
+const loop = new AgentLoop({ ledger, provider, tools: coreTools(), broker: new CapabilityBroker(), workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(dir)), sessionId, agent: { kind: "agent", id: "main" } });
+const aakash: Principal = { kind: "user", id: "aakash", name: "aakash" }; const kabir: Principal = { kind: "user", id: "kabir", name: "kabir" };
+console.log("[aakash asks] →", (await loop.runTurn(aakash, "Hi, I am Aakash. Deploy target for this session is staging-7. Acknowledge briefly.")).text);
+console.log("[kabir asks]  →", (await loop.runTurn(kabir, "Kabir here, just joined. My priority is the billing bug. Acknowledge briefly.")).text);
+console.log("--- kabir: are you aware this is multiplayer? ---");
+console.log((await loop.runTurn(kabir, "Are you aware you are in a multiplayer session? Who is in it, who set the deploy target and to what, and who owns the billing bug?")).text);

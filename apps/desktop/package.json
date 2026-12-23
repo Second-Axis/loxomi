@@ -1,0 +1,28 @@
+{
+  "name": "lm-desktop",
+  "productName": "LM",
+  "private": true,
+  "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Aakash Bhatnagar",
+  "description": "LM desktop app for macOS: the LM web app in a native window, with local projects and SSH machines.",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "dist": "bun scripts/build.ts --package",
+    "start": "bun scripts/build.ts && electron .",
+    "test": "bun test test/unit",
+    "e2e": "bun build ./test/e2e.ts --target=node --format=esm --outfile build/e2e.mjs --external playwright-core && node build/e2e.mjs",
+    "typecheck": "tsc --noEmit",
+    "e2e:machines": "bun build ./test/machines-e2e.ts --target=node --format=esm --outfile build/machines-e2e.mjs --external playwright-core && node build/machines-e2e.mjs",
+    "e2e:approvals": "bun build ./test/approvals-e2e.ts --target=node --format=esm --outfile build/approvals-e2e.mjs --external playwright-core && node build/approvals-e2e.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@types/node": "22.20.8",
+    "bun-types": "1.3.14",
+    "electron": "45.8.2",
+    "playwright-core": "1.66.1",
+    "typescript": "5.9.3"
+  }
+}

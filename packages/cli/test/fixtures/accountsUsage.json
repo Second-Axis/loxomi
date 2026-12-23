@@ -1,0 +1,745 @@
+{
+  "checking": {
+    "id": "acc_e83c5dadc4fd276c",
+    "provider": "codex",
+    "label": "codex-local",
+    "holder": "user:aakash",
+    "mine": true,
+    "source": "codex-login",
+    "state": "connected",
+    "reason": "not_checked",
+    "pool": {
+      "eligible": true
+    },
+    "canDisconnect": false,
+    "canDelete": true,
+    "canRefresh": true,
+    "windows": null,
+    "checkedAt": null,
+    "usage": "not_reported",
+    "checking": true,
+    "live": true
+  },
+  "owner": {
+    "canAdd": {
+      "claude": {
+        "method": "cli",
+        "hint": "To add Claude accounts, run claude setup-token once per account (sign in as that account), then on the host run lm accounts enroll <name> [<name>…] and paste each token when asked.",
+        "steps": [
+          {
+            "text": "For each Claude account, run this on any computer and sign in as that account. It prints a setup token.",
+            "command": "claude setup-token"
+          },
+          {
+            "text": "On the host, enroll the tokens. Replace the example names with one short name per account, then paste each token when asked.",
+            "command": "lm accounts enroll claude-work claude-personal"
+          }
+        ]
+      },
+      "codex": {
+        "method": "device"
+      }
+    },
+    "accounts": [
+      {
+        "id": "acc_1d616390e361650e",
+        "provider": "claude",
+        "label": "claude-a",
+        "holder": "user:aakash",
+        "mine": true,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canDelete": true,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "observed",
+            "kind": "five_hour",
+            "usedPercent": 0,
+            "windowMinutes": 300,
+            "resetsAt": 1797246000000,
+            "runStatus": "ok"
+          },
+          {
+            "name": "observed",
+            "kind": "seven_day",
+            "usedPercent": 37,
+            "windowMinutes": 10080,
+            "resetsAt": 1797498000000,
+            "runStatus": "ok"
+          },
+          {
+            "name": "observed",
+            "kind": "seven_day_opus",
+            "usedPercent": null,
+            "windowMinutes": 10080,
+            "resetsAt": 1797346800000,
+            "limitReached": true,
+            "runStatus": "limited"
+          }
+        ],
+        "checkedAt": "2026-12-14T09:00:00.000Z",
+        "usage": "reported",
+        "live": false
+      },
+      {
+        "id": "acc_c7e3abc04390152d",
+        "provider": "claude",
+        "label": "claude-b",
+        "holder": "user:aakash",
+        "mine": true,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canDelete": true,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "observed",
+            "kind": "five_hour",
+            "usedPercent": null,
+            "windowMinutes": 300,
+            "resetsAt": 1797242400000,
+            "runStatus": "ok"
+          }
+        ],
+        "checkedAt": "2026-12-14T08:40:00.000Z",
+        "usage": "reported",
+        "stale": true,
+        "live": false
+      },
+      {
+        "id": "acc_8772ae273b1bbfee",
+        "provider": "claude",
+        "label": "claude-c",
+        "holder": "user:aakash",
+        "mine": true,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canDelete": true,
+        "canRefresh": false,
+        "windows": null,
+        "checkedAt": null,
+        "usage": "not_reported",
+        "live": false
+      },
+      {
+        "id": "acc_e83c5dadc4fd276c",
+        "provider": "codex",
+        "label": "codex-local",
+        "holder": "user:aakash",
+        "mine": true,
+        "source": "codex-login",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canDelete": true,
+        "canRefresh": true,
+        "windows": [
+          {
+            "name": "primary",
+            "usedPercent": 0,
+            "windowMinutes": 300,
+            "resetsAt": 1797249600000
+          },
+          {
+            "name": "secondary",
+            "usedPercent": 100,
+            "windowMinutes": 10080,
+            "resetsAt": 1797584400000
+          }
+        ],
+        "checkedAt": "2026-12-14T09:00:00.000Z",
+        "usage": "reported",
+        "lastCheck": {
+          "at": "2026-12-14T09:00:00.000Z",
+          "ok": true
+        },
+        "live": true
+      },
+      {
+        "id": "login_claude",
+        "provider": "claude",
+        "label": "Claude Code sign-in on this host",
+        "source": "claude-code-login",
+        "state": "unavailable",
+        "reason": "not_used_by_agents",
+        "pool": {
+          "eligible": false,
+          "reason": "not_used_by_agents"
+        },
+        "holder": "user:aakash",
+        "mine": true,
+        "canDisconnect": false,
+        "canRefresh": false,
+        "windows": null,
+        "checkedAt": null,
+        "usage": "unsupported",
+        "hint": "Claude Code's own sign-in is not shared with agents. To add Claude accounts, run claude setup-token once per account (sign in as that account), then on the host run lm accounts enroll <name> [<name>…] and paste each token when asked.",
+        "live": false
+      },
+      {
+        "id": "ms_000000000001",
+        "provider": "codex",
+        "label": "kabir-plus",
+        "holder": "user:kabir",
+        "mine": false,
+        "source": "device-login",
+        "state": "connected",
+        "pool": {
+          "eligible": false,
+          "reason": "capacity_not_team"
+        },
+        "canDisconnect": true,
+        "canDelete": true,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "primary",
+            "usedPercent": 63,
+            "windowMinutes": 300,
+            "resetsAt": 1797246000000
+          }
+        ],
+        "checkedAt": "2026-12-14T08:30:00.000Z",
+        "usage": "reported",
+        "stale": true,
+        "live": true
+      }
+    ]
+  },
+  "failed": {
+    "id": "acc_e83c5dadc4fd276c",
+    "provider": "codex",
+    "label": "codex-local",
+    "holder": "user:aakash",
+    "mine": true,
+    "source": "codex-login",
+    "state": "connected",
+    "pool": {
+      "eligible": true
+    },
+    "canDisconnect": false,
+    "canDelete": true,
+    "canRefresh": true,
+    "windows": [
+      {
+        "name": "primary",
+        "usedPercent": 0,
+        "windowMinutes": 300,
+        "resetsAt": 1797249600000
+      },
+      {
+        "name": "secondary",
+        "usedPercent": 100,
+        "windowMinutes": 10080,
+        "resetsAt": 1797584400000
+      }
+    ],
+    "checkedAt": "2026-12-14T09:00:00.000Z",
+    "usage": "reported",
+    "lastCheck": {
+      "at": "2026-12-14T09:01:00.000Z",
+      "ok": false,
+      "code": "rate_limited"
+    },
+    "live": true
+  },
+  "member": {
+    "canAdd": {
+      "codex": {
+        "method": "device"
+      }
+    },
+    "accounts": [
+      {
+        "id": "acc_1d616390e361650e",
+        "provider": "claude",
+        "label": "claude-a",
+        "holder": "user:aakash",
+        "mine": false,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "observed",
+            "kind": "five_hour",
+            "usedPercent": 0,
+            "windowMinutes": 300,
+            "resetsAt": 1797246000000,
+            "runStatus": "ok"
+          },
+          {
+            "name": "observed",
+            "kind": "seven_day",
+            "usedPercent": 37,
+            "windowMinutes": 10080,
+            "resetsAt": 1797498000000,
+            "runStatus": "ok"
+          },
+          {
+            "name": "observed",
+            "kind": "seven_day_opus",
+            "usedPercent": null,
+            "windowMinutes": 10080,
+            "resetsAt": 1797346800000,
+            "limitReached": true,
+            "runStatus": "limited"
+          }
+        ],
+        "checkedAt": "2026-12-14T09:00:00.000Z",
+        "usage": "reported",
+        "live": false
+      },
+      {
+        "id": "acc_c7e3abc04390152d",
+        "provider": "claude",
+        "label": "claude-b",
+        "holder": "user:aakash",
+        "mine": false,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "observed",
+            "kind": "five_hour",
+            "usedPercent": null,
+            "windowMinutes": 300,
+            "resetsAt": 1797242400000,
+            "runStatus": "ok"
+          }
+        ],
+        "checkedAt": "2026-12-14T08:40:00.000Z",
+        "usage": "reported",
+        "stale": true,
+        "live": false
+      },
+      {
+        "id": "acc_8772ae273b1bbfee",
+        "provider": "claude",
+        "label": "claude-c",
+        "holder": "user:aakash",
+        "mine": false,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canRefresh": false,
+        "windows": null,
+        "checkedAt": null,
+        "usage": "not_reported",
+        "live": false
+      },
+      {
+        "id": "acc_e83c5dadc4fd276c",
+        "provider": "codex",
+        "label": "codex-local",
+        "holder": "user:aakash",
+        "mine": false,
+        "source": "codex-login",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "primary",
+            "usedPercent": 0,
+            "windowMinutes": 300,
+            "resetsAt": 1797249600000
+          },
+          {
+            "name": "secondary",
+            "usedPercent": 100,
+            "windowMinutes": 10080,
+            "resetsAt": 1797584400000
+          }
+        ],
+        "checkedAt": "2026-12-14T09:00:00.000Z",
+        "usage": "reported",
+        "lastCheck": {
+          "at": "2026-12-14T09:01:00.000Z",
+          "ok": false,
+          "code": "rate_limited"
+        },
+        "live": true
+      },
+      {
+        "id": "ms_000000000001",
+        "provider": "codex",
+        "label": "kabir-plus",
+        "holder": "user:kabir",
+        "mine": true,
+        "source": "device-login",
+        "state": "connected",
+        "pool": {
+          "eligible": false,
+          "reason": "capacity_not_team"
+        },
+        "canDisconnect": true,
+        "canDelete": true,
+        "canRefresh": true,
+        "windows": [
+          {
+            "name": "primary",
+            "usedPercent": 64,
+            "windowMinutes": 300,
+            "resetsAt": 1797246000000
+          }
+        ],
+        "checkedAt": "2026-12-14T09:01:00.000Z",
+        "usage": "reported",
+        "lastCheck": {
+          "at": "2026-12-14T09:01:00.000Z",
+          "ok": true
+        },
+        "live": true
+      }
+    ]
+  },
+  "rateLimitEvents": {
+    "synthetic": "Hand-written stream-json lines in the shape Claude Code emits (type rate_limit_event with rate_limit_info). Not captured from a provider. resetsAt is epoch seconds in a line and milliseconds in a window. routingUsed is the account record AutoEngine reads; picked is whether selection still offers the account.",
+    "cases": [
+      {
+        "case": "allowed, utilization 0.42",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0.42,\"resetsAt\":1797246000},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "five_hour",
+          "usedPercent": 42,
+          "windowMinutes": 300,
+          "resetsAt": 1797246000000,
+          "runStatus": "ok"
+        },
+        "routingUsed": 42,
+        "picked": true
+      },
+      {
+        "case": "allowed_warning, no utilization",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed_warning\",\"rateLimitType\":\"seven_day\",\"resetsAt\":1797498000},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "seven_day",
+          "usedPercent": null,
+          "windowMinutes": 10080,
+          "resetsAt": 1797498000000,
+          "runStatus": "warning"
+        },
+        "routingUsed": 90,
+        "picked": true
+      },
+      {
+        "case": "rejected, no utilization",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day_opus\",\"resetsAt\":1797346800},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "seven_day_opus",
+          "usedPercent": null,
+          "windowMinutes": 10080,
+          "resetsAt": 1797346800000,
+          "limitReached": true,
+          "runStatus": "limited"
+        },
+        "routingUsed": 100,
+        "picked": false
+      },
+      {
+        "case": "rejected, utilization 1.0",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day_sonnet\",\"utilization\":1.0,\"resetsAt\":1797382800},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "seven_day_sonnet",
+          "usedPercent": 100,
+          "windowMinutes": 10080,
+          "resetsAt": 1797382800000,
+          "limitReached": true,
+          "runStatus": "limited"
+        },
+        "routingUsed": 100,
+        "picked": false
+      },
+      {
+        "case": "rejected, utilization 0.42, with resetsAt",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day\",\"utilization\":0.42,\"resetsAt\":1797498000},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "seven_day",
+          "usedPercent": 42,
+          "windowMinutes": 10080,
+          "resetsAt": 1797498000000,
+          "limitReached": true,
+          "runStatus": "limited"
+        },
+        "routingUsed": 100,
+        "picked": false
+      },
+      {
+        "case": "no rateLimitType",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"utilization\":0.25,\"resetsAt\":1797246000},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "usedPercent": 25,
+          "windowMinutes": null,
+          "resetsAt": 1797246000000,
+          "runStatus": "ok"
+        },
+        "routingUsed": 25,
+        "picked": true
+      },
+      {
+        "case": "rateLimitType that is not a window name",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"Five Hour!\",\"utilization\":0.5,\"resetsAt\":1797246000},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "usedPercent": 50,
+          "windowMinutes": null,
+          "resetsAt": 1797246000000,
+          "runStatus": "ok"
+        },
+        "routingUsed": 50,
+        "picked": true
+      },
+      {
+        "case": "rejected, no utilization, no resetsAt",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\"},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "five_hour",
+          "usedPercent": null,
+          "windowMinutes": 300,
+          "resetsAt": null,
+          "limitReached": true,
+          "runStatus": "limited"
+        },
+        "routingUsed": 100,
+        "picked": false
+      },
+      {
+        "case": "allowed, no resetsAt",
+        "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"seven_day\",\"utilization\":0.5},\"session_id\":\"synthetic-session\"}",
+        "window": {
+          "name": "observed",
+          "kind": "seven_day",
+          "usedPercent": 50,
+          "windowMinutes": 10080,
+          "resetsAt": null,
+          "runStatus": "ok"
+        },
+        "routingUsed": 50,
+        "picked": true
+      }
+    ]
+  },
+  "refresh": {
+    "a": {
+      "request": {
+        "method": "POST",
+        "path": "/factories/software-factory/accounts/acc_1d616390e361650e/refresh",
+        "as": "owner"
+      },
+      "status": 409,
+      "body": {
+        "error": "This account doesn't report usage on request. Figures appear here if a run reports them.",
+        "code": "refresh_unsupported"
+      }
+    },
+    "b": {
+      "lines": [
+        "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day_opus\",\"resetsAt\":1797346800}}",
+        "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day_sonnet\",\"utilization\":1,\"resetsAt\":1797382800}}",
+        "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0.42,\"resetsAt\":1797246000}}"
+      ],
+      "row": {
+        "id": "acc_1d616390e361650e",
+        "provider": "claude",
+        "label": "claude-a",
+        "holder": "user:aakash",
+        "mine": true,
+        "source": "setup-token",
+        "state": "connected",
+        "pool": {
+          "eligible": true
+        },
+        "canDisconnect": false,
+        "canDelete": true,
+        "canRefresh": false,
+        "windows": [
+          {
+            "name": "observed",
+            "kind": "five_hour",
+            "usedPercent": 42,
+            "windowMinutes": 300,
+            "resetsAt": 1797246000000,
+            "runStatus": "ok"
+          },
+          {
+            "name": "observed",
+            "kind": "seven_day_opus",
+            "usedPercent": null,
+            "windowMinutes": 10080,
+            "resetsAt": 1797346800000,
+            "limitReached": true,
+            "runStatus": "limited"
+          },
+          {
+            "name": "observed",
+            "kind": "seven_day_sonnet",
+            "usedPercent": 100,
+            "windowMinutes": 10080,
+            "resetsAt": 1797382800000,
+            "limitReached": true,
+            "runStatus": "limited"
+          }
+        ],
+        "checkedAt": "2026-12-14T09:00:00.000Z",
+        "usage": "reported",
+        "live": false
+      }
+    },
+    "c": {
+      "request": {
+        "method": "POST",
+        "path": "/factories/software-factory/accounts/acc_e83c5dadc4fd276c/refresh",
+        "as": "owner"
+      },
+      "status": 200,
+      "body": {
+        "account": {
+          "id": "acc_e83c5dadc4fd276c",
+          "provider": "codex",
+          "label": "codex-local",
+          "holder": "user:aakash",
+          "mine": true,
+          "source": "codex-login",
+          "state": "connected",
+          "pool": {
+            "eligible": true
+          },
+          "canDisconnect": false,
+          "canDelete": true,
+          "canRefresh": true,
+          "windows": [
+            {
+              "name": "primary",
+              "usedPercent": 12,
+              "windowMinutes": 300,
+              "resetsAt": 1797249600000
+            }
+          ],
+          "checkedAt": "2026-12-14T09:02:00.000Z",
+          "usage": "reported",
+          "lastCheck": {
+            "at": "2026-12-14T09:02:00.000Z",
+            "ok": true
+          },
+          "live": true
+        }
+      },
+      "codexReads": 1
+    },
+    "d": {
+      "request": {
+        "method": "POST",
+        "path": "/factories/software-factory/accounts/acc_e83c5dadc4fd276c/refresh",
+        "as": "member (role user)"
+      },
+      "status": 403,
+      "body": {
+        "error": "Only the account holder can refresh it",
+        "code": "forbidden"
+      }
+    }
+  },
+  "partialUtilization": {
+    "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day\",\"utilization\":0.42,\"resetsAt\":1797498000},\"session_id\":\"synthetic-session\"}",
+    "request": {
+      "method": "GET",
+      "path": "/factories/software-factory/team",
+      "as": "owner"
+    },
+    "status": 200,
+    "row": {
+      "id": "acc_1d616390e361650e",
+      "provider": "claude",
+      "label": "claude-a",
+      "holder": "user:aakash",
+      "mine": true,
+      "source": "setup-token",
+      "state": "connected",
+      "pool": {
+        "eligible": true
+      },
+      "canDisconnect": false,
+      "canDelete": true,
+      "canRefresh": false,
+      "windows": [
+        {
+          "name": "observed",
+          "kind": "seven_day",
+          "usedPercent": 42,
+          "windowMinutes": 10080,
+          "resetsAt": 1797498000000,
+          "limitReached": true,
+          "runStatus": "limited"
+        }
+      ],
+      "checkedAt": "2026-12-14T09:00:00.000Z",
+      "usage": "reported",
+      "live": false
+    }
+  },
+  "detail": {
+    "id": "login_claude",
+    "provider": "claude",
+    "label": "Claude Code sign-in on this host",
+    "source": "claude-code-login",
+    "state": "unavailable",
+    "reason": "not_used_by_agents",
+    "pool": {
+      "eligible": false,
+      "reason": "not_used_by_agents"
+    },
+    "holder": "user:aakash",
+    "mine": true,
+    "canDisconnect": false,
+    "canRefresh": true,
+    "windows": null,
+    "checkedAt": null,
+    "usage": "not_reported",
+    "hint": "Claude Code's own sign-in is not shared with agents. To add Claude accounts, run claude setup-token once per account (sign in as that account), then on the host run lm accounts enroll <name> [<name>…] and paste each token when asked.",
+    "live": true,
+    "lastCheck": {
+      "at": "2026-12-14T09:00:00.000Z",
+      "ok": false,
+      "code": "unsupported",
+      "detail": "A custom /usage command replaces Claude Code's own on this Mac."
+    }
+  }
+}

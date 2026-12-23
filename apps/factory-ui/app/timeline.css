@@ -1,0 +1,67 @@
+/* Chat message copy button (#711, #723 rev 6): hidden at rest, shown only for the message the pointer
+   is on, or that has keyboard focus, or that was tapped on a touch screen. Scoped to message articles,
+   the only rows with a copy button since the transcript shows messages only (#1675). Opacity, not
+   visibility/display, so space is kept and keyboard reach is unchanged; pointer-events:none so the
+   invisible spot can't be clicked. */
+article:is(.human,.agent) > .messageMeta > button.copy { opacity:0; pointer-events:none }
+
+/* The footer hugs its controls, so blank row space beside it isn't a hover target. */
+article:is(.human,.agent) > .messageMeta { width:fit-content }
+article.human > .messageMeta { margin-left:auto }
+
+/* Agent text blocks hug their text (#847), so the blank side of a short line belongs to no hover target.
+   fit-content is the available width for a long paragraph, so wrapping is unchanged; max-width keeps a
+   long unbreakable word from widening it. Lists and quotes shrink too, and so do their items and inner
+   paragraphs, since a container is as wide as its longest child. pre and tables keep their full width. */
+article.agent > .markdown :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, li) { width:fit-content; max-width:100% }
+
+@media (hover:hover) {
+  /* Hover on the message text or its footer, never blank row space. .human's bubble is fit-content. For
+     .agent the targets are the text blocks and list items, never .markdown or a list/quote container,
+     which span wider than a short line. pre and tables are content across their width. Keyboard focus
+     reveals it through :focus-visible only, so a mouse click that focuses the message or the button
+     doesn't pin it after the pointer leaves. */
+  article.human:has(> .plain:hover, > .messageMeta:hover) > .messageMeta > button.copy,
+  article.agent:has(> .markdown :is(p, h1, h2, h3, h4, h5, h6, li, pre, .tableScroll):hover, > .messageMeta:hover) > .messageMeta > button.copy,
+  article:is(.human,.agent):has(:focus-visible) > .messageMeta > button.copy { opacity:1; pointer-events:auto }
+
+  /* globals.css keeps the name/time visible on :focus-within; with the message now focusable by click,
+     that would pin them. Same fade, but only hover or keyboard focus keeps them. */
+  article.human:not(:hover):not(:has(:focus-visible)) > .messageMeta { opacity:0 }
+  article.agent:not(:hover):not(:has(:focus-visible)) > .messageMeta > :is(span,time) { opacity:0 }
+}
+
+@media (hover:none) {
+  /* Touch: a tap focuses the message (tabIndex -1) and reveals its button; tapping elsewhere blurs and hides it. */
+  article:is(.human,.agent):focus-within > .messageMeta > button.copy { opacity:1; pointer-events:auto }
+}
+
+/* "Copied" / "Select text to copy" stays readable while it lasts (≤1.8 s), then clears even if focus stays. */
+article:is(.human,.agent) > .messageMeta > button.copy[data-feedback] { opacity:1; pointer-events:auto }
+
+/* A pointer or tap focus on the message itself draws no ring; keyboard focus never lands there. */
+article:is(.human,.agent):focus:not(:focus-visible) { outline:none }
+
+@media (prefers-reduced-motion:no-preference) {
+  /* Hiding waits briefly so crossing the 4px gap between text and footer doesn't flicker. */
+  article:is(.human,.agent) > .messageMeta > button.copy { transition:opacity .12s ease-out .15s }
+  article.human:has(> .plain:hover, > .messageMeta:hover) > .messageMeta > button.copy,
+  article.agent:has(> .markdown :is(p, h1, h2, h3, h4, h5, h6, li, pre, .tableScroll):hover, > .messageMeta:hover) > .messageMeta > button.copy,
+  article:is(.human,.agent):has(:focus-visible) > .messageMeta > button.copy { transition-delay:0s }
+}
+
+/* The running turn's one line (#1851). Layout comes from Tailwind classes in timeline.tsx: in the
+   transcript's flow (never fixed or sticky), one line with an ellipsis at any width. The text shimmers
+   only when motion is welcome and colors aren't forced; otherwise it is the same text, static, in the
+   muted color. The keyframes are new here (the old .shimmer in globals.css is dead and isn't used). */
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  @supports (background-clip:text) or (-webkit-background-clip:text) {
+    .turnActivity > .turnActivityText {
+      background:linear-gradient(100deg, var(--ui-muted-foreground) 40%, var(--ui-foreground) 50%, var(--ui-muted-foreground) 60%);
+      background-size:250% 100%;
+      -webkit-background-clip:text; background-clip:text; color:transparent;
+      animation:turnActivityShimmer 2.2s linear infinite;
+    }
+  }
+}
+@keyframes turnActivityShimmer { from { background-position:100% 0 } to { background-position:0 0 } }

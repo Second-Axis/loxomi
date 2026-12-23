@@ -1,0 +1,78 @@
+{
+  "dataset": "terminal-bench/terminal-bench@4.1.0",
+  "repository": "https://github.com/harbor-framework/terminal-bench",
+  "revision": "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440",
+  "selection": "Purposive software subset from public resource metadata. No hidden tests or solutions inspected. Not a representative sample.",
+  "models": [
+    "gpt-6.3-astra",
+    "claude-opus-5-5"
+  ],
+  "settings": [
+    "solo",
+    "two-workers"
+  ],
+  "development": [
+    {
+      "task": "session-window-debug",
+      "version": "2.3.0",
+      "tree": "3a4cf2ed74c603409dd92eaaf5f928caf0d094a4",
+      "metadata_sha256": "6bbd8fed0afdbd96ad1e0030c1da8b93792b51853fd1891285c6e478eaf34adf",
+      "agent_timeout_s": 28800.0,
+      "verifier_timeout_s": 300.0,
+      "cpus": 2,
+      "memory_mb": 4096
+    },
+    {
+      "task": "payments-pipeline-fix",
+      "version": "2.0.4",
+      "tree": "5a89bada1100b48c5cdc28c218fd945b8c3ac16c",
+      "metadata_sha256": "26df789aa30781b6275214875b501da686dfd5a618d12b81ca6e0412a7ce3ab0",
+      "agent_timeout_s": 28800.0,
+      "verifier_timeout_s": 600.0,
+      "cpus": 4,
+      "memory_mb": 8192
+    }
+  ],
+  "test": [
+    {
+      "task": "distributed-dedup",
+      "version": "2.4.0",
+      "tree": "2b823ff7def42d0b276354ad93259a1a57b485d3",
+      "metadata_sha256": "e7798c3b81d7e2283e986c574ee7e8068ad2b6af5d5f57e935e46487b4748075",
+      "agent_timeout_s": 28800.0,
+      "verifier_timeout_s": 3900.0,
+      "cpus": 8,
+      "memory_mb": 16384
+    },
+    {
+      "task": "mvcc-lsm-compaction",
+      "version": "2.2.1",
+      "tree": "29c095730fe3c9cc4a12e9bac50fc7f16798c30c",
+      "metadata_sha256": "c376f08c32ec15c240364425f5fc3d6186b9d58fae581abef6332d970264f5a4",
+      "agent_timeout_s": 28800.0,
+      "verifier_timeout_s": 900.0,
+      "cpus": 2,
+      "memory_mb": 4096
+    },
+    {
+      "task": "vf2-speedup-networkx",
+      "version": "3.2.1",
+      "tree": "35f71633b37534d0d182bc92846d0a5d4038a8f6",
+      "metadata_sha256": "5d91f43a9959cd5ed44bb39f7d37f0b021de12e3829509bf69cd66a3a30a3fc2",
+      "agent_timeout_s": 28800.0,
+      "verifier_timeout_s": 900.0,
+      "cpus": 2,
+      "memory_mb": 8192
+    },
+    {
+      "task": "wal-recovery-ordering",
+      "version": "2.5.0",
+      "tree": "b7ec6296f70590b02cc0ca86c2e6bcb1b7d17c57",
+      "metadata_sha256": "f658477d5be1faf11a58335c28986740778df1f04c44227cff5e88fba63c531b",
+      "agent_timeout_s": 28800.0,
+      "verifier_timeout_s": 1800.0,
+      "cpus": 2,
+      "memory_mb": 4096
+    }
+  ]
+}

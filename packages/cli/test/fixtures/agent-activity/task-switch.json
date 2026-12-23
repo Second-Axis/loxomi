@@ -1,0 +1,184 @@
+{
+  "steps": [
+    {
+      "label": "turn-open A",
+      "rows": [
+        {
+          "id": 1,
+          "status": "queued",
+          "assignee": "frontend-lead",
+          "active": true
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": true
+        }
+      ],
+      "executingTask": 1
+    },
+    {
+      "label": "progress note on B",
+      "rows": [
+        {
+          "id": 1,
+          "status": "queued",
+          "assignee": "frontend-lead",
+          "active": false
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": true
+        }
+      ],
+      "executingTask": null
+    },
+    {
+      "label": "turn end",
+      "rows": [
+        {
+          "id": 1,
+          "status": "queued",
+          "assignee": "frontend-lead",
+          "active": false
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": false
+        }
+      ],
+      "executingTask": null
+    },
+    {
+      "label": "turn-open B",
+      "rows": [
+        {
+          "id": 1,
+          "status": "queued",
+          "assignee": "frontend-lead",
+          "active": false
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "assignee": "frontend-lead",
+          "active": true
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": false
+        }
+      ],
+      "executingTask": 2
+    },
+    {
+      "label": "A completed mid-turn",
+      "rows": [
+        {
+          "id": 1,
+          "status": "done",
+          "assignee": "frontend-lead",
+          "active": false
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": false
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "assignee": null,
+          "active": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": false
+        }
+      ],
+      "executingTask": null
+    },
+    {
+      "label": "steered input for B",
+      "rows": [
+        {
+          "id": 1,
+          "status": "done",
+          "assignee": "frontend-lead",
+          "active": false
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": false
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "assignee": "frontend-lead",
+          "active": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "assignee": "backend-lead",
+          "active": false
+        }
+      ],
+      "executingTask": null
+    }
+  ]
+}

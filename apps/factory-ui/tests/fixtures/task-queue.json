@@ -1,0 +1,114 @@
+{
+  "normal": {
+    "id": 12,
+    "revision": 3,
+    "title": "Fix login redirect",
+    "titleSource": "derived",
+    "assignee": "frontend-lead",
+    "requester": {
+      "kind": "user",
+      "id": "aakash",
+      "name": "aakash"
+    },
+    "participants": [
+      "frontend-lead"
+    ],
+    "status": "in_progress",
+    "legacyState": "accepted",
+    "needsOwner": false,
+    "urgency": "high",
+    "tags": [
+      "auth"
+    ],
+    "parent": null,
+    "children": [
+      13
+    ],
+    "related": [],
+    "source": "chat",
+    "createdAt": "2026-12-13T09:00:00.000Z",
+    "updatedAt": "2026-12-13T09:05:00.000Z",
+    "visibility": "private",
+    "blocker": null,
+    "active": true,
+    "caps": {
+      "canComment": true,
+      "canCancel": true,
+      "canRetry": true,
+      "canEdit": true,
+      "canShare": true,
+      "canReassign": true,
+      "canResolve": true
+    }
+  },
+  "hard": {
+    "id": 13,
+    "revision": 1,
+    "title": "Need prod creds decision",
+    "titleSource": "explicit",
+    "assignee": null,
+    "requester": {
+      "kind": "agent",
+      "id": "orchestrator"
+    },
+    "participants": [
+      "orchestrator"
+    ],
+    "status": "blocked",
+    "legacyState": "blocked",
+    "needsOwner": true,
+    "urgency": "urgent",
+    "tags": [],
+    "parent": 12,
+    "children": [],
+    "related": [],
+    "source": "agent",
+    "createdAt": "2026-12-13T09:01:00.000Z",
+    "updatedAt": "2026-12-13T09:04:00.000Z",
+    "visibility": "private",
+    "blocker": "Waiting on the owner's decision about production credentials.",
+    "active": false,
+    "caps": {
+      "canComment": true,
+      "canCancel": false,
+      "canRetry": false,
+      "canEdit": false,
+      "canShare": false,
+      "canReassign": false,
+      "canResolve": false
+    }
+  },
+  "staleUpdate": {
+    "request": {
+      "method": "PATCH",
+      "path": "/factories/:f/tasks/12",
+      "body": {
+        "revision": 2,
+        "urgency": "urgent"
+      }
+    },
+    "response": {
+      "status": 409,
+      "code": "conflict",
+      "taskRevision": 3
+    }
+  },
+  "memberMessage": {
+    "id": 41,
+    "revision": 5,
+    "at": "2026-12-13T09:06:00.000Z",
+    "actor": {
+      "kind": "agent",
+      "id": "frontend-lead"
+    },
+    "kind": "message",
+    "text": "Use ISO timestamps",
+    "to": [
+      "backend-lead"
+    ],
+    "recipient": {
+      "kind": "agent",
+      "id": "backend-lead"
+    }
+  }
+}

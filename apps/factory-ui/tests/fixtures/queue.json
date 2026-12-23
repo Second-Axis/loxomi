@@ -1,0 +1,22 @@
+{
+  "_note": "Synthetic payloads for queue contract v1.1 (task 141 owns the record). Mirrors queue-runtime's packages/core/test/fixtures/task-queue.json; update both together.",
+  "workers": [
+    { "id": "frontend-lead", "name": "Frontend Lead", "running": true, "paused": false, "queuedJobs": 1 },
+    { "id": "orchestrator", "name": "Orchestrator", "running": false, "paused": false, "queuedJobs": 0 },
+    { "id": "ci-management", "name": "CI Lead" }
+  ],
+  "normal": {"id":12,"revision":3,"title":"Fix login redirect","assignee":"frontend-lead","requester":{"kind":"user","id":"aakash","name":"aakash"},"participants":["frontend-lead"],"status":"in_progress","legacyState":"accepted","active":true,"needsOwner":false,"urgency":"high","tags":["auth"],"parent":null,"children":[13],"related":[],"source":"chat","createdAt":"2026-12-13T09:00:00.000Z","updatedAt":"2026-12-13T09:05:00.000Z"},
+  "hard": {"id":13,"revision":1,"title":"Need prod creds decision","assignee":null,"requester":{"kind":"agent","id":"orchestrator"},"participants":["orchestrator"],"status":"blocked","legacyState":"blocked","needsOwner":true,"urgency":"urgent","tags":[],"parent":12,"children":[],"related":[],"source":"agent","createdAt":"2026-12-13T09:06:00.000Z","updatedAt":"2026-12-13T09:07:00.000Z"},
+  "unknownStatus": {"id":14,"revision":2,"title":"","assignee":"orchestrator","requester":{"kind":"user","id":"aakash"},"status":"awaiting_vendor","tags":["ops",7],"createdAt":"2026-12-13T08:00:00.000Z","updatedAt":"2026-12-13T08:00:00.000Z"},
+  "done": {"id":9,"revision":5,"title":"Ship release notes","assignee":"ci-management","requester":{"kind":"user","id":"aakash"},"status":"done","legacyState":"completed","needsOwner":false,"urgency":"low","tags":[],"parent":null,"children":[],"related":[12],"source":"member","createdAt":"2026-12-12T08:00:00.000Z","updatedAt":"2026-12-12T09:00:00.000Z"},
+  "detail": {
+    "request": {"text":"Login sends users to /undefined after SSO.\nFix the redirect.","author":{"kind":"user","id":"aakash","name":"aakash"},"at":"2026-12-13T09:00:00.000Z","source":"chat"},
+    "activity": [
+      {"id":1,"revision":1,"at":"2026-12-13T09:00:00.000Z","actor":{"kind":"user","id":"aakash","name":"aakash"},"kind":"created"},
+      {"id":2,"revision":2,"at":"2026-12-13T09:02:00.000Z","actor":{"kind":"agent","id":"frontend-lead"},"kind":"status","from":"queued","to":"in_progress"},
+      {"id":3,"revision":3,"at":"2026-12-13T09:05:00.000Z","actor":{"kind":"agent","id":"frontend-lead"},"kind":"delegated","task":13,"to":"orchestrator"},
+      {"id":4,"revision":3,"at":"2026-12-13T09:05:30.000Z","actor":{"kind":"agent","id":"frontend-lead"},"kind":"vendor_ping","text":"raw kind stays visible"}
+    ],
+    "result": null
+  }
+}

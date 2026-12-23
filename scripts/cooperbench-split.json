@@ -1,0 +1,12 @@
+{
+  "revision": "5dc92519f5970f441063af6370fd46c52fc7cb6f",
+  "subset": "flash",
+  "development": [
+    {"repo":"samuelcolvin_dirty_equals_task","task":43,"pairs":[[2,3],[3,7]],"base":"593bcccf738ab8b724d7cb860881d74344171f5f","image":"c0d0ab8de32ec280797c0043d29c2904389b786cb8ad9f44fbf7b79032d68926"}
+  ],
+  "test": [
+    {"repo":"pallets_click_task","task":2068,"pairs":[[1,6]],"base":"d791537317947448a3960662d00acf160eff2602","image":"2116cc975812211cdae8b97f63069c666b7fffc490ce0d329f8853e241342386"},
+    {"repo":"pallets_click_task","task":2800,"pairs":[[1,3]],"base":"d8763b93021c416549b5f8b4b5497234619410db","image":"a80b15460f97844a8ac36cadeed51b21fcb68a726e3992374cc9d997fe397260"},
+    {"repo":"pallets_click_task","task":2956,"pairs":[[1,8]],"base":"5c1239b0116b66492cdd0848144ab3c78a04495a","image":"497bb01824e4f2bc5a53db80446a61f3edaca5b5e4e5bf3100d423b11e11eb9a"}
+  ]
+}

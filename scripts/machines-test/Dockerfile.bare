@@ -1,0 +1,23 @@
+# A bare throwaway SSH test machine for LM's remote machines feature (task 120): Debian with
+# only openssh-server added. No Node.js, npm, Bun, curl, unzip, git or CA certificates, so the
+# first connect proves LM needs nothing beyond SSH, a POSIX shell and tar there.
+# Password login for user "lm" (the password is mounted at run time, never baked in), and key
+# login through ~/.ssh/authorized_keys, so "Set up key login" can be tested.
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssh-server \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --shell /bin/bash lm \
+ && mkdir -p /run/sshd /home/lm/projects/demo \
+ && echo "# demo project" > /home/lm/projects/demo/README.md \
+ && chown -R lm:lm /home/lm \
+ && printf '%s\n' \
+    'PasswordAuthentication yes' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
+    'PubkeyAuthentication yes' 'AllowTcpForwarding yes' 'AllowStreamLocalForwarding yes' \
+    'AuthorizedKeysFile .ssh/authorized_keys' 'ClientAliveInterval 15' \
+    > /etc/ssh/sshd_config.d/lm.conf
+EXPOSE 22
+# The password file is read once at start; sshd runs in the foreground. A SIGHUP makes sshd
+# re-read its host keys (sshd.sh rekey). The demo project is made again when /home/lm is a small
+# tmpfs (sshd.sh with LM_TEST_SSH_DISK_MB).
+CMD ["/bin/sh", "-c", "mkdir -p /home/lm/projects/demo && { [ -f /home/lm/projects/demo/README.md ] || echo '# demo project' > /home/lm/projects/demo/README.md; } && chown -R lm:lm /home/lm && printf 'lm:%s\\n' \"$(cat /secrets/password)\" | chpasswd && ssh-keygen -A >/dev/null && exec /usr/sbin/sshd -D -e"]

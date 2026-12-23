@@ -1,0 +1,12 @@
+{
+  "name": "@secondaxis/mcp-mocks",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "description": "Mock MCP servers (Slack, Jira, GitHub) with seeded data, for exercising the harness's MCP connector and approval flow.",
+  "bin": {
+    "mcp-mock-slack": "./src/slack.ts",
+    "mcp-mock-jira": "./src/jira.ts",
+    "mcp-mock-github": "./src/github.ts"
+  }
+}

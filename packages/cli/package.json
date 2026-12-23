@@ -1,0 +1,17 @@
+{
+  "name": "@secondaxis/cli",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "bin": { "loxomi": "./src/main.ts", "secondaxis": "./src/main.ts", "sah": "./src/main.ts" },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.346",
+    "@anthropic-ai/sdk": "1.20.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@secondaxis/core": "workspace:*",
+    "@secondaxis/gateway": "workspace:*",
+    "@secondaxis/providers": "workspace:*",
+    "@secondaxis/server": "workspace:*",
+    "zod": "4.6.7"
+  }
+}
