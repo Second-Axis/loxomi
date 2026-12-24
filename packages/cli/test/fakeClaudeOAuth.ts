@@ -41,6 +41,10 @@ export class FakeClaudeOAuth {
   lifetimeMs: number;
   /** Milliseconds of delay before answering a refresh (to widen races). */
   refreshDelayMs = 0;
+  /** Holds a refresh's answer after the token is used up: the moment a host must not lose. */
+  holdAnswer: Promise<void> | undefined;
+  /** Refresh requests received, answered or not. */
+  refreshRequests = 0;
   /** Queued answers for the next refresh grants: an HTTP status to fail with, or "drop" to close without answering. */
   failNext: (number | "drop")[] = [];
   families = new Map<string, Family>();
@@ -59,8 +63,11 @@ export class FakeClaudeOAuth {
   refreshLeads: number[] = [];
   private latest = new Map<string, string>();
   private n = 0;
-  constructor(o: { lifetimeMs?: number } = {}) {
+  private now: () => number;
+  /** `now` is the clock tokens expire on, for a test that moves time itself. */
+  constructor(o: { lifetimeMs?: number; now?: () => number } = {}) {
     this.lifetimeMs = o.lifetimeMs ?? 2_000;
+    this.now = o.now ?? Date.now;
     this.server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => this.route(req) });
   }
   get base() { return "http://127.0.0.1:" + this.server.port; }
@@ -79,7 +86,7 @@ export class FakeClaudeOAuth {
 
   private issue(family: Family) {
     const at = "fake-at-" + ++this.n + "-" + randomBytes(6).toString("hex");
-    this.access.set(at, { family: family.id, expiresAt: Date.now() + this.lifetimeMs });
+    this.access.set(at, { family: family.id, expiresAt: this.now() + this.lifetimeMs });
     this.latest.set(family.id, at);
     return at;
   }
@@ -101,7 +108,7 @@ export class FakeClaudeOAuth {
   }
   valid(accessToken: string) {
     const a = this.access.get(accessToken);
-    return !!a && a.expiresAt > Date.now() && !this.families.get(a.family)?.revoked;
+    return !!a && a.expiresAt > this.now() && !this.families.get(a.family)?.revoked;
   }
 
   /** The browser: the owner signs in as `email` and approves. Returns what the code page shows. */
@@ -154,6 +161,7 @@ export class FakeClaudeOAuth {
       return this.answer(family, this.issue(family));
     }
     if (body.grant_type === "refresh_token") {
+      this.refreshRequests++;
       if (this.refreshDelayMs) await Bun.sleep(this.refreshDelayMs);
       const token = body.refresh_token ?? "";
       const family = [...this.families.values()].find((f) => f.current === token || f.used.has(token));
@@ -173,16 +181,18 @@ export class FakeClaudeOAuth {
       }
       if (typeof fail === "number") return Response.json({ error: "server_error" }, { status: fail });
       this.stats.refreshes++;
-      this.refreshLeads.push((this.access.get(this.latest.get(family.id) ?? "")?.expiresAt ?? 0) - Date.now());
+      this.refreshLeads.push((this.access.get(this.latest.get(family.id) ?? "")?.expiresAt ?? 0) - this.now());
       family.used.add(token);
       family.current = "fake-rt-" + randomBytes(8).toString("hex");
-      return this.answer(family, this.issue(family));
+      const answer = this.answer(family, this.issue(family));
+      await this.holdAnswer;
+      return answer;
     }
     return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
   }
 }
 
-/** A fake `claude` for agent turns. It checks CLAUDE_CODE_OAUTH_TOKEN against the
+/** A fake `claude` for agent turns. It checks the login it was handed against the
  *  fake server (after `workMs`), records which environment names it got, and ends
  *  the turn as Claude Code would: success, or an authentication failure. */
 export function fakeClaudeAgent(check: string, o: { workMs?: number } = {}) {
@@ -200,14 +210,14 @@ const log = (v) => fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(v)
 const send = (x) => console.log(JSON.stringify(x));
 if (process.argv[2] === "--version") { console.log("2.1.346 (Claude Code)"); process.exit(0); }
 for await (const line of console) {
-  const token = process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "";
+  const fd = process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR, token = fd ? fs.readFileSync(Number(fd), "utf8") : "";
   send({ type: "system", subtype: "init", session_id: "s-" + process.pid, model: "fake" });
   await Bun.sleep(${workMs});
   const res = token ? await fetch(${JSON.stringify(check)}, { headers: { authorization: "Bearer " + token } }).catch(() => null) : null;
   const ok = res?.status === 200;
   const email = ok ? (await res.json()).email : null;
   log({ ok, email, env: Object.keys(process.env).filter((k) => /CLAUDE|ANTHROPIC/.test(k)).sort(),
-    refreshTokenInEnv: Object.values(process.env).some((v) => String(v).includes("fake-rt-")), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, at: Date.now() });
+    refreshTokenInEnv: Object.values(process.env).some((v) => String(v).includes("fake-rt-")), loginInEnv: !!token && Object.values(process.env).some((v) => String(v).includes(token)), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, at: Date.now() });
   if (ok) {
     send({ type: "assistant", message: { content: [{ type: "text", text: "done" }] } });
     send({ type: "result", subtype: "success", session_id: "s-" + process.pid, result: "done" });

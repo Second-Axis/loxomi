@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -74,12 +74,23 @@ export class Accounts {
   home(name: string) {
     return join(this.root, "homes", label(name));
   }
+  /** The CLI home for work on this account that isn't the owner's (Attempt.apart). It holds only what those turns wrote. */
+  apart(account: string) {
+    return privateDir(join(privateDir(join(privateDir(this.root), "apart")), this.apartName(account)));
+  }
+  private apartName(account: string) {
+    return createHash("sha256").update(account).digest("hex").slice(0, 32);
+  }
+  private forgetApart(account: string) {
+    // A turn that is still running may be writing there. The account is gone either way.
+    try { rmSync(join(this.root, "apart", this.apartName(account)), { recursive: true, force: true }); } catch { /* left empty of any login */ }
+  }
   private signinSource?: ClaudeSigninSource;
   /** Claude sign-ins (task 38): this Mac's store under <root>/claude-signins, and the access tokens
    *  a Mac delivered under <root>/claude-access when this host runs on an SSH machine. */
   get signins(): ClaudeSigninSource {
     return (this.signinSource ??= new ClaudeSigninSource(
-      new ClaudeSignins(join(this.root, "claude-signins"), { ...this.signinOptions, keys: this.keys }), join(this.root, "claude-access"),
+      new ClaudeSignins(join(this.root, "claude-signins"), { ...this.signinOptions, keys: this.keys, onRemove: (id) => this.forgetApart(id) }), join(this.root, "claude-access"),
       this.signinOptions.now));
   }
   private key(name: string) {
@@ -158,6 +169,7 @@ export class Accounts {
     const name = label(raw);
     if (name === CODEX_LOCAL) {
       this.ignore(name);
+      this.forgetApart(name);
       rmSync(join(this.root, "codex-local.json"), { force: true });
       return this.forgetUsage(name);
     }
@@ -176,6 +188,7 @@ export class Accounts {
       rmSync(this.file(name, ".json"), { force: true });
       rmSync(this.file(name, ".enc"), { force: true });
       rmSync(this.home(name), { recursive: true, force: true });
+      this.forgetApart(name);
       this.forgetUsage(name);
     } finally {
       rmSync(lock, { force: true });
@@ -259,6 +272,8 @@ export function childEnv() {
   const env: Record<string, string> = {};
   for (const key of ["HOME", "PATH", "USER", "LANG", "TMPDIR", "TERM", "SHELL", "LOGNAME"])
     if (process.env[key]) env[key] = process.env[key]!;
+  // A host that an agent's shell started does not hand on that shell's own kill, pkill and killall (shellGuard.ts).
+  if (env.PATH) env.PATH = env.PATH.split(":").filter(dir => !dir.endsWith("/shell-guard/bin")).join(":");
   return env;
 }
 /** Keeps the Playwright MCP browsers of a host's agents visible (claude.ts playwrightEnv). */
@@ -344,7 +359,11 @@ export async function accountsCommand(args: string[], store = new Accounts()) {
     );
 }
 if (import.meta.main)
-  accountsCommand(process.argv.slice(2)).catch((e) => {
+  import("./ownerCommands").then(({ refuseAgent }) => {
+    const refused = refuseAgent(["accounts", ...process.argv.slice(2)]);
+    if (refused) throw new Error(refused);
+    return accountsCommand(process.argv.slice(2));
+  }).catch((e) => {
     console.error(e.message);
     process.exitCode = 1;
   });

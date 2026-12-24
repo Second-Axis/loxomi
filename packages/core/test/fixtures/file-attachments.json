@@ -4,6 +4,7 @@
   "idPattern": "^att_[A-Za-z0-9_-]{24}$",
   "capability": {
     "fileOnly": true,
+    "imageOnly": true,
     "files": true,
     "maxFiles": 10,
     "maxFileBytes": 10485760,

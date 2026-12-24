@@ -4,7 +4,7 @@ import { DropdownMenu as Menu } from "radix-ui";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { EffortChoices, effortMenuModel, saveChoice, shouldWrite, type Save } from "../app/effort-menu";
 import { choices, effortView, notAnAgent, notRunning, unsupportedHost, type EffortView } from "../lib/effort";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 
 async function test(name: string, check: () => void | Promise<void>) {

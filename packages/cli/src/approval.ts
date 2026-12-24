@@ -1,4 +1,4 @@
-import { nativePreview, type LedgerEvent } from "@secondaxis/core";
+import { nativePreview, visibleText, type LedgerEvent } from "@secondaxis/core";
 import type { Frame } from "./lineEditor";
 import * as ui from "./ui";
 
@@ -20,7 +20,7 @@ type Request = {
   tool: string;
   owner: { id: string; kind: string };
   intent?: string;
-  relay?: { worker?: unknown; preview?: unknown };
+  relay?: { worker?: unknown; name?: unknown; preview?: unknown };
   capability?: string;
   confirmation?: boolean;
   input?: unknown;
@@ -50,7 +50,7 @@ function preview(tool: Tool | undefined) {
             /^(?:token|password|api[_-]?key|authorization|secret)$/i.test(name) ? "[hidden]" : value,
           2,
         );
-  return ui.safeText(text);
+  return ui.safeText(visibleText(text));
 }
 
 // Use the existing session events. No tool input needs to be added to the
@@ -99,7 +99,7 @@ export class ApprovalQueue {
         detail: relay
           ? ui.safeText(typeof relay.preview === "string" ? relay.preview : "Tool arguments unavailable")
           : native !== undefined ? ui.safeText(native) : preview(matches.length === 1 ? matches[0]![1] : undefined),
-        ...(relay ? { relay: ui.safeText(String(relay.worker)) } : {}),
+        ...(relay ? { relay: ui.safeText(String(relay.name ?? relay.worker)) } : {}),
       });
     } else if (kind === "approval.resolved" || kind === "ext.approval.relay.resolved") {
       this.active.delete((event.payload as Request).approvalId);

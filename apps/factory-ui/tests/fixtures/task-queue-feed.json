@@ -43,6 +43,7 @@
         "queuedJobs": 0
       }
     ],
+    "names": {},
     "unattributed": {
       "tasks": 0,
       "jobs": 0,
@@ -77,6 +78,19 @@
         "updatedAt": "2026-12-13T09:00:03.000Z",
         "blocker": null,
         "active": false,
+        "message": {
+          "state": "working",
+          "label": "Working",
+          "headline": "You don't need to do anything",
+          "text": "Frontend Lead has this and starts on it next.",
+          "line": "Frontend Lead has this and starts on it next.",
+          "by": null,
+          "at": "2026-12-13T09:00:03.000Z",
+          "replyTo": {
+            "id": "frontend-lead",
+            "name": "Frontend Lead"
+          }
+        },
         "caps": {
           "canComment": true,
           "canCancel": true,
@@ -118,6 +132,20 @@
         "updatedAt": "2026-12-13T09:00:03.000Z",
         "blocker": null,
         "active": false,
+        "message": {
+          "state": "working",
+          "label": "Working",
+          "headline": "You don't need to do anything",
+          "text": "Orchestrator has this and starts on it next.",
+          "line": "Orchestrator has this and starts on it next.",
+          "by": null,
+          "at": "2026-12-13T09:00:01.000Z",
+          "progress": "0 of 2 parts done",
+          "replyTo": {
+            "id": "orchestrator",
+            "name": "Orchestrator"
+          }
+        },
         "caps": {
           "canComment": true,
           "canCancel": true,
@@ -156,6 +184,19 @@
         "updatedAt": "2026-12-13T09:00:02.000Z",
         "blocker": null,
         "active": false,
+        "message": {
+          "state": "working",
+          "label": "Working",
+          "headline": "You don't need to do anything",
+          "text": "Backend Lead has this and starts on it next.",
+          "line": "Backend Lead has this and starts on it next.",
+          "by": null,
+          "at": "2026-12-13T09:00:02.000Z",
+          "replyTo": {
+            "id": "backend-lead",
+            "name": "Backend Lead"
+          }
+        },
         "caps": {
           "canComment": true,
           "canCancel": true,
@@ -194,6 +235,19 @@
         "updatedAt": "2026-12-13T09:00:04.000Z",
         "blocker": null,
         "active": false,
+        "message": {
+          "state": "working",
+          "label": "Working",
+          "headline": "You don't need to do anything",
+          "text": "CI Lead has this and starts on it next.",
+          "line": "CI Lead has this and starts on it next.",
+          "by": null,
+          "at": "2026-12-13T09:00:04.000Z",
+          "replyTo": {
+            "id": "ci-management",
+            "name": "CI Lead"
+          }
+        },
         "caps": {
           "canComment": true,
           "canCancel": true,
@@ -251,6 +305,7 @@
           "queuedJobs": 0
         }
       ],
+      "names": {},
       "unattributed": {
         "tasks": 0,
         "jobs": 0,
@@ -285,6 +340,19 @@
           "updatedAt": "2026-12-13T09:01:03.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "working",
+            "label": "Working",
+            "headline": "You don't need to do anything",
+            "text": "Frontend Lead has this and starts on it next.",
+            "line": "Frontend Lead has this and starts on it next.",
+            "by": null,
+            "at": "2026-12-13T09:01:03.000Z",
+            "replyTo": {
+              "id": "frontend-lead",
+              "name": "Frontend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -323,6 +391,19 @@
           "updatedAt": "2026-12-13T09:01:02.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "working",
+            "label": "Working",
+            "headline": "You don't need to do anything",
+            "text": "Frontend Lead has this and starts on it next.",
+            "line": "Frontend Lead has this and starts on it next.",
+            "by": null,
+            "at": "2026-12-13T09:01:02.000Z",
+            "replyTo": {
+              "id": "frontend-lead",
+              "name": "Frontend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -361,6 +442,19 @@
           "updatedAt": "2026-12-13T09:01:01.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "working",
+            "label": "Working",
+            "headline": "You don't need to do anything",
+            "text": "Frontend Lead has this and starts on it next.",
+            "line": "Frontend Lead has this and starts on it next.",
+            "by": null,
+            "at": "2026-12-13T09:01:01.000Z",
+            "replyTo": {
+              "id": "frontend-lead",
+              "name": "Frontend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -403,6 +497,19 @@
           "updatedAt": "2026-12-13T09:01:00.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:01:00.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -441,6 +548,19 @@
           "updatedAt": "2026-12-13T09:00:59.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:59.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -479,6 +599,19 @@
           "updatedAt": "2026-12-13T09:00:58.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:58.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -517,6 +650,19 @@
           "updatedAt": "2026-12-13T09:00:57.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:57.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -555,6 +701,19 @@
           "updatedAt": "2026-12-13T09:00:56.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:56.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -593,6 +752,19 @@
           "updatedAt": "2026-12-13T09:00:55.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:55.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -631,6 +803,19 @@
           "updatedAt": "2026-12-13T09:00:54.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:54.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -669,6 +854,19 @@
           "updatedAt": "2026-12-13T09:00:53.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:53.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -707,6 +905,19 @@
           "updatedAt": "2026-12-13T09:00:52.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:52.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -745,6 +956,19 @@
           "updatedAt": "2026-12-13T09:00:51.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:51.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -783,6 +1007,19 @@
           "updatedAt": "2026-12-13T09:00:50.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:50.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -821,6 +1058,19 @@
           "updatedAt": "2026-12-13T09:00:49.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:49.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -859,6 +1109,19 @@
           "updatedAt": "2026-12-13T09:00:48.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:48.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -897,6 +1160,19 @@
           "updatedAt": "2026-12-13T09:00:47.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:47.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -935,6 +1211,19 @@
           "updatedAt": "2026-12-13T09:00:46.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:46.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -973,6 +1262,19 @@
           "updatedAt": "2026-12-13T09:00:45.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:45.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1011,6 +1313,19 @@
           "updatedAt": "2026-12-13T09:00:44.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:44.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1049,6 +1364,19 @@
           "updatedAt": "2026-12-13T09:00:43.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:43.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1087,6 +1415,19 @@
           "updatedAt": "2026-12-13T09:00:42.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:42.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1125,6 +1466,19 @@
           "updatedAt": "2026-12-13T09:00:41.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:41.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1163,6 +1517,19 @@
           "updatedAt": "2026-12-13T09:00:40.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:40.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1201,6 +1568,19 @@
           "updatedAt": "2026-12-13T09:00:39.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:39.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1239,6 +1619,19 @@
           "updatedAt": "2026-12-13T09:00:38.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:38.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1277,6 +1670,19 @@
           "updatedAt": "2026-12-13T09:00:37.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:37.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1315,6 +1721,19 @@
           "updatedAt": "2026-12-13T09:00:36.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:36.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1353,6 +1772,19 @@
           "updatedAt": "2026-12-13T09:00:35.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:35.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1391,6 +1823,19 @@
           "updatedAt": "2026-12-13T09:00:34.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:34.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1429,6 +1874,19 @@
           "updatedAt": "2026-12-13T09:00:33.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:33.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1467,6 +1925,19 @@
           "updatedAt": "2026-12-13T09:00:32.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:32.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1505,6 +1976,19 @@
           "updatedAt": "2026-12-13T09:00:31.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:31.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1543,6 +2027,19 @@
           "updatedAt": "2026-12-13T09:00:30.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:30.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1581,6 +2078,19 @@
           "updatedAt": "2026-12-13T09:00:29.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:29.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1619,6 +2129,19 @@
           "updatedAt": "2026-12-13T09:00:28.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:28.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1657,6 +2180,19 @@
           "updatedAt": "2026-12-13T09:00:27.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:27.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1695,6 +2231,19 @@
           "updatedAt": "2026-12-13T09:00:26.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:26.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1733,6 +2282,19 @@
           "updatedAt": "2026-12-13T09:00:25.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:25.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1771,6 +2333,19 @@
           "updatedAt": "2026-12-13T09:00:24.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:24.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1809,6 +2384,19 @@
           "updatedAt": "2026-12-13T09:00:23.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:23.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1847,6 +2435,19 @@
           "updatedAt": "2026-12-13T09:00:22.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:22.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1885,6 +2486,19 @@
           "updatedAt": "2026-12-13T09:00:21.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:21.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1923,6 +2537,19 @@
           "updatedAt": "2026-12-13T09:00:20.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:20.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1961,6 +2588,19 @@
           "updatedAt": "2026-12-13T09:00:19.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:19.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -1999,6 +2639,19 @@
           "updatedAt": "2026-12-13T09:00:18.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:18.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2037,6 +2690,19 @@
           "updatedAt": "2026-12-13T09:00:17.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:17.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2075,6 +2741,19 @@
           "updatedAt": "2026-12-13T09:00:16.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:16.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2113,6 +2792,19 @@
           "updatedAt": "2026-12-13T09:00:15.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:15.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2151,6 +2843,19 @@
           "updatedAt": "2026-12-13T09:00:14.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:14.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2189,6 +2894,19 @@
           "updatedAt": "2026-12-13T09:00:13.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "cancelled",
+            "label": "Cancelled",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead cancelled this.",
+            "line": "Backend Lead cancelled this.",
+            "by": null,
+            "at": "2026-12-13T09:00:13.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2227,6 +2945,19 @@
           "updatedAt": "2026-12-13T09:00:12.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:12.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2265,6 +2996,19 @@
           "updatedAt": "2026-12-13T09:00:11.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "done",
+            "label": "Done",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead finished this.",
+            "line": "Backend Lead finished this.",
+            "by": null,
+            "at": "2026-12-13T09:00:11.000Z",
+            "replyTo": {
+              "id": "backend-lead",
+              "name": "Backend Lead"
+            }
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2308,6 +3052,19 @@
       "updatedAt": "2026-12-13T09:00:01.000Z",
       "blocker": null,
       "active": false,
+      "message": {
+        "state": "working",
+        "label": "Working",
+        "headline": "You don't need to do anything",
+        "text": "Backend Lead has this and starts on it next.",
+        "line": "Backend Lead has this and starts on it next.",
+        "by": null,
+        "at": "2026-12-13T09:00:01.000Z",
+        "replyTo": {
+          "id": "backend-lead",
+          "name": "Backend Lead"
+        }
+      },
       "caps": {
         "canComment": true,
         "canCancel": true,
@@ -2350,6 +3107,19 @@
       "updatedAt": "2026-12-13T09:00:03.000Z",
       "blocker": null,
       "active": false,
+      "message": {
+        "state": "working",
+        "label": "Working",
+        "headline": "You don't need to do anything",
+        "text": "Frontend Lead has this and starts on it next.",
+        "line": "Frontend Lead has this and starts on it next.",
+        "by": null,
+        "at": "2026-12-13T09:00:02.000Z",
+        "replyTo": {
+          "id": "frontend-lead",
+          "name": "Frontend Lead"
+        }
+      },
       "caps": {
         "canComment": true,
         "canCancel": true,
@@ -2427,6 +3197,19 @@
     "updatedAt": "2026-12-13T09:00:05.000Z",
     "blocker": "Waiting on the owner's decision about production credentials.",
     "active": false,
+    "message": {
+      "state": "you",
+      "label": "Waiting for you",
+      "headline": "CI Lead needs your reply",
+      "text": "CI Lead stopped and needs to know how to go on. Reply to ask why, or to say what to do.",
+      "line": "CI Lead stopped and needs to know how to go on.",
+      "by": null,
+      "at": "2026-12-13T09:00:05.000Z",
+      "replyTo": {
+        "id": "ci-management",
+        "name": "CI Lead"
+      }
+    },
     "caps": {
       "canComment": true,
       "canCancel": true,
@@ -2477,6 +3260,7 @@
           "paused": false
         }
       ],
+      "names": {},
       "tasks": [
         {
           "id": 2,
@@ -2497,7 +3281,7 @@
           "needsOwner": false,
           "urgency": "normal",
           "tags": [],
-          "parent": null,
+          "parent": 1,
           "children": [],
           "related": [
             3
@@ -2508,6 +3292,15 @@
           "updatedAt": "2026-12-13T09:00:04.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "working",
+            "label": "Working",
+            "headline": "You don't need to do anything",
+            "text": "Backend Lead has this and starts on it next.",
+            "line": "Backend Lead has this and starts on it next.",
+            "by": null,
+            "at": "2026-12-13T09:00:02.000Z"
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
@@ -2548,11 +3341,71 @@
           "updatedAt": "2026-12-13T09:00:03.000Z",
           "blocker": null,
           "active": false,
+          "message": {
+            "state": "working",
+            "label": "Working",
+            "headline": "You don't need to do anything",
+            "text": "Frontend Lead has this and starts on it next.",
+            "line": "Frontend Lead has this and starts on it next.",
+            "by": null,
+            "at": "2026-12-13T09:00:03.000Z"
+          },
           "caps": {
             "canComment": true,
             "canCancel": true,
             "canRetry": true,
             "canEdit": true,
+            "canShare": false,
+            "canReassign": false,
+            "canResolve": false
+          }
+        },
+        {
+          "id": 1,
+          "revision": 1,
+          "title": "Owner-only planning",
+          "titleSource": "derived",
+          "assignee": "orchestrator",
+          "requester": {
+            "kind": "user",
+            "id": "aakash",
+            "name": "Aakash"
+          },
+          "participants": [
+            "orchestrator"
+          ],
+          "status": "queued",
+          "legacyState": "queued",
+          "needsOwner": false,
+          "urgency": "normal",
+          "tags": [],
+          "parent": null,
+          "children": [
+            2
+          ],
+          "related": [],
+          "source": "api",
+          "visibility": "private",
+          "createdAt": "2026-12-13T09:00:01.000Z",
+          "updatedAt": "2026-12-13T09:00:01.000Z",
+          "blocker": null,
+          "active": false,
+          "askedBy": "the owner",
+          "message": {
+            "state": "working",
+            "label": "Working",
+            "headline": "You don't need to do anything",
+            "text": "Orchestrator has this and starts on it next.",
+            "line": "Orchestrator has this and starts on it next.",
+            "by": null,
+            "at": "2026-12-13T09:00:01.000Z",
+            "progress": "0 of 1 part done"
+          },
+          "caps": {
+            "canComment": false,
+            "canCancel": false,
+            "canRetry": false,
+            "canEdit": false,
             "canShare": false,
             "canReassign": false,
             "canResolve": false
@@ -2581,7 +3434,7 @@
         "needsOwner": false,
         "urgency": "normal",
         "tags": [],
-        "parent": null,
+        "parent": 1,
         "children": [],
         "related": [
           3
@@ -2592,6 +3445,15 @@
         "updatedAt": "2026-12-13T09:00:04.000Z",
         "blocker": null,
         "active": false,
+        "message": {
+          "state": "working",
+          "label": "Working",
+          "headline": "You don't need to do anything",
+          "text": "Backend Lead has this and starts on it next.",
+          "line": "Backend Lead has this and starts on it next.",
+          "by": null,
+          "at": "2026-12-13T09:00:02.000Z"
+        },
         "caps": {
           "canComment": true,
           "canCancel": true,
@@ -2635,7 +3497,7 @@
             "name": "Aakash"
           },
           "kind": "linked",
-          "parent": null,
+          "parent": 1,
           "related": [
             3
           ]
@@ -2673,6 +3535,20 @@
       "updatedAt": "2026-12-13T09:00:04.000Z",
       "blocker": null,
       "active": false,
+      "askedBy": "Kabir",
+      "message": {
+        "state": "working",
+        "label": "Working",
+        "headline": "You don't need to do anything",
+        "text": "Backend Lead has this and starts on it next.",
+        "line": "Backend Lead has this and starts on it next.",
+        "by": null,
+        "at": "2026-12-13T09:00:02.000Z",
+        "replyTo": {
+          "id": "backend-lead",
+          "name": "Backend Lead"
+        }
+      },
       "caps": {
         "canComment": true,
         "canCancel": true,

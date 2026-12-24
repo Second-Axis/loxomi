@@ -4,13 +4,17 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "private": true,
-  "description": "Remote access for Loxomi factories: a Google Workspace authenticated relay, an outbound local connector and a static hosted shell.",
+  "description": "Remote access for Loxomi factories: a relay that checks Google sign-in, an outbound local connector and a static web page.",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
     "relay": "bun src/relay-main.ts",
     "connector": "bun src/connector-main.ts",
-    "build:web": "node scripts/build-web.mjs"
+    "build:web": "node scripts/build-web.mjs",
+    "build:relay": "bun scripts/build-relay.ts"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/server": "2.6.0"
   }
 }

@@ -8,6 +8,7 @@
 // blob per file, named by a random host value. Nothing on disk is ever named
 // from a client value: not the file name, not the id a model passes back.
 
+import { inPrompt } from "../factory/people";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
@@ -16,7 +17,7 @@ import {
 import { isAbsolute, join } from "node:path";
 import type { ImageAttachment } from "./images";
 import type { ToolDef } from "./tools";
-import type { LedgerEvent, Principal } from "../types";
+import type { ImageMeta, LedgerEvent, Principal } from "../types";
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -29,6 +30,9 @@ export const FILE_LIMITS = {
   maxTotalBytes: 25 * MiB,
   /** Stored attachments per conversation (scope). */
   sessionBytes: 250 * MiB,
+  /** The part of sessionBytes that sent images may use. Past it the oldest images go, so images never use up
+   *  the room for files. */
+  sessionImageBytes: 125 * MiB,
   retentionMs: 30 * DAY,
 } as const;
 export type FileLimits = { -readonly [K in keyof typeof FILE_LIMITS]: number };
@@ -176,7 +180,7 @@ export function filesManifest(refs: readonly FileMeta[], sender: string): string
 export function withFilesManifest(input: string, event: Pick<LedgerEvent, "author" | "files">): string {
   if (!event.files?.length) return input;
   const a = event.author;
-  return input + "\n\n" + filesManifest(event.files, a.kind === "user" ? (a.name ?? a.id) : a.id);
+  return input + "\n\n" + filesManifest(event.files, a.kind === "user" ? inPrompt(a.name ?? a.id) : a.id);
 }
 
 /** Host-generated ids: "att_" + 144 random bits. */
@@ -192,6 +196,8 @@ interface Entry extends FileRef {
   requestKey?: string;
   createdAt: number;
   state: FileState;
+  /** An image of a delivered message (keepImages), kept so people can see it in the chat again. */
+  image?: true;
   droppedAt?: number;
   expiredAt?: number;
 }
@@ -326,6 +332,45 @@ export class AttachmentStore {
       }
     };
     return { ref, read, bytes: () => read(0, e.size) };
+  }
+
+  /** Keep the images of a message that is being delivered (task 532), so the chat can show them again. Makes room
+   *  by removing this conversation's oldest images. Never throws: a message is never held up by its pictures, and
+   *  an image that couldn't be kept is listed without an id. */
+  keepImages(scope: string, images: readonly ImageAttachment[], meta: { from: Principal; requestKey?: string }): ImageMeta[] {
+    const files = images.map((image): FileAttachment => {
+      const data = Buffer.from(image.data, "base64");
+      return { name: "image." + image.mediaType.slice("image/".length), mediaType: image.mediaType, data, size: data.length, sha256: sha256(data) };
+    });
+    const listed = (ids: readonly string[] = []) => files.map((f, i): ImageMeta => ({ ...(ids[i] ? { id: ids[i] } : {}), mediaType: f.mediaType, size: f.size }));
+    try {
+      const index = this.load(scope);
+      let room = this.limits.sessionImageBytes - files.reduce((n, f) => n + f.size, 0);
+      if (room < 0) return listed();
+      let changed = false;
+      for (const e of Object.values(index.files).filter(e => e.image && e.blob).sort((a, b) => b.createdAt - a.createdAt)) {
+        room -= e.size;
+        if (room >= 0) continue;
+        this.removeBlob(scope, e);
+        e.state = "expired";
+        e.expiredAt = this.now();
+        changed = true;
+      }
+      if (changed) this.save(index);
+      const ids = this.put(scope, files, meta).map(r => r.id);
+      this.mark(scope, ids, e => (e.state = "delivered", e.image = true, true));
+      return listed(ids);
+    } catch (error) {
+      console.error("loxomi: images not kept: " + (error instanceof Error ? error.message : String(error)));
+      return listed();
+    }
+  }
+  /** A kept image of this conversation, or why there is none. Files are never read this way. */
+  image(scope: string, id: string): ImageAttachment | "expired" | undefined {
+    const found = this.get(scope, id);
+    if (!found || found === "expired") return found;
+    if (!this.load(scope).files[id]?.image) return undefined;
+    return { mediaType: found.ref.mediaType as ImageAttachment["mediaType"], data: found.bytes().toString("base64") };
   }
 
   private mark(scope: string, ids: readonly string[], change: (e: Entry) => boolean) {

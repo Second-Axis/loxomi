@@ -2,14 +2,18 @@
 // Host 127.0.0.1:3410 and Origin http://127.0.0.1:3410 (its same-origin check).
 // This proxy listens on 127.0.0.1:<port>, accepts only its own Host, and only
 // translates an Origin that is exactly its own; any other Origin passes through
-// unchanged so the remote refuses it. Every forwarded request carries
+// unchanged so the remote refuses it. Browsers send a cookie to every port of
+// 127.0.0.1, so the remote page's owner cookie has this port's name here, and
+// this Mac's own owner cookies never leave it. Every forwarded request carries
 // x-loxomi-remote: 1, because this browser is never on the remote machine.
 // The upstream is the SSH tunnel's local end; while it is down (a reconnect),
 // the proxy answers 502 and keeps its port, so the URL never changes.
 import type { Server, ServerWebSocket } from "bun";
+import { ownerCookie } from "../../../../apps/factory-ui/lib/owner-keys";
 import { failure } from "./store";
 
 export const REMOTE_WEB = "127.0.0.1:3410";
+const REMOTE_COOKIE = ownerCookie(3410);
 const HOP = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length"];
 
 interface Pipe { path: string; headers: Record<string, string>; upstream?: WebSocket; queue: (string | Buffer)[] }
@@ -55,6 +59,9 @@ export class WebProxy {
     if (origin === "http://127.0.0.1:" + this.port || origin === "http://localhost:" + this.port) headers.set("origin", "http://" + REMOTE_WEB);
     const referer = req.headers.get("referer");
     if (referer?.startsWith(this.origin + "/")) headers.set("referer", "http://" + REMOTE_WEB + referer.slice(this.origin.length));
+    const cookies = (req.headers.get("cookie") ?? "").split(/;\s*/).filter(Boolean).flatMap((c) =>
+      c.startsWith(ownerCookie(this.port) + "=") ? [REMOTE_COOKIE + c.slice(c.indexOf("="))] : /^lxf_owner_/.test(c) ? [] : [c]);
+    if (cookies.length) headers.set("cookie", cookies.join("; ")); else headers.delete("cookie");
     headers.set("host", REMOTE_WEB);
     headers.set("x-loxomi-remote", "1");
     return headers;
@@ -82,7 +89,8 @@ export class WebProxy {
         signal: req.signal, decompress: false,
       } as RequestInit);
       const out = new Headers();
-      for (const [k, v] of res.headers) if (!HOP.includes(k.toLowerCase()) || k.toLowerCase() === "content-length") out.append(k, v);
+      for (const [k, v] of res.headers) if (!HOP.includes(k.toLowerCase()) || k.toLowerCase() === "content-length") out.append(k,
+        k.toLowerCase() === "set-cookie" && v.startsWith(REMOTE_COOKIE + "=") ? ownerCookie(this.port) + v.slice(REMOTE_COOKIE.length) : v);
       const location = res.headers.get("location");
       if (location?.startsWith("http://" + REMOTE_WEB)) out.set("location", this.origin + location.slice(("http://" + REMOTE_WEB).length));
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out });

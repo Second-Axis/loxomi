@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { isInternal, type Entry, type Frame } from "./protocol";
+import { isInternal, presentList, type Entry, type Frame, type Present } from "./protocol";
 import { publishLedger } from "./pending";
 import { appendFeed, feedFor, subscribeFeed, type Feed } from "./chat-memory";
 import { request, type Params } from "./transport";
@@ -82,8 +82,10 @@ type Fetcher = (params: Params, signal: AbortSignal) => Promise<Pick<Response, "
 
 // One live connection for a chat. It resumes from the feed's cursor, so a chat seen before replays
 // only what it missed, and writes into that chat's own feed. A closed connection never writes again.
-export function connectLedger({ project, session, feed, status, fetcher = request, flushDelay = 60 }: {
-  project: string; session: string; feed: Feed; status: (s: string) => void; fetcher?: Fetcher; flushDelay?: number;
+// present: who has the chat open, each time that changes (task 317); undefined once the connection is gone.
+export function connectLedger({ project, session, feed, status, present, fetcher = request, flushDelay = 60 }: {
+  project: string; session: string; feed: Feed; status: (s: string) => void; present?: (now: Present[] | undefined) => void;
+  fetcher?: Fetcher; flushDelay?: number;
 }) {
   let closed = false, delay = 1000;
   let timer: ReturnType<typeof setTimeout>;
@@ -118,6 +120,7 @@ export function connectLedger({ project, session, feed, status, fetcher = reques
           if (!line || closed) continue;
           const frame: Frame | { type:"ping" } = JSON.parse(line);
           if (frame.type === "live") { flush(); status("Live"); delay = 1000; }
+          if (frame.type === "presence") present?.(presentList(frame.present));
           const fresh = frame.type === "event" && frame.event.sessionId === session && !feed.seen.has(frame.event.id);
           const e = admit(frame, session, feed.seen);
           if (fresh) feed.after = frame.event.id;
@@ -133,6 +136,7 @@ export function connectLedger({ project, session, feed, status, fetcher = reques
       if (!closed) {
         flush();
         status("Reconnecting");
+        present?.(undefined);
         timer = setTimeout(connect, delay);
         delay = Math.min(15000, delay * 2);
       }
@@ -157,11 +161,12 @@ export function useLedger(project: string, session: string) {
   const initial = () => ({ chat, value: feed.entries.length ? "Connecting" : "Loading history" });
   const [state, setState] = useState(initial);
   const status = state.chat === chat ? state.value : initial().value;
+  const [here, setHere] = useState<{ chat: string; now?: Present[] }>({ chat });
   useEffect(() => {
     setState(initial());
-    return connectLedger({ project, session, feed, status: value => setState({ chat, value }) });
+    return connectLedger({ project, session, feed, status: value => setState({ chat, value }), present: now => setHere({ chat, now }) });
   }, [feed]);
-  return { status, entries };
+  return { status, entries, present: here.chat === chat ? here.now : undefined };
 }
 
 // queue: an ordinary chat send from the pending queue. It runs beside other actions without

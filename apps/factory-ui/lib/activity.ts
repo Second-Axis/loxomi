@@ -14,9 +14,21 @@ export function freshActivity(worker?:Pick<Worker, "agentId" | "activity">): Age
   return next;
 }
 
+type Named = Pick<Worker, "name" | "label" | "description" | "general" | "jobTitle" | "jobOpen">;
+/** What people call an agent, the same everywhere. An older host has no names for general workers: their job stands in. */
+export const chatName = (w:Named) => w.label || (w.general && w.description ? w.description : w.name);
+/** The job a general worker is on, or had last. Undefined for a standing agent, and for a teammate. */
+export const jobLine = (w:Named) => w.jobTitle ? (w.jobOpen ? "on: " : "last: ") + w.jobTitle : undefined;
+/** The line under or beside the name: the job, else what the agent is for, else its id. */
+export const about = (w:Named) => jobLine(w) ?? ((w.general && !w.label ? w.name : w.description) || w.name);
+
+/** The viewer's own Orchestrator. An older host has one for everybody. */
+export const ownChat = (workers:Worker[]) => workers.find(w => w.you) ?? workers.find(w => w.name === "orchestrator" && !w.general);
+
 // The navbar's word for an agent. The host-offline flag wins; then the host's activity, when it has one;
 // otherwise the running flag, as before #2320 (which said Working for every running turn, hidden ones too).
 export function workerStatus(worker:Worker, offline:boolean) {
+  if (worker.ended) return "Ended";
   if (offline) return "Offline";
   const activity = freshActivity(worker);
   if (activity) switch (activity.state) {
@@ -46,15 +58,13 @@ export function sessionStatus(session:Pick<Session, "running" | "events" | "wait
 
 // Agents' own sessions are listed under Agents, never again under Sessions. The owner's directory has
 // every agent this host runs (the bridge reads /sessions and /agents together and fails as a whole), so
-// a session left out of Agents is one no agent runs now. A general worker is listed by its job, with its id
-// as the hint.
+// a session left out of Agents is one no agent runs now. An agent is found by its name, its job, its id or what it is for.
 export function filterDirectory(directory:Directory, query:string) {
   const term = query.trim().toLowerCase();
   const agentIds = new Set(directory.workers.map(w => w.agentId));
   return {
     workers:directory.workers.filter(w =>
-      [w.name, w.description, w.agentId].some(value => value?.toLowerCase().includes(term)))
-      .map(w => w.general && w.description ? { ...w, name:w.description, description:w.name } : w),
+      [w.label, w.jobTitle, w.name, w.description, w.agentId].some(value => value?.toLowerCase().includes(term))),
     sessions:directory.sessions.filter(s => !agentIds.has(s.sessionId) &&
       ("Session " + s.sessionId).toLowerCase().includes(term)),
   };

@@ -22,6 +22,16 @@ const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url")
 /** A synthetic Google-shaped token. Only its exp is read by the page; the connector verifies the rest. */
 const tok = (secondsFromNow: number, tag: string) => b64({ alg: "none" }) + "." + b64({ exp: Math.floor(Date.now() / 1000) + secondsFromNow, sub: "fixture-" + tag }) + ".fixture";
 const OWNER = { status: 200, body: { mode: "owner" } };
+const NOT_REMOTE = { status: 403, body: { error: "That action isn't available remotely." } };
+// What a teammate's chat ops answer (lib/bridge.ts memberChat), for an account that hasn't connected a subscription.
+const TEAMMATE = {
+  directory: { status: 200, body: { sessions: [{ sessionId: "s_lead", role: "driver", running: false, events: 1, members: 1, streams: 0 }],
+    workers: [{ name: "orchestrator", agentId: "s_lead", description: "Runs the Factory", running: false, paused: false }] } },
+  detail: { status: 200, body: { role: "driver", streams: [{ streamId: "main", running: false, queued: 0, task: null }], questions: [], approvals: [], choice: null,
+    you: "user:member@example.test", present: [], turns: { ok: false, code: "no_account", message: "Connect an account in Settings › Accounts to get agent replies. Your messages are still posted." } } },
+  events: { status: 200, body: { type: "live" } }, queued: { status: 200, body: { inputs: [] } },
+  factories: { status: 200, body: { factories: [] } },
+};
 const MEMBER = { status: 200, body: { mode: "member", principal: "user:member@example.test", project: "ws1" } };
 
 let dir = "", app = "";
@@ -56,6 +66,12 @@ describe.skipIf(!REAL)("hosted boot and reload (built app.js, fresh process per 
     expect(r.text).toContain("Sign in with your example.test account");
     expect(r.ops).toEqual([]);
   });
+  test("a deployment without a Google Workspace domain asks for a Google account and gives Google no domain hint", () => {
+    const r = load(tab(), { domain: "" });
+    expect(r.errors).toEqual([]);
+    expect(r.gis).toEqual(["initialize any account", "renderButton"]);
+    expect(r.text).toContain("Sign in with your Google account. Only members a Factory admin invited can continue.");
+  });
   test("signing in keeps the token in this tab's sessionStorage; the owner gets the real app", () => {
     const store = tab();
     const signedIn = tok(3600, "owner");
@@ -84,15 +100,40 @@ describe.skipIf(!REAL)("hosted boot and reload (built app.js, fresh process per 
       expect(r.token).toBe(t);
     }
   });
-  test("existing member: restored to MemberHome with no GIS prompt", () => {
+  test("existing member on an older LM (no teammates' chats): restored to Settings and the Queue with no GIS prompt", () => {
     const t = tok(3600, "member");
-    const r = load(tab(t), { session: [MEMBER], ops: { factories: { status: 200, body: { factories: [] } } } });
+    const r = load(tab(t), { session: [MEMBER], ops: { directory: NOT_REMOTE, factories: { status: 200, body: { factories: [] } } } });
     expect(r.errors).toEqual([]);
     expect(r.gis).not.toContain("prompt");
     expect(r.ops).toContain("factories@ws1:bearer");
-    expect(r.ops.some(o => o.startsWith("directory"))).toBe(false);
+    expect(r.ops.some(o => /^(detail|events|send)@/.test(o))).toBe(false);
     expect(r.text).toContain("Signed in as owner@example.test");
     expect(r.token).toBe(t);
+  });
+  test("a paired teammate (task 317): the whole app with the agents and chats, and none of the owner's controls", () => {
+    const r = load(tab(tok(3600, "teammate")), { session: [MEMBER], email: "member@example.test", waitMs: 1200, ops: TEAMMATE, click: ["Settings"] });
+    expect(r.errors).toEqual([]);
+    expect(r.steps[0]).toContain("orchestrator");
+    expect(r.steps[0]).toContain("Signed in as member@example.test");
+    expect(r.steps[0]).toContain("Connect an account in Settings");
+    expect(r.steps[0]).toContain("Queue");
+    for (const gone of ["New session", "Start branch", "Model unavailable"]) expect(r.steps[0]).not.toContain(gone);
+    expect(r.steps[1]).not.toContain("Remote access");
+    const sent = new Set(r.ops.map(o => o.split("@")[0]));
+    for (const op of ["directory", "detail", "events"]) expect(sent.has(op)).toBe(true);
+    for (const op of ["host-stats", "approvals", "monitors", "machines", "model", "stop"]) expect(sent.has(op)).toBe(false);
+  });
+  test("a signed-in teammate who hasn't paired gets the enrollment code form, and pairing opens the app (task 317)", () => {
+    const r = load(tab(tok(3600, "join")), { email: "member@example.test", waitMs: 1200, code: "fixture-code-0001",
+      session: [{ status: 200, body: { mode: "signed-out", reason: "enrollment_required", owner: "none" } }, MEMBER],
+      ops: { ...TEAMMATE, enroll: { status: 200, body: { mode: "member", principal: "user:member@example.test" } } }, click: ["Sign in"] });
+    expect(r.errors).toEqual([]);
+    expect(r.steps[0]).toContain("Enrollment code");
+    expect(r.steps[0]).toContain("Request owner access to Fixture workspace");
+    expect(r.ops.filter(o => o === "enroll@ws1:bearer").length).toBe(1);
+    expect(r.ops.some(o => o.startsWith("sign-in"))).toBe(false);
+    expect(r.steps[1]).toContain("orchestrator");
+    expect(r.steps[1]).not.toContain("Enrollment code");
   });
   test("an older relay that refuses the session op: today's member view, not a blank page", () => {
     const r = load(tab(tok(3600, "old")), { session: [{ status: 403, body: { error: "That action isn't available remotely." } }],
@@ -201,7 +242,7 @@ describe.skipIf(!REAL)("hosted boot and reload (built app.js, fresh process per 
     expect(r.ops.some(o => o.startsWith("factories"))).toBe(false);
   });
   test("the page never sends a remotely refused op (remote-owner*, remote-connector*, sign-in, sign-out, projects)", () => {
-    const loads = [load(tab(tok(3600, "never1")), { session: [OWNER] }), load(tab(tok(3600, "never2")), { session: [MEMBER], ops: { factories: { status: 200, body: { factories: [] } } } })];
+    const loads = [load(tab(tok(3600, "never1")), { session: [OWNER] }), load(tab(tok(3600, "never2")), { session: [MEMBER], ops: { directory: NOT_REMOTE, factories: { status: 200, body: { factories: [] } } } })];
     for (const r of loads) expect(r.ops.filter(o => /^(remote-owner|remote-connector|sign-in|sign-out|projects)/.test(o))).toEqual([]);
     for (const r of loads) expect(r.errors).toEqual([]);
   });

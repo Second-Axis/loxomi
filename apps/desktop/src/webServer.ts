@@ -9,7 +9,11 @@ import { join } from "node:path";
 export const DEFAULT_PORT = 3430;
 const SPAN = 20;
 
-export type ServerEnv = { home: string; path: string; projectsFile: string; lang?: string; tmpdir?: string };
+export type ServerEnv = { home: string; path: string; projectsFile: string; commandFile: string; lang?: string; tmpdir?: string;
+  /** Where the teams this Mac joined are kept (teams.ts). */
+  teamsDir: string;
+  /** Test runs only: a stand-in for Google on this Mac. */
+  teamsGoogle?: string; teamsSecurity?: string };
 
 /** The server's whole environment: nothing from the app's own environment leaks in (no FACTORY_PROJECTS,
  *  no tokens). NODE_ENV=production; FACTORY_PORT keeps the bridge's exact Host/Origin check in step. */
@@ -22,6 +26,11 @@ export function serverEnv(port: number, e: ServerEnv): Record<string, string> {
     PORT: String(port),
     FACTORY_PORT: String(port),
     LM_PROJECTS_FILE: e.projectsFile,
+    // Which `lm` it runs for "Bring your agents" (apps/factory-ui/lib/study.ts).
+    LM_COMMAND_FILE: e.commandFile,
+    LM_TEAMS_DIR: e.teamsDir,
+    ...(e.teamsGoogle ? { LM_TEAMS_GOOGLE: e.teamsGoogle } : {}),
+    ...(e.teamsSecurity ? { LM_TEAMS_SECURITY: e.teamsSecurity } : {}),
     HOME: e.home,
     PATH: e.path,
     ...(e.lang ? { LANG: e.lang } : {}),

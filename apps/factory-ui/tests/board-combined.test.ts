@@ -31,7 +31,7 @@ const { factoryCommand } = await load("packages/cli/src/factoryInit.ts");
 const { TeamStore, teamSettingsApi } = await load("packages/cli/src/teamCredentials.ts");
 const { factoryRoutes, queueRole, taskQueueApi } = await load("packages/cli/src/taskQueueApi.ts");
 
-const { bridge } = await import("../lib/bridge");
+const { bridge } = await import("./as-owner");
 const { projects } = await import("../lib/projects");
 const { Sessions } = await import("../lib/session");
 const T = await import("../lib/tasks");
@@ -238,10 +238,11 @@ try {
         open() {}, back() {}, close() {}, gone() {}, refreshBoard() {}, owner:true } as never);
       mounted.push(d);
       const header = () => find(d.out, e => e.type === DetailHeader)[0];
-      await until("detail", () => !!(header()?.props.rename as El | undefined));
+      const changes = () => find(d.out, e => e.type === DetailBody)[0];
+      await until("detail", () => !!(changes()?.props.rename as El | undefined));
       const before = String(header()!.props.title);
       assert.equal(before, "The board header wraps on small screens. Fix it.", "the derived title, as the host wrote it");
-      const rename = header()!.props.rename as El;
+      const rename = changes()!.props.rename as El;
       assert.equal(rename.type, RenameTitle);
       const editor = mount(RenameTitle, rename.props as never);
       mounted.push(editor);
@@ -345,7 +346,7 @@ try {
       mounted.push(d);
       const header = () => find(d.out, e => e.type === DetailHeader)[0];
       await until("detail", () => !!header() && String(header()!.props.title).startsWith("The board header"));
-      assert.equal(header()!.props.rename, undefined, "no Rename without titleSource");
+      assert.equal(find(d.out, e => e.type === DetailBody)[0]!.props.rename, undefined, "no Rename without titleSource");
       d.unmount();
       const t = queue.get(id);
       const r = await renameTask(call(), id, t.revision, "Board header fits at 360px", t.title);

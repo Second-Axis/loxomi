@@ -5,7 +5,7 @@ import Image from "next/image";
 import {
   createTheme, Drawer, MantineProvider, Menu, Modal, Select, Tooltip, type MantineColorsTuple,
 } from "@mantine/core";
-import { Check, ChevronDown } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { cn } from "cn";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -103,7 +103,7 @@ export function Picker({ label, value, options, onChange, icon, className="", di
   return <DropdownMenu modal={false}>
     <DropdownMenuTrigger asChild disabled={disabled}>
       <button data-app="" type="button" className={"picker cursor-pointer " + className} aria-label={label} disabled={disabled}>
-        {selected?.trigger ?? <>{icon}<span>{selected?.label || value || placeholder}</span></>}<ChevronDown className="chevron"/>
+        {selected?.trigger ?? <>{icon}<span>{selected?.label || value || placeholder}</span></>}<Icon name="choose" className="chevron"/>
       </button>
     </DropdownMenuTrigger>
     <DropdownMenuContent side={side} align={align} sideOffset={6} loop aria-label={label}
@@ -115,7 +115,7 @@ export function Picker({ label, value, options, onChange, icon, className="", di
           {option.label}
           {option.description && <span className="mt-0.5 line-clamp-3 block text-xs text-muted-foreground">{option.description}</span>}
         </span>
-        {option.value === value && <Check/>}
+        {option.value === value && <Icon name="confirm"/>}
       </DropdownMenuItem>)}
     </DropdownMenuContent>
   </DropdownMenu>;
@@ -144,7 +144,7 @@ export function Dialog({ title, close, children }:{ title:string; close:()=>void
     return () => { if (opener instanceof HTMLElement) requestAnimationFrame(() => opener.focus()); };
   }, []);
   return <UIDialog open onOpenChange={open => { if (!open) close(); }}>
-    <DialogContent data-app="" className="modal sm:max-w-120" aria-describedby={undefined}
+    <DialogContent data-app="" className="modal max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-120" aria-describedby={undefined}
       onInteractOutside={dialogGuards.onInteractOutside} onEscapeKeyDown={dialogGuards.onEscapeKeyDown}>
       <DialogHeader className="pr-6"><DialogTitle>{title}</DialogTitle></DialogHeader>
       <div className="min-w-0">{children}</div>

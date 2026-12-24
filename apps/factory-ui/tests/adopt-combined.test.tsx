@@ -11,8 +11,8 @@ import { UIProvider } from "../app/ui";
 import { TaskCard } from "../app/tasks/board";
 import { DetailBody, adoptedText } from "../app/tasks/detail";
 import { adoptTask, newDraft } from "../app/tasks/actions";
-import { blockerOf, capNames, decodeBoard, decodeDetail, holdOf, type Caps, type TaskDetail } from "../lib/tasks";
-import { bridge } from "../lib/bridge";
+import { capNames, decodeBoard, decodeDetail, holdOf, type Caps, type TaskDetail } from "../lib/tasks";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { requireBackend } from "./combined-backend";
@@ -171,14 +171,14 @@ try {
     const hold = holdOf(detail);
     assert.equal(hold?.code, "initiator_unattributed", "the typed code reached the board through the bridge");
     assert.match(hold?.text ?? "", /\S/, "the host's own note text");
-    assert.equal(blockerOf(detail.activity), "Needs you: started before attribution");
-    assert.match(render(<TaskCard task={card!} blocker={blockerOf(detail.activity)} open={noop}/>), />Needs you: started before attribution</);
+    assert.equal(card!.message.headline, "Decide whether this runs", "the host's message reached the board through the bridge");
+    assert.match(render(<TaskCard task={card!} needs={{}} open={noop}/>), />Decide whether this runs<.*Adopt it to run it once, billed to you, or cancel it\./);
     const html = body(detail, true);
-    assert.ok(html.includes(hold!.text!.replace(/'/g, "&#x27;").replace(/&(?!#x27;)/g, "&amp;")), "host text verbatim in the detail");
+    assert.ok(html.includes(">Decide whether this runs</h3>"));
     assert.match(html, /aria-describedby="task-adopt-note"[^>]*>Adopt<\/button>/);
   });
 
-  await test("a member doesn't see Adopt, and the bridge refuses a member's adopt with zero host calls", async () => {
+  await test("a member sees the held job without Adopt, and the bridge refuses a member's adopt with zero host calls", async () => {
     const added = await run("member-set", { ...F, member:"kabir", role:"user" });
     assert.equal(added.status, 200, added.text);
     const signed = await run("sign-in", { enrollmentToken:added.json.enrollmentToken });
@@ -186,25 +186,24 @@ try {
     const cookie = signed.cookies.map(c => c.split(";")[0]).join("; ");
     const board = decodeBoard((await run("tasks", F, cookie)).json);
     assert.equal(board.access, "ready");
-    const visible = board.access === "ready" && board.tasks.some(t => t.id === held);
-    if (visible) {
-      // If the host shows it to members, the board still offers them no Adopt.
-      const detail = decodeDetail((await run("task", { ...F, id:held }, cookie)).json)!;
-      assert.doesNotMatch(body(detail, false), />Adopt</);
-    }
-    assert.equal(visible, false, "the host keeps the owner's held agent work from members");
+    // Everyone in the project sees the whole Queue (task 874), a held job too. Whether it runs is the owner's decision.
+    const card = board.access === "ready" ? board.tasks.find(t => t.id === held) : undefined;
+    assert.ok(card, "the teammate sees the held job");
+    assert.deepEqual([card.message.state, card.message.label, card.message.act], ["waiting", "Waiting for the owner", undefined]);
+    const detail = decodeDetail((await run("task", { ...F, id:held }, cookie)).json)!;
+    for (const html of [render(<TaskCard task={card} needs={{}} open={noop}/>), body(detail, false)])
+      assert.doesNotMatch(html, />Adopt<|Adopt it|billed to you|Decide whether this runs/);
     const n = wire.length;
     const tried = await run("task-update", { ...F, id:held, revision, adopt:true }, cookie);
     assert.equal(tried.status, 403);
     assert.equal(wire.length, n, "zero host calls");
     // The host refuses too, independently of the bridge: the member's own bearer straight to the route.
-    // Hidden tasks answer 404 before the owner check (403); either way nothing is adopted.
     const sid = cookie.split("; ").find(c => c.startsWith("lxf_member="))?.slice("lxf_member=".length);
     const token = store.get(sid)?.token;
     assert.ok(token, "member session found");
     const direct = await fetch(url.replace(/\/$/, "") + "/factories/" + scope.factory + "/tasks/" + held,
       { method:"PATCH", headers:{ authorization:"Bearer " + token, "content-type":"application/json" }, body:JSON.stringify({ revision, adopt:true }) });
-    assert.ok([403, 404].includes(direct.status), "host refused the member: " + direct.status);
+    assert.equal(direct.status, 403, "host refused the member");
     assert.equal(taskHost.queue.get(held).status, "blocked", "still held");
   });
 
@@ -256,9 +255,8 @@ try {
     assert.deepEqual([taskHost.queue.get(refusedId).status, taskHost.queue.get(refusedId).needsOwner], ["blocked", false]);
     const refused = decodeDetail((await run("task", { ...F, id:refusedId })).json)!;
     assert.equal(holdOf(refused), null);
-    const reason = blockerOf(refused.activity);
-    assert.match(reason, /anna/, "the host's refusal reason stays the blocker line");
-    assert.notEqual(reason, "Needs you: started before attribution");
+    assert.match(refused.task.message.text, /anna/, "the ticket says the host's reason");
+    assert.notEqual(refused.task.message.headline, "Decide whether this runs");
     assert.doesNotMatch(body(refused, true), />Adopt</);
 
     // A second untraceable write, held, then cancelled by the owner: closed work is never offered for adoption.

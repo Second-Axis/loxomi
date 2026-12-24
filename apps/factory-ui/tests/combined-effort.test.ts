@@ -19,7 +19,7 @@ import WebSocket from "ws";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { DropdownMenu as Menu } from "radix-ui";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import type { Socket } from "../lib/events";
 import { admit } from "../lib/client";
 import { projects } from "../lib/projects";

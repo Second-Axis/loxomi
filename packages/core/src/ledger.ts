@@ -2,9 +2,10 @@
 // Events are immutable; every event carries an author; branching is a new
 // child of an older node; the "active leaf" is a per-session pointer.
 
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import type { LedgerEvent, NewEvent, Principal } from "./types";
 import { makeIdGen, type IdGen } from "./ids";
+import { openShared } from "./sqlite";
 
 export interface LedgerOpts {
   now?: () => number;
@@ -26,6 +27,7 @@ interface EventRow {
   request_key?: string | null;
   audience?: string | null;
   files?: string | null;
+  images?: string | null;
 }
 
 function rowToEvent(r: EventRow): LedgerEvent {
@@ -42,6 +44,7 @@ function rowToEvent(r: EventRow): LedgerEvent {
     ...(r.request_key ? { requestKey: r.request_key } : {}),
     ...(r.audience ? { audience: r.audience } : {}),
     ...(r.files ? { files: JSON.parse(r.files) as NonNullable<LedgerEvent["files"]> } : {}),
+    ...(r.images ? { images: JSON.parse(r.images) as NonNullable<LedgerEvent["images"]> } : {}),
   };
 }
 
@@ -56,7 +59,7 @@ export interface LedgerLike {
 /** Kinds a person must see even inside a machine turn. */
 const HUMAN_ACTIONABLE: ReadonlySet<string> = new Set([
   "approval.requested", "approval.resolved", "question.asked", "question.answered", "question.cancelled",
-  "message.dropped",
+  "message.dropped", "ext.owner.ask", "ext.owner.ask.closed",
 ]);
 
 export class Ledger {
@@ -71,66 +74,69 @@ export class Ledger {
   private internalTurns = new Set<string>();
 
   constructor(path: string = ":memory:", opts: LedgerOpts = {}) {
-    this.db = new Database(path, { create: true });
-    // Different workspace hosts append to this file concurrently. Wait for
+    // Different workspace hosts open this file and append to it concurrently. Wait for
     // short write transactions instead of failing a newly accepted turn.
-    this.db.exec("PRAGMA busy_timeout = 5000");
-    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db = openShared(path, (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS sessions (
+          id TEXT PRIMARY KEY,
+          created_at TEXT NOT NULL,
+          active_leaf TEXT
+        );
+        CREATE TABLE IF NOT EXISTS archived_sessions (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS events (
+          id TEXT PRIMARY KEY,
+          parent_id TEXT REFERENCES events(id),
+          session_id TEXT NOT NULL REFERENCES sessions(id),
+          author TEXT NOT NULL,
+          ts TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          stream_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
+        CREATE INDEX IF NOT EXISTS events_parent ON events(parent_id);
+      `);
+      // Immutability at the storage layer, not just discipline:
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS events_no_update
+        BEFORE UPDATE ON events
+        BEGIN SELECT RAISE(ABORT, 'ledger events are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS events_no_delete
+        BEFORE DELETE ON events
+        BEGIN SELECT RAISE(ABORT, 'ledger events are immutable'); END;
+      `);
+      // Databases created before parallel streams existed lack the column.
+      const cols = db.query<{ name: string }, []>("PRAGMA table_info(events)").all();
+      if (!cols.some((c) => c.name === "stream_id")) {
+        db.exec("ALTER TABLE events ADD COLUMN stream_id TEXT");
+      }
+      // Machine inputs are marked structurally. Older rows read as absent.
+      if (!cols.some((c) => c.name === "internal")) {
+        db.exec("ALTER TABLE events ADD COLUMN internal INTEGER");
+      }
+      // Send identity and per-member addressing (host-only). Older rows read as absent.
+      if (!cols.some((c) => c.name === "request_key")) {
+        db.exec("ALTER TABLE events ADD COLUMN request_key TEXT");
+      }
+      if (!cols.some((c) => c.name === "audience")) {
+        db.exec("ALTER TABLE events ADD COLUMN audience TEXT");
+      }
+      // Attached files' metadata on message.user (#1607). Older rows read as absent.
+      if (!cols.some((c) => c.name === "files")) {
+        db.exec("ALTER TABLE events ADD COLUMN files TEXT");
+      }
+      // Sent images' metadata on message.user (task 532). Older rows read as absent.
+      if (!cols.some((c) => c.name === "images")) {
+        db.exec("ALTER TABLE events ADD COLUMN images TEXT");
+      }
+    });
     this.db.exec("PRAGMA foreign_keys = ON");
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS sessions (
-        id TEXT PRIMARY KEY,
-        created_at TEXT NOT NULL,
-        active_leaf TEXT
-      );
-      CREATE TABLE IF NOT EXISTS archived_sessions (
-        session_id TEXT PRIMARY KEY REFERENCES sessions(id)
-      );
-      CREATE TABLE IF NOT EXISTS events (
-        id TEXT PRIMARY KEY,
-        parent_id TEXT REFERENCES events(id),
-        session_id TEXT NOT NULL REFERENCES sessions(id),
-        author TEXT NOT NULL,
-        ts TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        stream_id TEXT
-      );
-      CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
-      CREATE INDEX IF NOT EXISTS events_parent ON events(parent_id);
-    `);
-    // Immutability at the storage layer, not just discipline:
-    this.db.exec(`
-      CREATE TRIGGER IF NOT EXISTS events_no_update
-      BEFORE UPDATE ON events
-      BEGIN SELECT RAISE(ABORT, 'ledger events are immutable'); END;
-      CREATE TRIGGER IF NOT EXISTS events_no_delete
-      BEFORE DELETE ON events
-      BEGIN SELECT RAISE(ABORT, 'ledger events are immutable'); END;
-    `);
     this.now = opts.now ?? Date.now;
     this.ids = makeIdGen({ now: this.now, ...(opts.random ? { random: opts.random } : {}) });
     this.onAppend = opts.onAppend;
-    // Databases created before parallel streams existed lack the column.
-    const cols = this.db.query<{ name: string }, []>("PRAGMA table_info(events)").all();
-    if (!cols.some((c) => c.name === "stream_id")) {
-      this.db.exec("ALTER TABLE events ADD COLUMN stream_id TEXT");
-    }
-    // Machine inputs are marked structurally. Older rows read as absent.
-    if (!cols.some((c) => c.name === "internal")) {
-      this.db.exec("ALTER TABLE events ADD COLUMN internal INTEGER");
-    }
-    // Send identity and per-member addressing (host-only). Older rows read as absent.
-    if (!cols.some((c) => c.name === "request_key")) {
-      this.db.exec("ALTER TABLE events ADD COLUMN request_key TEXT");
-    }
-    if (!cols.some((c) => c.name === "audience")) {
-      this.db.exec("ALTER TABLE events ADD COLUMN audience TEXT");
-    }
-    // Attached files' metadata on message.user (#1607). Older rows read as absent.
-    if (!cols.some((c) => c.name === "files")) {
-      this.db.exec("ALTER TABLE events ADD COLUMN files TEXT");
-    }
   }
 
   createSession(id?: string): string {
@@ -198,10 +204,11 @@ export class Ledger {
       ...(evt.requestKey ? { requestKey: evt.requestKey } : {}),
       ...(evt.audience ? { audience: evt.audience } : {}),
       ...(evt.files?.length ? { files: evt.files.map(f => ({ id: f.id, name: f.name, mediaType: f.mediaType, size: f.size })) } : {}),
+      ...(evt.images?.length ? { images: evt.images.map(i => ({ ...(i.id ? { id: i.id } : {}), mediaType: i.mediaType, size: i.size })) } : {}),
     };
 
     const insert = this.db.query(
-      "INSERT INTO events (id, parent_id, session_id, author, ts, kind, payload, stream_id, internal, request_key, audience, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO events (id, parent_id, session_id, author, ts, kind, payload, stream_id, internal, request_key, audience, files, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     const setLeaf = this.db.query("UPDATE sessions SET active_leaf = ? WHERE id = ?");
     this.db.transaction(() => {
@@ -218,6 +225,7 @@ export class Ledger {
         event.requestKey ?? null,
         event.audience ?? null,
         event.files ? JSON.stringify(event.files) : null,
+        event.images ? JSON.stringify(event.images) : null,
       );
       // A parallel stream pins its own cursor; it must never move the main
       // conversation's leaf.
@@ -279,6 +287,12 @@ export class Ledger {
           .query<EventRow, [string]>("SELECT * FROM events WHERE session_id = ? ORDER BY id")
           .all(sessionId);
     return rows.map(rowToEvent);
+  }
+
+  /** The newest event of one kind in a session. */
+  last(sessionId: string, kind: LedgerEvent["kind"]): LedgerEvent | null {
+    const row = this.db.query<EventRow, [string, string]>("SELECT * FROM events WHERE session_id = ? AND kind = ? ORDER BY id DESC LIMIT 1").get(sessionId, kind);
+    return row ? rowToEvent(row) : null;
   }
 
   /** Root→leaf path for a leaf (default: active leaf) — the context projection's source. */
@@ -344,7 +358,7 @@ export class Ledger {
       .query("INSERT OR IGNORE INTO sessions (id, created_at, active_leaf) VALUES (?, ?, NULL)")
       .run(sessionId, events[0]!.ts);
     const insert = this.db.query(
-      "INSERT INTO events (id, parent_id, session_id, author, ts, kind, payload, internal, request_key, audience, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO events (id, parent_id, session_id, author, ts, kind, payload, internal, request_key, audience, files, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     this.db.transaction(() => {
       for (const e of events) {
@@ -360,6 +374,7 @@ export class Ledger {
           e.requestKey ?? null,
           e.audience ?? null,
           Array.isArray(e.files) && e.files.length ? JSON.stringify(e.files) : null,
+          Array.isArray(e.images) && e.images.length ? JSON.stringify(e.images) : null,
         );
       }
       this.db

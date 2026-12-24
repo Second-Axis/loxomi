@@ -97,7 +97,7 @@ await test("capable host: a mixed batch sends rasters under images and everythin
   m.unmount();
 });
 
-await test("file-only: no text sends text \"\" with its files; image-only still needs text; /steer stays text only", async () => {
+await test("file-only: no text sends text \"\" with its files; /steer stays text only", async () => {
   setChatScope("owner||p1|fileonly");
   const C = fakeAct("f1");
   const m = open("C", C.act, fixture.capability); await settle();
@@ -105,14 +105,38 @@ await test("file-only: no text sends text \"\" with its files; image-only still 
   assert.equal(button(m, "Send message").props.disabled, false, "Send is enabled for files alone");
   enter(m); await settle();
   assert.deepEqual(sends(C.sent).map(p => [p.text, p.files]), [["", [{ name: "blob.bin", mediaType: "", data: "AAEC/w==" }]]]);
-  pick(m, [png("only.png")]); await settle();
-  assert.equal(button(m, "Send message").props.disabled, true, "an image alone needs text (the host requires it)");
-  enter(m); await settle();
-  assert.equal(sends(C.sent).length, 1);
   type(m, "/steer fix it"); pick(m, [json()]); await settle();
   enter(m); await settle();
   assert.equal(warning(m), "Explicit steering accepts text only.");
   assert.equal(sends(C.sent).length, 1);
+  m.unmount();
+});
+
+await test("task 532: images alone go with text \"\"", async () => {
+  setChatScope("owner||p1|imagealone");
+  const C = fakeAct("i0");
+  const m = open("C", C.act, fixture.capability, true); await settle();
+  pick(m, [png("only.png")]); await settle();
+  assert.equal(button(m, "Send message").props.disabled, false);
+  enter(m); await settle();
+  assert.deepEqual(sends(C.sent).map(p => [p.text, (p.images as unknown[]).length, "files" in p]), [["", 1, false]]);
+  m.unmount();
+});
+
+await test("task 532: a host from before image-only messages says a few words are needed, and the image stays", async () => {
+  setChatScope("owner||p1|imageonly");
+  const older = { ...fixture.capability } as Partial<typeof fixture.capability>;
+  delete older.imageOnly;
+  const C = fakeAct("i1");
+  const m = open("C", C.act, older as typeof fixture.capability); await settle();
+  pick(m, [png("only.png")]); await settle();
+  assert.equal(button(m, "Send message").props.disabled, true);
+  enter(m); await settle();
+  assert.equal(sends(C.sent).length, 0);
+  assert.match(warning(m), /^Add a few words to send with the images\./, "it says why");
+  assert.deepEqual(thumbs(m).map(t => t.file.name), ["only.png"]);
+  type(m, "look"); await settle(); enter(m); await settle();
+  assert.deepEqual(sends(C.sent).map(p => [p.text, (p.images as unknown[]).length]), [["look", 1]]);
   m.unmount();
 });
 

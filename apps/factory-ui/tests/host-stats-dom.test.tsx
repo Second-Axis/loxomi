@@ -82,7 +82,7 @@ await test("the old status row and refresh icon are gone; Settings keeps its pla
   assert.ok(!clean(view!.host.textContent).includes("Local host connected"), "no Local host connected");
   assert.ok(!clean(view!.host.textContent).match(/\bConnecting\b|Reconnecting/), "no old status words");
   assert.equal(view!.host.querySelector('[aria-label="Refresh workspace"]'), null, "no refresh button");
-  assert.equal(rail().querySelector("svg.lucide-refresh-cw"), null, "no refresh icon in the sidebar");
+  assert.equal(rail().querySelector("svg.lucide-refresh-cw, svg.lucide-rotate-cw"), null, "no refresh icon in the sidebar");
   assert.equal(rail().querySelector("i"), null, "no status dot");
   const settings = rail().querySelector<HTMLButtonElement>("button.settingsLink")!;
   assert.equal(clean(settings.textContent), "Settings");
@@ -115,7 +115,7 @@ await test("when the host can't be reached the footer says so instead of keeping
   stats = () => reply(503, { error: "Host unavailable. Check lm agents status." });
   await until(() => clean(footer().textContent) === "Host disconnected", "disconnected");
   assert.equal(footer().querySelector(".hostStats"), null, "no stale numbers");
-  assert.ok(footer().querySelector("[role=status] svg.lucide-unplug"));
+  assert.ok(footer().querySelector("[role=status] svg.lucide-lm-wifi-alert.icon-bad"));
   stats = () => reply(200, STATS);
   await until(() => clean(footer().textContent).includes("CPU 23%"), "numbers again once the host answers");
 });

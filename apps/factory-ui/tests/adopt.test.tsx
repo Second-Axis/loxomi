@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UIProvider } from "../app/ui";
 import { TaskCard } from "../app/tasks/board";
-import { DetailBody, HoldPanel, adoptedText, type Adoption } from "../app/tasks/detail";
+import { AdoptAction, DetailBody, adoptedText, type Adoption } from "../app/tasks/detail";
 import { adoptTask, newDraft } from "../app/tasks/actions";
-import { blockerOf, capNames, decodeDetail, heldLine, holdOf, type Caps, type TaskDetail } from "../lib/tasks";
-import { bridge } from "../lib/bridge";
+import { capNames, decodeDetail, holdOf, type Caps, type TaskDetail } from "../lib/tasks";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 
@@ -18,11 +18,14 @@ const noop = () => {};
 // The host's hold text (roles.ts:85 at b91aa5a). The UI shows it and never matches on it.
 const HOLD_TEXT = "Initiator unattributed: the host could not prove whose request started this work, so it was kept and not run. " +
   "The owner can adopt it (PATCH this task with adopt: true) to run it once for them, or cancel it.";
+// What the host tells the owner about it (ownerMessage.ts).
+const HELD = { state:"you", label:"Waiting for you", headline:"Decide whether this runs", at:"2026-12-14T00:01:00.000Z", by:null, act:"adopt",
+  text:"LM can't tell who started this, so it has not run. Adopt it to run it once, billed to you, or cancel it.", line:"LM can't tell who started this, so it has not run." };
 const system = { kind:"system", id:"loxomi" }, ownerP = { kind:"user", id:"owner", name:"owner" };
 type RawTask = Record<string, unknown> & { id:number; revision:number; status:string; needsOwner:boolean };
 const rawTask = (over:Partial<RawTask> = {}):RawTask => ({ id:41, revision:4, title:"Orphan note", assignee:"orchestrator",
   requester:{ kind:"agent", id:"backend-lead" }, status:"blocked", needsOwner:true, urgency:"normal", tags:[], source:"agent",
-  createdAt:"2026-12-14T00:00:00.000Z", updatedAt:"2026-12-14T00:01:00.000Z", ...over });
+  createdAt:"2026-12-14T00:00:00.000Z", updatedAt:"2026-12-14T00:01:00.000Z", message:HELD, ...over });
 // The host's order: the typed note first, then the move to blocked, then the owner flag (queue.ts holdUnattributed).
 const heldActivity = () => [
   { id:1, at:"2026-12-14T00:00:00.000Z", actor:{ kind:"agent", id:"backend-lead" }, kind:"created" },
@@ -39,10 +42,6 @@ const refused = () => detailOf({ id:42, needsOwner:false }, [
 const body = (detail:TaskDetail, extra:Record<string, unknown> = {}) => render(<DetailBody detail={detail} known={[]} workers={[]}
   caps={all(true)} pending={false} notice={null} conflict={null} draft={newDraft()} open={noop} update={noop} reapply={noop}
   dismiss={noop} setDraft={noop} reply={noop} {...extra}/>);
-const section = (html:string) => {
-  const i = html.indexOf('aria-labelledby="task-hold"');
-  return i < 0 ? "" : html.slice(i, html.indexOf("</section>", i));
-};
 
 await test("decoder: known initiator codes pass through on activity; unknown codes are dropped", () => {
   const d = detailOf({}, [...heldActivity(),
@@ -53,35 +52,28 @@ await test("decoder: known initiator codes pass through on activity; unknown cod
     assert.equal(detailOf({}, [{ id:1, at:"", actor:system, kind:"note", code }]).activity[0]!.code, code);
 });
 
-await test("a held task: the card's blocker line and, for the owner, the host's words and Adopt in the detail", () => {
+await test("a held task: the card and the ticket say what to decide, and the owner's Adopt is beside it", () => {
   const d = held();
   assert.equal(holdOf(d)?.text, HOLD_TEXT);
-  assert.equal(blockerOf(d.activity), "Needs you: started before attribution", "fixed short line, not the host's text");
-  const card = render(<TaskCard task={d.task} blocker={blockerOf(d.activity)} open={noop}/>);
-  assert.match(card, /line-clamp-1 text-xs[^"]*text-muted-foreground[^"]*" title="Needs you: started before attribution">Needs you: started before attribution</,
-    "the board's existing blocker style");
+  const card = render(<TaskCard task={d.task} needs={{}} open={noop}/>);
+  assert.ok(card.includes(">Decide whether this runs<") && card.includes("Adopt it to run it once, billed to you, or cancel it."));
   const html = body(d, { owner:true });
-  const hold = section(html);
-  assert.match(hold, /<h3 id="task-hold"[^>]*>Needs you<\/h3>/);
-  assert.ok(hold.includes(HOLD_TEXT.replace(/'/g, "&#x27;")), "host text shown verbatim");
-  assert.match(hold, /<button[^>]*data-slot="button"[^>]*aria-describedby="task-adopt-note"[^>]*>Adopt<\/button>/);
-  assert.doesNotMatch(hold, /<button[^>]*disabled=""[^>]*>Adopt</, "reachable: enabled, a native button in tab order");
-  assert.match(hold, /<p id="task-adopt-note"[^>]*>Runs this once, billed to you\.<\/p>/);
-  assert.ok(html.indexOf('id="task-hold"') < html.indexOf('id="task-outcome"'), "the hold comes first in reading order");
+  assert.ok(html.includes(">Decide whether this runs</h3>") && html.includes("</svg>Waiting for you<"));
+  assert.match(html, /<button[^>]*data-slot="button"[^>]*aria-describedby="task-adopt-note"[^>]*>Adopt<\/button>/);
+  assert.doesNotMatch(html, /<button[^>]*disabled=""[^>]*>Adopt</, "reachable: enabled, a native button in tab order");
+  assert.match(html, /<p id="task-adopt-note"[^>]*>Runs this once, billed to you\.<\/p>/);
+  assert.ok(html.indexOf(">Adopt<") > html.indexOf("data-message") && html.indexOf(">Adopt<") < html.indexOf("data-part="), "with the message, before the collapsed parts");
+  assert.ok(!html.includes("PATCH this task"), "the host's note for agents stays in the discussion");
+  assert.match(body(d, { owner:true, parts:["discussion"] }), /PATCH this task/);
   assert.doesNotMatch(html, /role="dialog"|alertdialog/, "no confirmation, like Retry task");
 });
 
 await test("no Adopt for a member, for initiator_refused, for a closed task, or once the hold is released", () => {
-  const member = section(body(held(), { owner:false }));
-  assert.match(member, /<h3 id="task-hold"[^>]*>Held for the owner<\/h3>/);
-  assert.doesNotMatch(member, />Adopt</);
-  assert.equal(blockerOf(held().activity, true), "Held for the owner: started before attribution");
-  assert.equal(heldLine(true), "Held for the owner: started before attribution");
-  // Refused: blocked with its reason and needsOwner false. It keeps the reason and gets no Adopt.
+  assert.doesNotMatch(body(held(), { owner:false }), />Adopt</);
+  // Refused: blocked with its reason and needsOwner false. It gets no Adopt.
   const r = refused();
   assert.equal(holdOf(r), null);
-  assert.equal(blockerOf(r.activity), "anna is not an active member of this Factory's team pool.");
-  assert.equal(section(body(r, { owner:true })), "");
+  assert.doesNotMatch(body(r, { owner:true }), />Adopt</);
   const typedRefusal = detailOf({ needsOwner:false }, [...heldActivity(), { id:9, at:"", actor:system, kind:"note", text:"Refused.", code:"initiator_refused" }]);
   assert.equal(holdOf(typedRefusal), null);
   for (const status of ["done", "cancelled"]) {
@@ -92,7 +84,6 @@ await test("no Adopt for a member, for initiator_refused, for a closed task, or 
   const adopted = detailOf({ status:"queued", needsOwner:false }, [...heldActivity(),
     { id:5, at:"", actor:ownerP, kind:"note", text:"Adopted: this work now runs for owner.", code:"initiator_adopted" }]);
   assert.equal(holdOf(adopted), null);
-  assert.notEqual(blockerOf(adopted.activity), heldLine());
   const recovered = detailOf({ status:"blocked", needsOwner:true }, [...heldActivity(),
     { id:5, at:"", actor:system, kind:"note", text:"Initiator recovered; the kept delivery runs now.", code:"initiator_recovered" }]);
   assert.equal(holdOf(recovered), null, "a later block for another reason isn't a hold");
@@ -104,7 +95,7 @@ await test("no Adopt for a member, for initiator_refused, for a closed task, or 
 await test("pending, success, 409 and error states; focus target for the outcome", () => {
   const d = held(), rev = d.task.revision;
   const panel = (adoption:Adoption | null, revision = rev, busy = false) =>
-    render(<HoldPanel hold={holdOf(d)} revision={revision} owner adoption={adoption} busy={busy} adopt={noop}/>);
+    render(<AdoptAction held={!!holdOf(d)} revision={revision} adoption={adoption} busy={busy} adopt={noop}/>);
   const pending = panel({ kind:"pending", revision:rev });
   assert.match(pending, /aria-busy="true"/);
   assert.match(pending, /<button[^>]*disabled=""[^>]*>Adopting…<\/button>/);

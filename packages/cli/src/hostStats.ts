@@ -70,8 +70,8 @@ export async function readMemory(os = platform()): Promise<HostMemory | null> {
   return total ? { used: Math.max(0, total - freemem()), total, method: "total-minus-free" } : null;
 }
 
-type CpuSample = { idle: number; total: number; cores: number; at: number };
-function cpuSample(list: CpuInfo[], at: number): CpuSample | undefined {
+export type CpuSample = { idle: number; total: number; cores: number; at: number };
+export function cpuSample(list: CpuInfo[], at: number): CpuSample | undefined {
   if (!list.length) return;
   let idle = 0, total = 0;
   for (const { times: t } of list) { idle += t.idle; total += t.user + t.nice + t.sys + t.idle + t.irq; }

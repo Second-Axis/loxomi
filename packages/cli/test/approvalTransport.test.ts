@@ -9,6 +9,7 @@ import {
   coreTools,
   Ledger,
   LocalWorkspace,
+  nobodyAnswered,
   WorkspaceManager,
   type Adapter,
 } from "@secondaxis/core";
@@ -116,3 +117,24 @@ for (const action of ["approve", "cancel", "disconnect"] as const) {
     }
   });
 }
+
+test("a waiting call reports progress, so Claude Code keeps it, and one that waits too long ends with a clear result (task 618)", async () => {
+  const signal = new AbortController().signal;
+  const turn = { signal, tools: [{ name: "skill_save", description: "Save", inputSchema: {} }],
+    call: (_call: unknown, stop: AbortSignal) => new Promise<string>((done) => stop.addEventListener("abort", () => done(nobodyAnswered("skill_save")), { once: true })) };
+  const mcp = bridge(turn as unknown as Parameters<typeof bridge>[0], "secret", { answerMs: 120, pulseMs: 25 });
+  try {
+    const { url, headers } = (await Bun.file(mcp.path).json()).mcpServers.loxomi;
+    const call = async (id: string, _meta?: object) => (await (await fetch(url, { method: "POST", headers: { ...headers, Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "skill_save", arguments: {}, ...(_meta ? { _meta } : {}) } }) })).text())
+      .split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)));
+    const sent = await call("a", { progressToken: 7 });
+    expect(sent.length).toBeGreaterThan(2);
+    for (const [i, m] of sent.slice(0, -1).entries())
+      expect(m).toEqual({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: 7, progress: i + 2, message: "Still running" } });
+    expect(sent.at(-1)).toEqual({ jsonrpc: "2.0", id: "a", result: { isError: true, content: [{ type: "text", text: nobodyAnswered("skill_save") }] } });
+    // Without a token, nothing but the result.
+    expect(await call("b")).toHaveLength(1);
+    expect(mcp.busy()).toBe(false);
+  } finally { mcp.close(); }
+});

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { agentActivity, hostCount, type AgentActivity, type Directory, type Worker } from "../lib/protocol";
@@ -127,15 +127,32 @@ await test("bridge: a job keeps only its task, title and valid steps, and a malf
   assert.ok(!r.text.includes(SENTINEL));
 });
 
-await test("bridge: members never get these fields: a member's directory is refused before the host is asked", async () => {
-  agents = [row(fixture("working-shell"))];
+await test("bridge: an agent's name and its job title pass, bounded, and a malformed one is dropped", async () => {
+  agents = [row({ label: " Heron ", general: true, jobTitle: "Fix the login page", jobOpen: true }), row({ label: "L".repeat(500), jobTitle: "T".repeat(500), jobOpen: "yes" }, 1),
+    row({ label: 7, jobTitle: { text: SENTINEL }, jobOpen: true }, 2), row({ label: " ", jobTitle: " ", jobOpen: true }, 3)];
+  const r = await run("directory");
+  const [good, long, ...bad] = r.json.workers as { label?: string; jobTitle?: string; jobOpen?: true }[];
+  assert.deepEqual([good!.label, good!.jobTitle, good!.jobOpen], ["Heron", "Fix the login page", true]);
+  assert.deepEqual([long!.label!.length, long!.jobTitle!.length, long!.jobOpen], [80, 200, undefined]);
+  for (const w of bad) assert.ok(!("label" in w) && !("jobTitle" in w) && !("jobOpen" in w), JSON.stringify(w));
+  assert.ok(!r.text.includes(SENTINEL));
+});
+
+// Task 317: a teammate sees who the agents are and whether they work, on their own bearer. The host narrows the row;
+// the bridge narrows it again, so a host that sent more would still not show a teammate the owner's settings.
+await test("bridge: a teammate's directory keeps names and activity only, and is read with their own bearer", async () => {
+  agents = [row({ ...fixture("working-shell"), label: "Heron", general: true, jobTitle: SENTINEL, jobOpen: true })];
   const store = new Sessions();
   const member = store.create({ project: alpha!.id, base: owner.base, token: "member_activity_fixture_token", principal: "user:kabir", factories: ["software-factory"] });
   const before = hostCalls.length;
   const r = await run("directory", "lxf_member=" + member.id, store);
-  assert.equal(r.status, 403);
-  assert.ok(!r.text.includes("activity") && !r.text.includes("queuedMessages"));
-  assert.equal(hostCalls.length, before, "the host's /agents was never read for a member");
+  assert.equal(r.status, 200);
+  const [seen] = JSON.parse(r.text).workers;
+  for (const key of Object.keys(seen)) assert.ok(["name", "agentId", "description", "running", "paused", "activity", "general", "label"].includes(key), key);
+  assert.equal(seen.label, "Heron");
+  assert.ok(!r.text.includes(SENTINEL), "no job title");
+  assert.equal(seen.activity.state, "working");
+  assert.ok(hostCalls.length > before);
 });
 
 await test("validators: agentActivity and hostCount on their own", () => {

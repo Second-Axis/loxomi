@@ -15,7 +15,8 @@ struct Admission: Sendable {
 
     static func isInternal(_ e: Entry) -> Bool {
         if e.kind.hasPrefix("ext.queue.") { return true }
-        if e.kind == "message.user" && e.author.kind != "user" { return true }
+        // A person's own connection from outside LM shows, under its name (lib/protocol.ts throughMcp).
+        if e.kind == "message.user" && e.author.kind != "user" && !(e.author.kind == "agent" && e.author.id.hasPrefix("mcp:")) { return true }
         return e.isInternal && !visibleKinds.contains(e.kind)
     }
 
@@ -146,37 +147,61 @@ enum Timeline {
     }
 }
 
-/// The task board's columns of active work (lib/tasks.ts boardCards).
+/// The task board (lib/tasks.ts boardCards): what waits for the owner, then active work by the state its cards say.
 enum BoardModel {
     enum Column: String, CaseIterable, Identifiable, Sendable {
-        case queued, progress, blocked
+        case working, waiting
         var id: String { rawValue }
-        var label: String { switch self { case .queued: "Queued"; case .progress: "In progress"; case .blocked: "Blocked" } }
-        var symbol: String { switch self { case .queued: "tray.full"; case .progress: "bolt.horizontal.circle"; case .blocked: "exclamationmark.triangle" } }
-        var statuses: [String] {
-            switch self { case .queued: ["queued"]; case .progress: ["in_progress", "in_review"]; case .blocked: ["blocked", "paused"] }
-        }
-        static func of(_ status: String) -> Column { allCases.first { $0.statuses.contains(status) } ?? .queued }
+        var label: String { switch self { case .working: "Working"; case .waiting: "Waiting for other work" } }
+        var symbol: String { switch self { case .working: TaskMessage.State.working.symbol; case .waiting: TaskMessage.State.waiting.symbol } }
+        var empty: String { switch self { case .working: "Nothing is being worked on."; case .waiting: "Nothing is waiting." } }
     }
 
     /// Agents' messages to each other are not work.
     static func isWork(_ t: TaskSummary) -> Bool { !t.tags.contains("conversation") || t.needsOwner }
+    private static func forOwner(_ t: TaskSummary) -> Bool { t.message.state == .you }
 
-    static func columns(_ open: [TaskSummary]) -> [Column: [TaskSummary]] {
+    /// One card per outcome. A sub-task of an open task stays in that task's detail, unless it is blocked or
+    /// waits for the owner: those always have their own card.
+    private static func cards(_ open: [TaskSummary]) -> [TaskSummary] {
         let ids = Set(open.map(\.id))
-        let cards = open.filter { $0.isOpen && isWork($0) && ($0.parent == nil || !ids.contains($0.parent!)) }
-        var by: [Column: [TaskSummary]] = [:]
-        for c in Column.allCases { by[c] = [] }
-        for t in cards { by[Column.of(t.status), default: []].append(t) }
-        for c in Column.allCases {
-            by[c]?.sort { a, b in
-                let ra = (a.needsOwner ? 0 : 4) + a.urgency.rank, rb = (b.needsOwner ? 0 : 4) + b.urgency.rank
-                if ra != rb { return ra < rb }
-                if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-                return a.id > b.id
-            }
+        return open.filter { t in
+            t.isOpen && isWork(t) && (t.parent.map { !ids.contains($0) } ?? true || forOwner(t) || t.status == "blocked")
+        }.sorted { a, b in
+            if a.urgency.rank != b.urgency.rank { return a.urgency.rank < b.urgency.rank }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.id > b.id
         }
+    }
+
+    /// What waits for the owner, shown before the columns. A teammate has none: such a task waits like any other.
+    static func needsYou(_ open: [TaskSummary], owner: Bool = true) -> [TaskSummary] {
+        owner ? cards(open).filter(forOwner) : []
+    }
+
+    static func columns(_ open: [TaskSummary], owner: Bool = true) -> [Column: [TaskSummary]] {
+        var by: [Column: [TaskSummary]] = [.working: [], .waiting: []]
+        for t in cards(open) where !(owner && forOwner(t)) { by[t.message.state == .working ? .working : .waiting, default: []].append(t) }
         return by
+    }
+
+    /// The open parts of a task, at any depth, that don't move: "1 part needs you, 2 parts are stopped".
+    static func stalled(_ task: TaskSummary, _ open: [TaskSummary], owner: Bool = true) -> String? {
+        var found: Set = [task.id], next = [task.id], below: [TaskSummary] = []
+        while let id = next.popLast() {
+            for t in open where t.parent == id && t.isOpen && found.insert(t.id).inserted { next.append(t.id); below.append(t) }
+        }
+        func parts(_ n: Int, _ one: String, _ many: String) -> String? { n == 0 ? nil : n == 1 ? "1 part \(one)" : "\(n) parts \(many)" }
+        let said = [
+            parts(below.count(where: forOwner), owner ? "needs you" : "waits for the owner", owner ? "need you" : "wait for the owner"),
+            parts(below.count { !forOwner($0) && ["blocked", "paused"].contains($0.status) }, "is stopped", "are stopped"),
+        ].compactMap(\.self)
+        return said.isEmpty ? nil : said.joined(separator: ", ")
+    }
+
+    /// The agent that gets the owner's words, so its chat is the one to open.
+    static func waitingAgent(_ t: TaskSummary) -> String? {
+        t.ownerAsk?.worker ?? t.message.replyTo?.id ?? t.assignee ?? (t.requester.kind == "agent" && !t.requester.id.isEmpty ? t.requester.id : nil)
     }
 
     static func closed(_ tasks: [TaskSummary]) -> [TaskSummary] {

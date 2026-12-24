@@ -3,7 +3,7 @@
 // through the normal policy path: the real Factory role gate, localPermissions
 // and the loop's ask/park. No live accounts, no shell, a fake next only.
 
-import { afterEach, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -20,10 +20,10 @@ import { loadFactory } from "@secondaxis/core";
 import { workspaceId } from "../src/agentStore";
 import { TeamStore, teamSettingsApi, type LoginClient } from "../src/teamCredentials";
 import { factoryRoutes, queueRole, taskQueueApi } from "../src/taskQueueApi";
-import { Lab, cleanup } from "./fixtures/webLab";
+import { Lab, cleanupAfterEach, test } from "./fixtures/webLab";
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 
-afterEach(cleanup);
+cleanupAfterEach();
 const owner = { kind: "user", id: "owner" } as const;
 
 test("/web admits the owner bearer only: members, agents and anonymous callers get 403", async () => {
@@ -437,6 +437,7 @@ async function memberHost(lab: Lab, script: Record<string, Call[]>) {
         roleInstructions: role.instructions, turnPolicy: role.turnPolicy,
         ...localPermissions(owner.id, lab.root, prefs, l, sessionId, () => new FakeProvider([]), role),
         onApprovalNeeded: awaitApproval,
+        ...(role.approvals ? { approvals: role.approvals } : {}),
       });
     },
   });

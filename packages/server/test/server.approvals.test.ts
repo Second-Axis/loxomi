@@ -142,6 +142,7 @@ test("details show the command, path or field names, with secrets masked and len
   expect(approvalDetails({ command: "export GITHUB=ghp_" + "a".repeat(36) })).toBe("export GITHUB=[redacted]");
   expect(approvalDetails({ command: "x".repeat(500) })).toHaveLength(200);
   expect(approvalDetails(undefined)).toBe("");
+  expect(approvalDetails({ command: "rm \u202etxt.b\u202c a\u200b" })).toBe("rm [U+202E]txt.b[U+202C] a[U+200B]");
   // #158: a native action's host summary instead of 'fields: preview'; host-masked values stay as they are.
   expect(approvalDetails({ preview: "WebFetch {\n  \"url\": \"https://x\"\n}" }, "WebFetch {\n  \"url\": \"https://x\"\n}")).toBe("WebFetch { \"url\": \"https://x\" }");
   expect(approvalDetails({ command: "deploy --token=[hidden]", preview: "cwd: /w\n$ deploy --token=[hidden]" }, "x")).toBe("deploy --token=[hidden]");

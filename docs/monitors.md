@@ -4,6 +4,22 @@ A monitor is an agent's own scheduled wakeup, such as "every 5 hours, check CI".
 
 Monitors apply on the running host. Each one is a row in `monitors.db`, and every host tick reads the rows that are due. A monitor that is created, changed, paused, resumed or removed takes effect at the next tick, within 5 seconds, through the `monitors` tool, `factory_spawn` or the owner routes. Nothing about monitors needs a restart. The owner's rule (2026-12-22) is that LM restarts only for updates, and every factory agent's instructions say so.
 
+## Own wake-ups and own work
+
+Every agent of the owner has the `monitors` tool: the coordinator, the setup agent, watchers, standing engineers and general workers, on Claude and on Codex. Each one's instructions (`OWN_WORK_RULE` in [definition.ts](../packages/core/src/factory/definition.ts), so teams made before it follow it too) say that it may wake itself for any reason and start something without an order: look into a hunch, follow up on its own work, try an idea, start a talk on the [message board](factory.md#message-board). Work it was given comes first. A short look or a post needs no task. Anything that changes files or takes longer is a Queue task that the agent creates and claims itself. LM tags it `self-started`, and the Queue shows "Started by an agent" ([factory-task-queue.md](factory-task-queue.md#self-started-work)).
+
+The host records in `self` who set a monitor:
+
+| `self` | Set during | Pace |
+| --- | --- | --- |
+| `null` | A person's message, or by `factory_spawn` for a new agent, or by an older host | Always its own schedule |
+| `"work"` | Work the agent was given | Slows down to at most an hour between wakes |
+| `"idea"` | The agent's own turn: its own wake-up, a self-started task or a mention on the message board. LM also sets one for the author of a [proposal](factory.md#proposals), once, to measure the change | Slows down to at most a day between wakes |
+
+**Slow-down.** LM counts an agent's own wake-ups in a row that did nothing. A wake-up did something if the agent wrote on the Queue or the message board, sent a message, reported a problem, created or changed an agent, or edited a file. Up to three may do nothing. After that, the agent's own wake-ups wait at least 2 minutes after the last one, then 4, 8 and so on, doubled each time. The wait counts from the monitor's last wake, or from its creation for a new one, so a chain of one-time wake-ups slows down too, and one set well ahead is on time. Any other work of the agent clears the count. A 1-minute wake-up with nothing to do runs 12 times in its first day instead of 1,440, and then about once a day. A check that must keep its pace belongs to an agent created for it, with `factory_spawn` and `monitors`.
+
+**Limits.** An agent's own wake-up is no order from the owner. Everything that needs an approval still asks, and it never uses the owner's AWS profile without asking ([LOXOMI.md](LOXOMI.md#permissions-and-existing-roles)). The turn text says so, and Claude Code receives a wake-up marked as text that no person typed.
+
 ## The tool
 
 One tool, `monitors`, with an `action`:
@@ -23,9 +39,9 @@ Limits:
 - `at` must be in the future and at most a year ahead.
 - An agent can have up to 10 monitors.
 - A reason can be up to 500 characters.
-- At most half the parallel workers (4 by default) run checks at once. The rest stay due, longest waiting first, so many agents never all start together.
+- At most 4 checks run at once, and at most half of Maximum agents. A check also waits until the computer has [room](lm-self-build.md#how-many-agents-work-at-once). The rest stay due, longest waiting first, so many agents never all start together.
 
-An agent can also create another agent together with its monitors, using `factory_spawn` ([factory.md](factory.md#setup)). A coordinator, whose role only delegates, has no `monitors` tool: it schedules a check this way, and the new agent changes or removes its own monitors. The first check of such an agent runs right away. The host itself creates one monitor, the setup agent's review every 14 days. All others exist only once an agent creates them. Creating one asks the owner for nothing, since only the owner's own work can do it.
+An agent can also create another agent together with its monitors, using `factory_spawn` ([factory.md](factory.md#setup)). The new agent changes or removes its own monitors. The first check of such an agent runs right away. The host itself creates one monitor, the setup agent's review every 14 days. All others exist only once an agent creates them. Creating one asks the owner for nothing, since only the owner's own work can do it.
 
 ## Wakes
 
@@ -38,7 +54,7 @@ Each check starts in a clean conversation, so the agent's earlier checks and cha
 
 A check runs as the owner's own work: it can use the Queue tools and the coding tools the agent has in any other turn.
 
-Only that worker wakes, as a normal verified job that is accepted like the existing `timer:` wake. A retry, or a restart between queueing and recording, finds the same key, so nothing is queued twice.
+Only that worker wakes, as a normal verified job that is accepted like the existing `timer:` wake. A retry, or a restart between queueing and recording, finds the same key, so nothing is queued twice. A check that a restart cut off [goes on once](factory-task-queue.md#after-a-restart).
 
 | At the due time | Effect |
 | --- | --- |
@@ -55,11 +71,14 @@ Privacy: a monitor wake is an agent-sender job, so with the Queue-only change (#
 
 ## Cost of short intervals
 
-Each wake that runs is one full agent turn in a clean conversation, on the account of the person who set it up. A 1-minute monitor on an idle agent is up to 60 turns an hour and 1,440 a day. A 15-minute monitor is up to 96 a day, and an hourly one 24. An agent can keep 10 monitors, so one agent could reach 14,400 turns a day. The host starts at most half the parallel workers' checks at once (4 by default), and the rest wait. Skipped ticks cost nothing. For a cheap poll every minute, keep the check short: the agent reads one thing, says "nothing new" in one line and stops.
+Each wake that runs is one full agent turn in a clean conversation, on the account of the person who set it up. A 1-minute monitor that an agent did not set by itself is up to 60 turns an hour and 1,440 a day. An agent's own wake-ups that do nothing slow down, as described above. A 15-minute monitor is up to 96 a day, and an hourly one 24. An agent can keep 10 monitors, so one agent could reach 14,400 turns a day. The host starts at most half the parallel workers' checks at once (4 by default), and the rest wait. Skipped ticks cost nothing. For a cheap poll every minute, keep the check short: the agent reads one thing, says "nothing new" in one line and stops.
 
 ## Owner view
 
+Settings › Monitors on the page lists every agent's monitors, the next wake first, with Pause, Resume and Remove. Each agent's Configure dialog has the same list for that agent. Teammates see neither.
+
 These routes require the owner bearer:
+- `GET /monitors` returns the monitors of all agents in the same shape as below, each with `workerName`, the agent's name as people see it.
 - `GET /agents/:name/monitors` returns `{version: 1, monitors: [Monitor & {caps}]}`. It returns 404 `agent_not_found` for an unknown agent.
 - `PATCH /agents/:name/monitors/:id` takes `{paused, revision?}`. A wrong revision returns 409 `stale`.
 - `DELETE /agents/:name/monitors/:id` returns `{removed}`.
@@ -71,7 +90,9 @@ A `Monitor` has these fields:
 - `schedule`: `{kind: "every", everyMs}` or `{kind: "once", at}`
 - `scheduleText`, for example `"Every 5 hours"`
 - `state`: `active` or `paused`
-- `nextWakeAt`: null while paused
+- `nextWakeAt`: null while paused. It includes the slow-down.
+- `self`: `"idea"`, `"work"` or null, as described above. Hosts from before this field omit it.
+- `slowed`: how many of the agent's own wake-ups in a row did nothing. Present only while that holds this monitor back.
 - `lastWakeAt`, `lastOutcome: {at, status, reason?}`
 - `recentOutcomes`: the last 10 wake decisions in the same shape, newest last. Hosts from before this field omit it.
 - `createdBy: {kind, id}`, `createdAt`, `updatedAt`, `revision`
@@ -80,4 +101,4 @@ Times are epoch milliseconds.
 
 ## Storage and undo
 
-Monitors live in `monitors.db` next to `agents.db` in the workspace's private agent directory. The nullable `initiator` column is added on open. A monitor created by an older host gets the initiator of its creator (a user) or of the turn that created it, proven from host history. One that cannot be proven is paused and kept with the reason, and the owner resuming it adopts it ([factory-task-queue.md](factory-task-queue.md#upgrade-rows-from-before-the-initiator-existed)). The nullable `notes` column, also added on open, keeps those closing lines. The nullable `recent` column, added on open the same way, keeps `recentOutcomes`. To undo, revert the commit. Deleting `monitors.db` removes every monitor, and the job queue and other agent state are unaffected.
+Monitors live in `monitors.db` next to `agents.db` in the workspace's private agent directory. The nullable `initiator` column is added on open. A monitor created by an older host gets the initiator of its creator (a user) or of the turn that created it, proven from host history. One that cannot be proven is paused and kept with the reason, and the owner resuming it adopts it ([factory-task-queue.md](factory-task-queue.md#upgrade-rows-from-before-the-initiator-existed)). The nullable `notes` column, also added on open, keeps those closing lines. The nullable `recent` column, added on open the same way, keeps `recentOutcomes`. The nullable `self` column and the `quiet_wakes` table, with one count per agent, are added on open too. Older hosts ignore both. To undo, revert the commit. Deleting `monitors.db` removes every monitor, and the job queue and other agent state are unaffected.

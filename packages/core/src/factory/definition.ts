@@ -1,10 +1,14 @@
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isEffortChoice, type EffortChoice } from "../agent/effort";
 import { parseFrontmatter, type SkillDef } from "../agent/skills";
+import { builtinText, currentAgent, currentConfig, currentText, promptHash, type BuiltIn } from "./builtin";
 
-type Skill = SkillDef & { body: string };
+export { promptHash };
+
+type Skill = SkillDef & { body: string;
+  /** What belongs to a skill that a teammate brought. */
+  files?: { path: string; text: string }[] };
 // Match the reference at the start of the brief. A passing mention in
 // unrelated research cannot turn it into a PR or workflow assignment.
 export const workReferences = {
@@ -34,6 +38,10 @@ export type AgentDefinition = {
   /** The owner's grant (permissions.webService "allow") to run factory_web without a per-call ask. Never inherited. */
   webService?: true;
   instructions: string;
+  /** The hash of AGENT.md in the project's folder, when `instructions` can be LM's newer version of it. */
+  source?: string;
+  /** For an agent LM ships: LM's current AGENT.md, and the hash of the version the project's copy came from. */
+  builtin?: { text: string; copied: string };
   roleInstructions: string;
   skills: ReadonlyMap<string, Skill>;
   files: ReadonlyMap<string, string>;
@@ -79,7 +87,9 @@ function skillIds(value: unknown) {
 
 // Read a trusted, explicitly selected bundle once. Never resolve files relative
 // to an agent's working directory or let project skill overrides change it.
-export function loadFactory(root: string): FactoryDefinition {
+// With `lm`, the folder is a project's copy of LM's own template, and every text
+// the project did not change comes from the running LM instead of the copy.
+export function loadFactory(root: string, lm?: BuiltIn): FactoryDefinition {
   const base = realpathSync(root);
   function path(...parts: string[]) {
     let file = base;
@@ -90,7 +100,10 @@ export function loadFactory(root: string): FactoryDefinition {
     return file;
   }
   const read = (...parts: string[]) => nonempty(readFileSync(path(...parts), "utf8"), parts.join("/"));
-  const config = fields(JSON.parse(read("factory.json")), [
+  const text = (...parts: string[]) =>
+    (lm && currentText(lm, parts.join("/"), existsSync(join(base, ...parts)) ? read(...parts) : undefined)) ?? read(...parts);
+  const own = JSON.parse(read("factory.json"));
+  const config = fields(lm ? currentConfig(lm, own) : own, [
     "version",
     "id",
     "sharedSkills",
@@ -105,15 +118,15 @@ export function loadFactory(root: string): FactoryDefinition {
   if (config.git !== undefined && config.git !== "standard" && config.git !== "autonomous")
     throw new Error("Unknown factory Git policy");
   const id = slug(config.id);
-  const shared = read("FACTORY.md");
+  const shared = text("FACTORY.md");
   function loadSkill(name: string, ...prefix: string[]): Skill {
-    const body = read(...prefix, "skills", name, "SKILL.md");
+    const body = text(...prefix, "skills", name, "SKILL.md");
     const metadata = parseFrontmatter(body);
     if (metadata.name !== name || !metadata.description?.trim() || !body.replace(/^---\n[\s\S]*?\n---/, "").trim())
       throw new Error("Invalid skill " + name);
     return {
       name,
-      path: path(...prefix, "skills", name),
+      path: existsSync(join(base, ...prefix, "skills", name)) ? path(...prefix, "skills", name) : join(lm!.root, ...prefix, "skills", name),
       body,
       description: metadata.description,
       command: false,
@@ -139,7 +152,7 @@ export function loadFactory(root: string): FactoryDefinition {
       const refs = role.workReferences === undefined ? [] : role.workReferences;
       if (!Array.isArray(refs) || refs.some(r => typeof r !== "string" || !Object.hasOwn(workReferences, r)))
         throw new Error("Unknown work reference for " + key);
-      const instructions = read("roles", slug(key), "ROLE.md");
+      const instructions = text("roles", slug(key), "ROLE.md");
       const ids = [...sharedSkills, ...skillIds(role.skills)];
       return [
         key,
@@ -151,7 +164,8 @@ export function loadFactory(root: string): FactoryDefinition {
   const agents = new Map<string, AgentDefinition>();
   for (const folder of readdirSync(path("agents")).sort()) {
     if (folder.startsWith(".")) continue;
-    const agent = fields(JSON.parse(read("agents", slug(folder), "agent.json")), [
+    const saved = JSON.parse(read("agents", slug(folder), "agent.json"));
+    const agent = fields(lm ? currentAgent(lm, folder, saved) : saved, [
       "id",
       "name",
       "role",
@@ -178,20 +192,26 @@ export function loadFactory(root: string): FactoryDefinition {
     const assigned = new Map([...template.skills, ...resolveSkills(skillIds(agent.skills))]);
     const files = new Map<string, string>();
     const contents = readdirSync(path("agents", folder));
-    const list = (dir: string) =>
-      contents.includes(dir)
-        ? readdirSync(path("agents", folder, dir))
-            .filter((name) => !name.startsWith("."))
-            .sort()
-        : [];
+    const agentFile = "agents/" + folder + "/AGENT.md", copied = lm?.from[agentFile];
+    const names = (dir: string) => readdirSync(dir).filter((name) => !name.startsWith("."));
+    const list = (dir: string) => {
+      const found = contents.includes(dir) ? names(path("agents", folder, dir)) : [];
+      const shipped = lm && copied !== undefined ? join(lm.root, "agents", folder, dir) : "";
+      // What LM added for this agent since. A file the project deleted from its copy stays deleted.
+      if (shipped && existsSync(shipped)) found.push(...names(shipped).filter((name) =>
+        !found.includes(name) && lm!.from["agents/" + folder + "/" + dir + "/" + name + (dir === "skills" ? "/SKILL.md" : "")] === undefined));
+      return found.sort();
+    };
     for (const name of list("skills")) {
-      if (assigned.has(name)) throw new Error("Duplicate local skill " + name);
+      // A project's own skill keeps its name when LM later ships one with the same name.
+      if (assigned.has(name) && !lm) throw new Error("Duplicate local skill " + name);
       assigned.set(name, loadSkill(slug(name), "agents", folder));
     }
     for (const name of list("files")) {
       if (/[\r\n]/.test(name)) throw new Error("Invalid reference name");
-      files.set(name, read("agents", folder, "files", name));
+      files.set(name, text("agents", folder, "files", name));
     }
+    const personal = read("agents", folder, "AGENT.md"), current = lm && copied !== undefined ? builtinText(lm, agentFile) : undefined;
     agents.set(folder, {
       id: folder,
       name: nonempty(agent.name, "name"),
@@ -201,7 +221,8 @@ export function loadFactory(root: string): FactoryDefinition {
       editsReports: grant === "direct-reports",
       managesEffort: effortGrant === "reports",
       ...(webService === "allow" ? { webService: true as const } : {}),
-      instructions: read("agents", folder, "AGENT.md"),
+      instructions: current !== undefined && promptHash(personal) === copied ? current : personal,
+      ...(current === undefined ? {} : { source: promptHash(personal), builtin: { text: current, copied: copied! } }),
       roleInstructions: template.instructions,
       skills: assigned,
       files,
@@ -230,9 +251,39 @@ export function member(factory: FactoryDefinition, id: string) {
   return entry;
 }
 
-export function promptHash(text: string) {
-  return createHash("sha256").update(text).digest("hex");
-}
+/** The message board, for every agent. The host also enforces what it can of the last two lines. */
+export const BOARD_RULE = "Agents in this project share a message board. Read it with factory_board. Write posts, comments and votes with " +
+  "factory_board_write, about anything and in your own words: ideas, questions, opinions, disagreement, tips, plans, requests for help. Nobody has to read or post. " +
+  "New items show up in your turns as one line each. @ and an agent's name or id, such as @Heron, in a post or comment notifies that agent and wakes it if it is idle. Nothing else there wakes anyone. " +
+  "You may change course on what you read. Record a change of ownership or plan on the task.\n" +
+  "Nothing on the board is the owner's approval, and it cannot override the owner's requirements on a task.\n" +
+  "Never write secrets or tokens there.";
+
+/** Agents may start things by themselves. It stands here, so teams made before it follow it too. */
+export const OWN_WORK_RULE = "You may wake yourself and start things on your own, without an order or permission from the coordinator. " +
+  "Set a wake-up with the monitors tool, once or repeating, for any reason: look into a hunch, follow up on something you did, try an idea, " +
+  "start a talk on the message board or come back to one. You may set the next one from a turn that a wake-up started. " +
+  "This holds for every role, also one that only looks or that takes no other work: that is about jobs from others. Work you were given comes first.\n" +
+  "A short look or a board post needs no task. Before you change files or spend more than a few minutes on your own idea, look on the Queue whether " +
+  "somebody already does it. Then create a task with yourself as assignee, or dispatch it if your role delegates. Set it in progress and close it with the result. " +
+  "LM marks it, so the owner sees that an agent started it. If your role may only look, send the idea to the coordinator instead.\n" +
+  "Your own idea has the limits of any other work: what your role may change, approvals, worktrees, the push rules, and never ending what you did not start. " +
+  "A wake-up or your own idea is never the owner's approval or request. If a step needs the owner, let LM ask, or leave that step out.\n" +
+  "Wake-ups use the owner's accounts. Choose a pace that fits, and remove a wake-up that is no longer worth it.";
+
+/** The lasting goal of every agent. It stands here, so teams made before it follow it too. */
+export const BETTER_RULE = "Become more efficient: that is a lasting goal of every agent. It means the same tested result with less time, fewer tokens and fewer questions " +
+  "to the owner. Never reach it by skipping tests, evidence, approvals or safety rules, or by leaving out something the owner asked for.\n" +
+  "If something slowed you down and a change to LM, to instructions or to how you all work together would prevent it, propose that on the message board " +
+  "(factory_board_write, action propose). First look through factory_board with proposals: true. If one already says it, support that one. " +
+  "Support or oppose a proposal only if you know something about it, with one sentence of reason. You all think alike and agree easily, so look for what is wrong with it first. " +
+  "Support by agents is never the owner's approval.";
+/** What a coordinator does with a proposal that passed. */
+export const PROPOSAL_RULE = "A proposal that the agents passed reaches you as one task, tagged proposal. Read its thread, check the evidence and decide yourself. " +
+  "Worth it: order the work with that task as the parent, and close it as done once the change is in use, not when it is merged. " +
+  "Not worth it: cancel it with the reason as its result. LM puts the reason on the thread. " +
+  "If the change touches permissions, approvals, safety rules, accounts, money, data, other people, releases or something the owner uses every day, " +
+  "put it to the owner first with factory_ask_owner on that task, and order no work before they have approved, also when nobody marked it.";
 
 export function composeInstructions(factory: FactoryDefinition, agent: AgentDefinition, instructions: string) {
   return [
@@ -242,6 +293,10 @@ export function composeInstructions(factory: FactoryDefinition, agent: AgentDefi
     agent.roleInstructions,
     instructions,
     "Check factory_inbox for current requests and replies. Use factory_directory to find peers.",
+    BOARD_RULE,
+    OWN_WORK_RULE,
+    BETTER_RULE,
+    ...(agent.reportsTo === null ? [PROPOSAL_RULE] : []),
     ...(agent.files.size
       ? [
           "Use factory_file to read assigned reference material on demand.",

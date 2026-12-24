@@ -1,4 +1,4 @@
-// #1937: the five local remote access ops. Owner sessions reach the helpers (fakes, and the real owner.ts and
+// #1937: the local remote access ops. Owner sessions reach the helpers (fakes, and the real owner.ts and
 // connectorConfig.ts on a temp dir), members and relayed requests get 403 for every one, nothing reaches lm,
 // none of them is a relayed op, and the hosted bundle's import graph never includes the screen or adapter.
 // Synthetic values only. The real helpers run on an explicit temp dir: no real home is read or written.
@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { memberQueueOps } from "../lib/tasks-bridge";
@@ -22,7 +22,7 @@ import { connectorLine, age, minutesLeft, instant } from "../app/remote-access";
 
 async function test(name: string, check: () => void | Promise<void>) { await check(); console.log("PASS", name); }
 
-const OPS = ["remote-connector", "remote-connector-set", "remote-owner", "remote-owner-approve", "remote-owner-revoke"] as const;
+const OPS = ["remote-connector", "remote-connector-set", "remote-owner", "remote-owner-approve", "remote-owner-revoke", "remote-local", "remote-local-set"] as const;
 
 const [alpha] = projects(JSON.stringify({ Alpha: "/fixtures/alpha" }));
 const host = { base: "http://127.0.0.1:4391", token: "owner_remote_fixture_token" };
@@ -34,6 +34,9 @@ const pendingItem = { version: 1, handle: "h_alpha_1", sub: "sub-private-1", hd:
 const bindingItem = { version: 1, sub: "sub-private-1", hd: "example.test", email: "owner@example.test", workspaces: [alpha.id],
   approvedAt: NOW, expiresAt: NOW + 30 * 86_400_000 };
 
+const relaySettings = { publicUrl: "https://lm.example.test", host: "127.0.0.1", port: 8787, googleClientId: "1234-fixture.apps.googleusercontent.com",
+  workspaceDomain: "", ownerEmail: "owner@example.test" };
+
 type Calls = { op: string; args: unknown[] }[];
 function fake(over: Partial<RemoteHelpers> = {}, calls: Calls = []): RemoteHelpers {
   const log = (op: string, value: unknown) => (...args: unknown[]) => { calls.push({ op, args }); return value; };
@@ -43,6 +46,8 @@ function fake(over: Partial<RemoteHelpers> = {}, calls: Calls = []): RemoteHelpe
     ownerState: log("ownerState", { binding: null, pending: pendingItem }),
     approveOwner: log("approveOwner", bindingItem),
     revokeOwner: log("revokeOwner", { binding: null }),
+    localRelay: log("localRelay", { on: false, ...relaySettings, secretPath: "/private/connector.secret" }),
+    setLocalRelay: log("setLocalRelay", { on: true, ...relaySettings }),
     ...over,
   };
 }
@@ -131,8 +136,9 @@ try {
     assert.ok(calls.some(c => c.op === "revokeOwner"));
   });
 
-  const body = (op: string) => op === "remote-owner-approve" ? approval : op === "remote-connector-set" ? { enabled: true } : {};
-  await test("a relayed request (x-loxomi-remote) gets 403 for all five ops, even as owner; no helper runs", async () => {
+  const body = (op: string) => op === "remote-owner-approve" ? approval : op === "remote-connector-set" ? { enabled: true }
+    : op === "remote-local-set" ? { enabled: true, ...relaySettings } : {};
+  await test("a relayed request (x-loxomi-remote) gets 403 for every one of these ops, even as owner; no helper runs", async () => {
     const calls: Calls = [];
     setRemoteHelpers(fake({}, calls));
     for (const op of OPS) {
@@ -224,6 +230,41 @@ try {
     assert.equal(lm.length, 0, "never touches lm");
   });
 
+  await test("relay on this Mac, real helpers on a temp dir: start with the owner's values, the main switch keeps that relay, stop goes back", async () => {
+    const dir = mkdtempSync(join(scratch, "relay-"));
+    setRemoteHelpers(localHelpers(dir, valuesFile)); lm.length = 0;
+    const saved = () => JSON.parse(readFileSync(join(dir, "connector.json"), "utf8"));
+    const fresh = await run("remote-local");
+    assert.deepEqual(fresh.json, { on: false, publicUrl: "", host: "127.0.0.1", port: 8787, googleClientId: fixtureValues.googleClientId,
+      workspaceDomain: "example.test", ownerEmail: "" }, "starts from this copy's own sign-in values");
+    assert.equal((await run("remote-connector-set", { enabled: true })).status, 200);
+    const before = readFileSync(join(dir, "connector.json"), "utf8");
+
+    for (const [bad, why] of [[{ publicUrl: "http://lm.example.test" }, /https address/], [{ publicUrl: "https://lm.example.test/app" }, /without a path/],
+      [{ googleClientId: "nope" }, /OAuth web client ID/], [{ ownerEmail: "" }, /Google account's email/], [{ host: "example.test" }, /IP address/], [{ port: 70000 }, /1–65535/]] as const) {
+      const r = await run("remote-local-set", { enabled: true, ...relaySettings, ...bad });
+      assert.equal(r.status, 503, JSON.stringify(bad));
+      assert.match(r.json.error, why);
+    }
+    assert.equal(readFileSync(join(dir, "connector.json"), "utf8"), before, "a refused start changes nothing");
+    assert.equal((await run("remote-local-set", { enabled: true, ...relaySettings, relayUrl: "wss://elsewhere" })).status, 400, "no other fields");
+    assert.equal((await run("remote-local-set", { enabled: true })).status, 400, "all settings are required");
+
+    const on = await run("remote-local-set", { enabled: true, ...relaySettings, publicUrl: "https://lm.example.test/" });
+    assert.deepEqual(on.json, { on: true, ...relaySettings });
+    assert.deepEqual([saved().relayUrl, saved().local, saved().workspaces, saved().ownerEmail],
+      ["ws://127.0.0.1:8787/v1/connect", { publicUrl: "https://lm.example.test", host: "127.0.0.1", port: 8787 }, [alpha.id], "owner@example.test"]);
+    assert.equal(statSync(join(dir, "connector.secret")).mode & 0o777, 0o600, "a missing connector secret is created");
+    // The main switch turns this relay off and on; it never goes back to the hosted one by itself.
+    assert.equal((await run("remote-connector-set", { enabled: false })).json.enabled, false);
+    assert.equal((await run("remote-connector-set", { enabled: true })).json.enabled, true);
+    assert.equal(saved().relayUrl, "ws://127.0.0.1:8787/v1/connect");
+    const off = await run("remote-local-set", { enabled: false });
+    assert.deepEqual(off.json, { on: false, ...relaySettings }, "the settings are kept for the next start");
+    assert.equal(readFileSync(join(dir, "connector.json"), "utf8"), before, "back to exactly the settings from before");
+    assert.equal(lm.length, 0, "never touches lm");
+  });
+
   await test("connector errors: the helper's own sentence is shown, with the home directory masked", async () => {
     // Real helper on a temp dir: an unreadable connector.json makes setConnectorEnabled fail with its own message.
     const dir = mkdtempSync(join(scratch, "bad-"));
@@ -242,7 +283,7 @@ try {
     assert.deepEqual([read.status, read.json.error], [503, "Remote access settings couldn't be read on this Mac."]);
   });
 
-  await test("members get 403 for all five ops; helpers and lm are never called", async () => {
+  await test("members get 403 for every one of these ops; helpers and lm are never called", async () => {
     const calls: Calls = [];
     setRemoteHelpers(fake({}, calls)); lm.length = 0;
     const store = new Sessions();
@@ -250,7 +291,7 @@ try {
     for (const op of OPS) {
       const r = await run(op, body(op), "lxf_member=" + member.id, store);
       assert.equal(r.status, 403, op);
-      assert.match(r.json.error, /Member sign-ins can use Factory settings, team jobs and the queue only/);
+      assert.match(r.json.error, /Only the owner can do that/);
     }
     assert.equal(calls.length, 0, "no helper ran");
     assert.equal(lm.length, 0, "nothing reached lm");
@@ -268,7 +309,7 @@ try {
       assert.equal(remoteOp(op) || publicOp(op), false, op + " is not a member or public op");
       assert.equal(OWNER_OPS.has(op) || PUBLIC_OPS.has(op) || REMOTE_OPS.has(op), false, op + " in no op set");
     }
-    assert.deepEqual(Object.keys(remoteLocalOps).sort(), [...OPS].sort(), "exactly the five ops");
+    assert.deepEqual(Object.keys(remoteLocalOps).sort(), [...OPS].sort(), "exactly these ops");
   });
 
   await test("connector copy: one sentence per state, error detail plain and truncated", () => {

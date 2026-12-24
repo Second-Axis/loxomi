@@ -15,7 +15,7 @@ import type { MachineErrorCode, MachineRecord, RemoteCheck, SetupStep, SetupStep
 import { quote, sshExec, type ExecResult } from "./ssh";
 import { failure } from "./store";
 
-/** The LM checkout this code runs from. Setup installs its HEAD commit. */
+/** The LM this code runs from: a checkout, whose HEAD commit setup installs, or LM.app's built-in LM. */
 export const LM_ROOT = resolve(import.meta.dir, "../../../..");
 const PATH_FIX = 'PATH="$HOME/.loxomi/bun/bin:$HOME/.bun/bin:$PATH:/usr/local/bin:/opt/homebrew/bin"; export PATH; umask 077; ';
 /** The wrapper setup writes on the remote. */
@@ -26,7 +26,18 @@ const MIN_BUN = [1, 2, 0];
 /** Free space setup needs in the remote $HOME: Bun, LM and its packages, with room to spare. */
 export const MIN_DISK_MB = 600;
 
+/** LM.app's built-in LM is no git checkout. It carries its commit and that commit's sources as a tar
+ *  (apps/desktop/scripts/bundle-lm.ts). */
+export function bundledSource(root = LM_ROOT): { commit: string; tar: string } | undefined {
+  const tar = join(root, "lm-source.tar"), marker = join(root, ".lm-commit");
+  if (!existsSync(tar) || !existsSync(marker)) return;
+  const commit = readFileSync(marker, "utf8").trim();
+  return /^[0-9a-f]{40}$/.test(commit) ? { commit, tar } : undefined;
+}
+
 export function localCommit(root = LM_ROOT): string {
+  const bundled = bundledSource(root);
+  if (bundled) return bundled.commit;
   const r = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" });
   const commit = r.stdout.toString().trim();
   if (r.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(commit)) throw failure("setup_failed", "LM is not running from a git checkout, so there is no commit to install.");
@@ -244,9 +255,10 @@ export async function runSetup(record: MachineRecord, control: string, check: Re
       r = await sshExec(record, control, stepScript(step.id, commit, { gzip }), { stdin: gzip ? Bun.gzipSync(binary as Uint8Array<ArrayBuffer>) : binary, timeoutMs: 900_000 });
       if (r.code === 0 && r.stdout.trim().split("\n").pop() !== Bun.version) r = { ...r, code: 1, stderr: "The copied Bun didn't run there: " + (r.stderr || r.stdout).trim().slice(-200) };
     } else if (step.id === "copy-lm") {
-      const archive = Bun.spawn(["git", "-C", root, "archive", "--format=tar", commit], { stdout: "pipe", stderr: "pipe" });
+      const bundled = bundledSource(root);
+      const archive = Bun.spawn(bundled?.commit === commit ? ["/bin/cat", bundled.tar] : ["git", "-C", root, "archive", "--format=tar", commit], { stdout: "pipe", stderr: "pipe" });
       r = await sshExec(record, control, stepScript(step.id, commit), { stdin: archive.stdout, timeoutMs: 600_000 });
-      if ((await archive.exited) !== 0) r = { ...r, code: r.code || 1, stderr: "git archive failed: " + (await new Response(archive.stderr).text()) };
+      if ((await archive.exited) !== 0) r = { ...r, code: r.code || 1, stderr: "reading LM's sources failed: " + (await new Response(archive.stderr).text()) };
     } else r = await sshExec(record, control, stepScript(step.id, commit), { timeoutMs: 900_000 });
     if (r.code !== 0) {
       const all = (r.stderr + "\n" + r.stdout).trim();

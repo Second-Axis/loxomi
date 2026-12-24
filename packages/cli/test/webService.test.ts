@@ -7,8 +7,8 @@
 // delivers "signals" over the fake's /__signal and records every call. Every
 // fake ends through stdin EOF and is asserted gone after each test.
 
-import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { expect } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   listProject,
@@ -16,9 +16,9 @@ import {
 } from "../src/webService";
 import { workspaceId } from "../src/agentStore";
 import { help } from "../src/dashboard";
-import { Lab, cleanup, end, freePort, gone, makeApp, until } from "./fixtures/webLab";
+import { Lab, cleanupAfterEach, end, freePort, gone, makeApp, test, until } from "./fixtures/webLab";
 
-afterEach(cleanup);
+cleanupAfterEach();
 
 test("happy path: start, ready, status, idempotent start, stop, stopped with the record cleared", async () => {
   const lab = new Lab();
@@ -234,7 +234,8 @@ test("env allowlist: the service gets no token-like variables (names only)", asy
   };
   const saved = Object.fromEntries(Object.keys(planted).map((k) => [k, process.env[k]]));
   Object.assign(process.env, planted);
-  const allowed = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "TERM", "SHELL", "LOGNAME", "NEXT_TELEMETRY_DISABLED", "LM_PROJECTS_FILE"];
+  const allowed = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "TERM", "SHELL", "LOGNAME", "NEXT_TELEMETRY_DISABLED", "LM_PROJECTS_FILE",
+    "FACTORY_PORT"]; // this page isn't on 3410
   const tokenLike = /token|key|secret|pass|auth|cred|aws|anthropic|openai|github|loxomi|sah|factory_projects/i;
   try {
     expect(process.env.ANTHROPIC_API_KEY).toBe("x");
@@ -473,6 +474,79 @@ test("a project without its own app uses LM's, and a second project joins the ru
   expect(await alpha.web.status()).toMatchObject({ state: "stopped" });
 });
 
+test("a project list that can't be read stops start and restart with the file's name, and the running page stays up", async () => {
+  const lab = new Lab(), web = lab.service(), lines: string[] = [];
+  const cli = (action: string, ...flags: string[]) => webCommand([action, ...flags], lab.root,
+    { directory: async () => undefined, local: () => web, print: (line) => lines.push(line) });
+  mkdirSync(join(lab.state, "web"), { recursive: true });
+  writeFileSync(web.projectsPath, "{\"one\":");
+  expect(await cli("start", "--json")).toBe(1);
+  expect(JSON.parse(lines.pop()!)).toMatchObject({ ok: false, action: "start", state: "stopped", code: "projects_unreadable", changed: false });
+  expect(await cli("start")).toBe(1);
+  expect(lines.pop()).toContain(web.projectsPath);
+  expect(lab.spawns).toHaveLength(0);
+
+  rmSync(web.projectsPath);
+  const pid = (await web.start()).pid!;
+  writeFileSync(web.projectsPath, "{\"one\":");
+  for (const action of ["start", "restart"] as const) {
+    const result = await web.run(action);
+    expect(result).toMatchObject({ ok: false, action, state: "managed-running", code: "projects_unreadable", changed: false, pid });
+    expect(result.detail).toContain(web.projectsPath);
+  }
+  expect(lab.signals).toEqual([]);
+  expect(await lab.page()).toBe(200);
+  expect(readFileSync(web.projectsPath, "utf8")).toBe("{\"one\":");
+  // Status and stop don't need the list.
+  expect(await web.status()).toMatchObject({ ok: true, state: "managed-running", pid });
+  expect(await web.stop()).toMatchObject({ ok: true, state: "stopped" });
+});
+
+test("lm web open signs one browser in, says nothing of the code unless asked to print it, and refuses an agent", async () => {
+  const lab = new Lab(), service = lab.service(), lines: string[] = [], opened: string[] = [];
+  const run = (args: string[], agent = false) => webCommand(args, lab.root, { directory: async () => undefined, local: () => service,
+    print: (line) => lines.push(line), open: (url) => { opened.push(url); return true; }, agent: () => agent });
+  const code = new RegExp("^http://127\\.0\\.0\\.1:" + service.port + "/#open=([A-Za-z0-9_-]{43})$");
+  const files = () => { try { return readdirSync(service.keys.dir); } catch { return []; } };
+  for (const args of [["open"], ["open", "--print"], ["open", "--json"], ["open", "--print", "--json"]]) {
+    expect(await run(args, true)).toBe(1);
+    expect(lines.pop()).toContain("Only you can open LM's page as the owner.");
+  }
+  expect([opened, files(), lab.spawns.length]).toEqual([[], [], 0]);
+  // The page is started first.
+  expect(await run(["open"])).toBe(0);
+  expect(lab.spawns).toHaveLength(1);
+  const first = code.exec(opened[0]!)![1]!;
+  expect(lines.join("\n")).not.toContain(first);
+  expect(service.keys.redeem(first, service.port)).toBeDefined();
+  expect(await run(["open", "--json"])).toBe(0);
+  expect(JSON.parse(lines.at(-1)!)).toEqual({ ok: true, action: "open" });
+  expect(await run(["open", "--print"])).toBe(0);
+  expect(lines.at(-1)!).toMatch(code);
+  expect(await run(["open", "--print", "--json"])).toBe(0);
+  expect(JSON.parse(lines.at(-1)!).url).toMatch(code);
+  expect(opened).toHaveLength(2);
+  expect(await run(["sign-out"])).toBe(0);
+  expect(lines.at(-1)).toStartWith("Signed out 1 browser.");
+  expect(files()).toEqual([]);
+  await expect(run(["start", "--print"])).rejects.toThrow("Usage: lm web");
+});
+
 test("lm help lists lm web", () => {
-  expect(help()).toContain("lm web status|start|stop|restart [--json]");
+  expect(help()).toContain("lm web open [--print] [--json]");
+  expect(help()).toContain("lm web status|start|stop|restart|sign-out [--json]");
+});
+
+test("tests and cleanups that run out of time fail, and the run ends by itself", async () => {
+  // This file again, with limits too short for any of these tests. --timeout is the limit that made Bun spin.
+  const slow = "restart stops|stop escalates|stale pid|wrong repo|foreign listener|unmanaged same-project";
+  const run = Bun.spawn([process.execPath, "test", "--timeout", "300", "-t", slow, import.meta.path], {
+    env: { ...process.env, WEB_LAB_TEST_MS: "300", WEB_LAB_CLEANUP_MS: "1" },
+    stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 45_000, killSignal: "SIGKILL",
+  });
+  const out = await new Response(run.stderr).text();
+  expect({ exit: await run.exited, signal: run.signalCode }).toEqual({ exit: 1, signal: null });
+  expect(out).toContain("The test did not finish in 300 ms");
+  expect(out).toContain("Cleanup did not finish in 1 ms");
+  expect(out).toMatch(/Ran 6 tests/);
 });

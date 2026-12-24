@@ -4,8 +4,12 @@ import type { Principal, PolicyDecision } from "../types";
 export interface LocalAccess {
   owner: string;
   workspaces: import("../agent/workspace").WorkspaceManager;
-  /** Only the local defaults may nominate a call for review. */
-  classify(principal: Principal, tool: string, input: unknown): PolicyDecision | "review";
+  /** Only the local defaults may nominate a call for review. `starter` is the person the running turn works for. */
+  classify(principal: Principal, tool: string, input: unknown, starter?: Principal): PolicyDecision | "review";
+  /** Where a call works when that isn't `workspaces`: the sandbox of work that a teammate started (task 858). */
+  workspaceFor?: (starter: Principal | undefined) => Promise<import("../agent/workspace").Workspace> | undefined;
+  /** What the agent reads about a call that `classify` denied, when there is something better to do. */
+  refusal?: (tool: string, input: unknown, starter?: Principal) => string | undefined;
   reviewer?: () => Provider;
   /** Verified local job only. The broker and tool still see the original requester. */
   delegatedRequest?: (requester: Principal, tool: string) => string | undefined;

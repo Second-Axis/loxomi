@@ -3,7 +3,7 @@
 // rotates refresh tokens and revokes a login whose refresh token is used twice,
 // as Anthropic documents. No real credential, browser or endpoint is involved.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentLoop, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Attempt } from "@secondaxis/core";
@@ -24,10 +24,10 @@ const temp = (p: string) => mkdtempSync(join(tmpdir(), p));
 const lines = (path: string) => readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
 /** Signs in through the real login flow (code-paste page), approved by the fake "browser". */
-async function signIn(signins: ClaudeSignins, label: string, email: string, replace?: string) {
+async function signIn(signins: ClaudeSignins, label: string, email: string, replace?: string, server = fake) {
   const logins = new ClaudeLogins(signins);
   const started = await logins.start({ label, ...(replace ? { replace } : {}) });
-  const view = await logins.code(started.id, fake.approve(started.url!, email).pasted);
+  const view = await logins.code(started.id, server.approve(started.url!, email).pasted);
   expect(view.state).toBe("signed_in");
   return view.account!;
 }
@@ -115,7 +115,7 @@ describe("broker", () => {
     expect(fake.refreshLeads.slice(leads).every((ms) => ms > 0)).toBe(true);
     // The agent got only the access token: no refresh token, no variable that would let Claude Code refresh.
     for (const call of lines(agent.calls)) {
-      expect(call.env).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN"]);
+      expect(call.env).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"]);
       expect(call.refreshTokenInEnv).toBe(false);
       expect(call.email).toBe("work@example.com");
     }
@@ -152,34 +152,59 @@ describe("broker", () => {
   }, 20_000);
 
   test("(b) two host processes on this Mac stay working across rotating refreshes", async () => {
-    const root = temp("lm-signin-b-"), keys = temp("lm-signin-keys-");
-    const store = new Accounts(root, fileKeys(keys), { oauth: fake.client() });
-    const id = await signIn(store.signins.store!, "Shared", "shared@example.com");
-    const agent = fakeClaudeAgent(fake.base + "/check", { workMs: 100 });
-    const before = { ...fake.stats };
-    fake.refreshDelayMs = 150;
-    const run = (n: number) => {
-      const out = join(root, "host" + n + ".json");
-      const proc = Bun.spawn([process.execPath, HOST, JSON.stringify({
-        root, keys, oauth: fake.client(), bin: agent.bin, durationMs: 6_000, gapMs: 60, refresherMs: 50, out,
-      })], { stdout: "inherit", stderr: "inherit" });
-      return proc.exited.then((code) => ({ code, results: JSON.parse(readFileSync(out, "utf8")) as { outcome: string; account: string }[] }));
+    // Both hosts and the token endpoint run on one clock that only this test moves, so a slow machine cannot
+    // expire a token. A step is 0.3 of a token's life. A token is due for refresh with half its life left, which
+    // is every second step. The clock moves once each host has finished a turn that began at the current time, so
+    // a turn sees at most one step, and a token handed out with over half its life left must still work at its end.
+    const LIFE = 3_600_000, STEP = 0.3 * LIFE, STEPS = 13;
+    const root = temp("lm-signin-b-"), keys = temp("lm-signin-keys-"), clock = join(root, "clock");
+    let time = Date.now();
+    const move = (to: number) => {
+      time = to;
+      writeFileSync(clock + ".next", String(to));
+      renameSync(clock + ".next", clock); // a host never reads half a number
     };
-    let hosts: Awaited<ReturnType<typeof run>>[];
-    try { hosts = await Promise.all([run(1), run(2)]); } finally { fake.refreshDelayMs = 0; }
-    for (const h of hosts) {
-      expect(h.code).toBe(0);
-      expect(h.results.length).toBeGreaterThan(10);
-      expect(h.results.every((r) => r.outcome === "end" && r.account === id)).toBe(true);
+    move(time);
+    const fake = new FakeClaudeOAuth({ lifetimeMs: LIFE, now: () => time });
+    const procs: ReturnType<typeof Bun.spawn>[] = [];
+    try {
+      const store = new Accounts(root, fileKeys(keys), { oauth: fake.client(), now: () => time });
+      const id = await signIn(store.signins.store!, "Shared", "shared@example.com", undefined, fake);
+      const agent = fakeClaudeAgent(fake.base + "/check", { workMs: 100 });
+      fake.refreshDelayMs = 150;
+      const finished = new Set<number>();
+      const run = async (n: number) => {
+        const out = join(root, "host" + n + ".json");
+        const proc = Bun.spawn([process.execPath, HOST, JSON.stringify({
+          root, keys, clock, oauth: fake.client(), bin: agent.bin, durationMs: STEPS * STEP, gapMs: 60, refresherMs: 50, out,
+        })], {
+          stdout: "inherit", stderr: "inherit",
+          ipc(turn: { started: number }) {
+            if (turn.started !== time) return;
+            finished.add(n);
+            if (finished.size < 2) return;
+            finished.clear();
+            move(time + STEP);
+          },
+        });
+        procs.push(proc);
+        expect(await proc.exited).toBe(0);
+        return JSON.parse(readFileSync(out, "utf8")) as { outcome: string; account: string }[];
+      };
+      for (const results of await Promise.all([run(1), run(2)])) {
+        expect(results.length).toBeGreaterThan(10);
+        expect(results.filter((r) => r.outcome !== "end" || r.account !== id)).toEqual([]);
+      }
+      // One refresh per due period, not one per host: 13 steps, due at every second one.
+      expect(fake.stats.refreshes).toBe(6);
+      expect(fake.stats.reuseRevokes).toBe(0);
+      expect(fake.stats.checksRejected).toBe(0);
+      expect(fake.familyOf("shared@example.com")!.revoked).toBe(false);
+    } finally {
+      for (const p of procs) p.kill();
+      fake.stop();
     }
-    const refreshes = fake.stats.refreshes - before.refreshes;
-    expect(refreshes).toBeGreaterThanOrEqual(5);
-    // One refresher per due period, not one per host: 6 s at a refresh every ~0.6 s.
-    expect(refreshes).toBeLessThanOrEqual(14);
-    expect(fake.stats.reuseRevokes - before.reuseRevokes).toBe(0);
-    expect(fake.stats.checksRejected - before.checksRejected).toBe(0);
-    expect(fake.familyOf("shared@example.com")!.revoked).toBe(false);
-  }, 30_000);
+  }, 240_000); // only for a host that hangs
 
   test("(d) a revoked login shows the sign-in-again state, leaves routing, and the turn says so", async () => {
     const root = temp("lm-signin-d-");
@@ -223,11 +248,14 @@ describe("broker", () => {
   }, 20_000);
 
   test("(e) two accounts stay independent", async () => {
+    // Its own clock and one-hour tokens, as in (b): a slow turn cannot outlive its token.
+    let time = Date.now();
+    const fake = new FakeClaudeOAuth({ lifetimeMs: 3_600_000, now: () => time });
     const root = temp("lm-signin-e-");
-    const store = new Accounts(root, memoryKeys(), { oauth: fake.client() });
+    const store = new Accounts(root, memoryKeys(), { oauth: fake.client(), now: () => time });
     const signins = store.signins.store!;
-    const one = await signIn(signins, "One", "one@example.com");
-    const two = await signIn(signins, "Two", "two@example.com");
+    const one = await signIn(signins, "One", "one@example.com", undefined, fake);
+    const two = await signIn(signins, "Two", "two@example.com", undefined, fake);
     const agent = fakeClaudeAgent(fake.base + "/check");
     const claude = new Claude(store, agent.bin);
     expect((await claude.run(attempt(one, root))).outcome).toBe("end");
@@ -235,7 +263,7 @@ describe("broker", () => {
     expect(lines(agent.calls).map((c) => c.email)).toEqual(["one@example.com", "two@example.com"]);
     // Revoking one leaves the other refreshing and serving turns.
     fake.revoke(fake.familyOf("one@example.com")!.id);
-    await Bun.sleep(700);
+    time += 0.6 * 3_600_000; // both are due for a refresh
     expect((await claude.run(attempt(one, root))).outcome).toBe("auth");
     expect((await claude.run(attempt(two, root))).outcome).toBe("end");
     expect(signins.get(one)!.state).toBe("resignin");
@@ -245,7 +273,8 @@ describe("broker", () => {
     await signins.remove(one);
     expect(signins.list().map((v) => v.id)).toEqual([two]);
     expect((await claude.run(attempt(two, root))).outcome).toBe("end");
-  }, 20_000);
+    fake.stop();
+  }, 60_000);
 
   test("(f) the setup-token fallback still serves turns beside a sign-in", async () => {
     const root = temp("lm-signin-f-");
@@ -254,13 +283,13 @@ describe("broker", () => {
     const id = await signIn(store.signins.store!, "Signed", "f@example.com");
     expect((await new Subscriptions(store, false).accounts()).map((a) => a.name)).toEqual(["claude-work", id]);
     const agent = fakeClaudeAgent("http://127.0.0.1:9/unused");
-    // The setup-token account gets its own token as CLAUDE_CODE_OAUTH_TOKEN, exactly as before.
+    // The setup-token account gets its own token, the same way.
     const seen: string[] = [];
     const claude = new Claude(store, agent.bin);
     await claude.run({ ...attempt("claude-work", root), account: { provider: "claude", name: "claude-work", tags: ["work"] },
       text: (t) => seen.push(t) }).catch(() => {});
     const call = lines(agent.calls)[0];
-    expect(call.env).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    expect(call.env).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"]);
     expect(await store.token("claude-work")).toBe("sk-ant-oat01-" + "x".repeat(40));
     expect(() => store.add({ provider: "claude", name: "signin-0000000000000000", tags: [] }, "sk-ant-oat01-" + "y".repeat(40)))
       .toThrow();

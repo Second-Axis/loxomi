@@ -1,7 +1,7 @@
 "use client";
 
 import { useId } from "react";
-import { History, KeyRound, RefreshCw, Trash2 } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -14,9 +14,9 @@ export type SectionProps = { view: Team; factory: string; pending: string | null
 
 export function Blocked({ title, children, retry, alert }: { title: string; children: React.ReactNode; retry?: () => void; alert?: boolean }) {
   return <section className="resourceBlocked" aria-labelledby="settings-blocked" role={alert ? "alert" : undefined}>
-    <h2 id="settings-blocked">{title}</h2>
+    <h2 id="settings-blocked"><Icon name={alert ? "connectionProblem" : "noAccess"}/>{title}</h2>
     <p>{children}</p>
-    {retry && <Button onClick={retry}><RefreshCw/> Retry</Button>}
+    {retry && <Button onClick={retry}><Icon name="retry"/> Retry</Button>}
   </section>;
 }
 
@@ -65,7 +65,7 @@ function CredentialRow({ view, entry, pending, mutate }: Omit<SectionProps, "fac
         description={"The key is destroyed on the host. This can't be undone. "
           + (own ? "" : "Its contributor will see it as revoked.")}
         onConfirm={() => void mutate(entry.id, { op: "credential-remove", id: entry.id, confirm: entry.id },
-          (own ? "Withdrew " : "Revoked ") + entry.label + ". The key was destroyed on the host.")}><Trash2/> {verb}</Confirm>
+          (own ? "Withdrew " : "Revoked ") + entry.label + ". The key was destroyed on the host.")}><Icon name="remove"/> {verb}</Confirm>
     </div> : <small className="resourceActions">Only its contributor or a Factory admin can change this.</small>}
   </li>;
 }
@@ -78,7 +78,7 @@ export default function ResourcesView({ view, pending, mutate }: SectionProps) {
   const past = view.credentials.filter(c => c.status !== "active");
   return <div className="settingsPanel">
     {active.length > 0 && <section aria-labelledby="keys-heading" className="resourceSection">
-      <h2 id="keys-heading"><KeyRound/> Existing API keys (not used)</h2>
+      <h2 id="keys-heading"><Icon name="keys"/> Existing API keys (not used)</h2>
       <p>These keys were stored before Factory jobs moved to connected accounts. Jobs don't use them, and new keys can't be added.
         {view.viewer.role === "user" ? " You can withdraw keys you stored." : " As an admin you can revoke any of them."}</p>
       <ul className="resourceList" aria-label="Existing API keys">
@@ -86,7 +86,7 @@ export default function ResourcesView({ view, pending, mutate }: SectionProps) {
       </ul>
     </section>}
     {past.length > 0 && <section aria-labelledby="history-heading" className="resourceSection">
-      <h2 id="history-heading"><History/> History</h2>
+      <h2 id="history-heading"><Icon name="history"/> History</h2>
       <ul className="resourceList" aria-label="Withdrawn and revoked keys">
         {past.map(entry => <li key={entry.id} className="resourceRow resourcePast">
           <div className="resourceMain"><strong>{entry.label}</strong>

@@ -3,8 +3,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { storedPrompt, type OwnerPrompt } from "./agentPrompt";
 import { join, resolve } from "node:path";
-import type { FileRef, Initiator, Principal } from "@secondaxis/core";
+import { storedInitiator, type FileRef, type ImageAttachment, type Initiator, type Principal } from "@secondaxis/core";
 import { privateDir } from "./accounts";
+import type { Engine } from "./protocol";
 
 export const workspaceId = (cwd: string) => createHash("sha256").update(resolve(cwd)).digest("hex");
 export const modes = ["on-demand", "webhook", "interval"] as const;
@@ -44,18 +45,36 @@ export type Job = {
   /** #1631: an owner send's stored file attachments, as references into the
    *  recipient session's attachment store. Never bytes. */
   files?: FileRef[] | null;
+  /** The ledger event that gave this job to its agent. "" while a turn has the job but not yet its input, null on a
+   *  job that no turn took, or that an older host took. */
+  input?: string | null;
+  /** A stopped host cut off this job's turn, so it goes on (task 648). */
+  cut?: Cut | null;
+  /** A message that a turn's CLI was given and had not confirmed yet: where the CLI notes that it read it (task 729). */
+  offer?: string | null;
 };
-type JobRow = Omit<Job, "initiator" | "initiatorFactory" | "requestKey" | "queuedAt" | "files"> &
-  { initiator: string | null; initiator_factory: string | null; request_key: string | null; queued_at: number | null; files: string | null };
-const JOB_COLUMNS = "id,target,sender,text,origin,receipt,delivery,initiator,initiator_factory,request_key,digest,queued_at,files";
+/** input: the event that first asked for the work. said: events with what a person wrote to the turn while it ran.
+ *  times: cuts in a row that each came soon after the turn began. task: the Queue task to go on with, when it is not the
+ *  one this job delivered. */
+export type Cut = { input: string; said?: string[]; times: number; task?: { id: number; revision: number | null } };
+type JobRow = Omit<Job, "initiator" | "initiatorFactory" | "requestKey" | "queuedAt" | "files" | "cut"> &
+  { initiator: string | null; initiator_factory: string | null; request_key: string | null; queued_at: number | null; files: string | null; cut: string | null };
+const JOB_COLUMNS = "id,target,sender,text,origin,receipt,delivery,initiator,initiator_factory,request_key,digest,queued_at,files,input,cut,offer";
 function job(row: JobRow | null): Job | null {
   if (!row) return null;
-  const { initiator, initiator_factory, request_key, queued_at, files, ...rest } = row;
+  const { initiator, initiator_factory, request_key, queued_at, files, cut, ...rest } = row;
   return { ...rest, initiator: initiator ? JSON.parse(initiator) as Initiator : null, initiatorFactory: initiator_factory,
-    requestKey: request_key, queuedAt: queued_at, files: files ? JSON.parse(files) as FileRef[] : null };
+    requestKey: request_key, queuedAt: queued_at, files: files ? JSON.parse(files) as FileRef[] : null, cut: cut ? JSON.parse(cut) as Cut : null };
 }
+/** Jobs that wait for a turn: new ones, and ones that go on after a restart cut them off. An older host leaves the second
+ *  kind alone, so after a way back nothing runs twice. */
+const WAITING = "status IN ('queued','cut')";
+/** An image send whose images only its host had: one of an older host, or a Queue record that waits for them again. */
+const LOST_IMAGES = "status='queued' AND delivery LIKE 'image:%' AND id NOT IN (SELECT job FROM job_images)";
 /** A keyed owner job that has not been handed to a turn yet. */
 const PENDING = "status IN ('queued','steering')";
+/** Every state of a job that is not over. */
+export const ACTIVE = ["queued", "steering", "running", "cut", "stopping"];
 const BY_USER = "json_extract(sender,'$.kind')='user' AND json_extract(sender,'$.id')=?";
 
 export function agentName(value: unknown): string {
@@ -137,7 +156,15 @@ export class AgentStore {
         );
         CREATE INDEX IF NOT EXISTS pending ON jobs(target,status,id);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS engines(pid INTEGER PRIMARY KEY, started INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS job_images(job INTEGER PRIMARY KEY, images TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS job_images_done AFTER UPDATE OF status ON jobs
+          WHEN NEW.status IN ('done','failed','interrupted','removed') BEGIN DELETE FROM job_images WHERE job=NEW.id; END;
       `);
+      // Nullable: a row of 8a17e39 has only the number and the time.
+      const known = new Set(this.db.query<{ name: string }, []>("PRAGMA table_info(engines)").all().map((c) => c.name));
+      for (const [name, type] of [["born", "INTEGER"], ["host", "INTEGER"], ["agent", "TEXT"]])
+        if (!known.has(name!)) this.db.exec(`ALTER TABLE engines ADD COLUMN ${name} ${type}`);
       // Nullable: rows from older hosts have no initiator and are resolved
       // or refused at delivery, never defaulted to the owner.
       const columns = new Set(this.db.query<{ name: string }, []>("PRAGMA table_info(jobs)").all().map((c) => c.name));
@@ -150,6 +177,10 @@ export class AgentStore {
         if (!columns.has(name!)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
       // Nullable: an owner send's FileRefs (#1631). Older hosts ignore it.
       if (!columns.has("files")) this.db.exec("ALTER TABLE jobs ADD COLUMN files TEXT");
+      // Nullable: where a job's turn began and that a restart cut it off (task 648). Older hosts ignore both.
+      // offer: what a CLI was given and had not confirmed (task 729).
+      for (const name of ["input", "cut", "offer"]) if (!columns.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} TEXT`);
+      this.db.exec("CREATE INDEX IF NOT EXISTS jobs_via ON jobs(json_extract(initiator,'$.via')) WHERE json_extract(initiator,'$.via') IS NOT NULL");
     } catch (error) {
       this.lock?.close();
       throw error;
@@ -158,33 +189,32 @@ export class AgentStore {
   claim() {
     if (this.claimed) throw new Error("An agent host is already running for this workspace.");
     this.lock ??= lockAgentDirectory(this.dir);
-    // Keyed owner jobs a previous host had taken but maybe never appended, and
-    // queued keyed image jobs whose images died with it: settled by Roles.
-    this.interruptedKeyed = this.db.query<{ id: number }, []>(`SELECT id FROM jobs WHERE request_key IS NOT NULL
-      AND (status='running' OR (status='queued' AND delivery LIKE 'image:%')) ORDER BY id`).all().map((r) => r.id);
-    this.interruptedWakes = this.interruptActive();
+    this.interrupted = this.db.query<{ id: number }, []>(`SELECT id FROM jobs WHERE (status='running' AND coalesce(delivery,'') NOT GLOB 'dream:*')
+      OR (${LOST_IMAGES} AND request_key IS NOT NULL) ORDER BY id`).all().map((r) => r.id);
+    this.given = this.db.query<{ id: number; target: string }, []>(`SELECT id,target FROM jobs WHERE request_key IS NOT NULL AND ${PENDING} ORDER BY id`).all();
+    this.settleStopped();
     this.claimed = true;
   }
-  /** Queue wake jobs a previous host left running, for once-only recovery. */
-  interruptedWakes: number[] = [];
-  /** Keyed owner jobs a previous host left running or could not keep (#986). */
-  interruptedKeyed: number[] = [];
-  /** At claim, every running job is interrupted and running wake jobs are
-   *  returned for recovery. At close, a running wake or keyed owner job stays
-   *  running so the next host can recover it (a crash leaves it running too). */
-  private interruptActive(closing = false) {
-    const wake = "(coalesce(delivery,'') LIKE 'factory:%' OR coalesce(delivery,'') LIKE 'task:%:wake:%')";
-    const wakes = closing ? [] : this.db.query<{ id: number }, []>(`SELECT id FROM jobs WHERE status='running' AND ${wake}`)
-      .all().map((r) => r.id);
+  /** Jobs a previous host left running, however it ended, and keyed image sends whose images died with it. Each keeps its
+   *  status until Roles settles it: it goes on, starts again, or is reported. */
+  interrupted: number[] = [];
+  /** People's messages that a previous host left waiting. A turn may have read one just as that host ended. */
+  given: { id: number; target: string }[] = [];
+  /** What is over once a host ends: a turn that a person stopped, and an unkeyed image send whose images only that host
+   *  had. A keyed one waits for the next host, which tells its author. A running job stays running, at a stop as after a
+   *  crash, so that the next host finds it. */
+  private settleStopped() {
     this.db.exec(`UPDATE jobs SET status='interrupted'
-      WHERE (status='running'${closing ? ` AND NOT ${wake} AND request_key IS NULL` : ""}) OR (status='queued' AND delivery LIKE 'image:%')`);
+      WHERE status='stopping' OR (${LOST_IMAGES} AND request_key IS NULL)`);
+    // A dream is never resumed. The next one comes by itself.
+    this.db.exec(`UPDATE jobs SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE 'removed' END
+      WHERE delivery GLOB 'dream:*' AND status IN ('queued','cut','running')`);
     // A steer that no turn consumed is still owed to the worker.
     this.db.exec(`UPDATE jobs SET status='queued' WHERE status='steering'`);
-    return wakes;
   }
   close() {
     try {
-      if (this.claimed) this.interruptActive(true);
+      if (this.claimed) this.settleStopped();
     } finally {
       this.db.close();
       this.lock?.close();
@@ -266,20 +296,23 @@ export class AgentStore {
   countFrom(name: string, status: string, user: string) {
     return this.db
       .query<{ n: number }, [string, string, string]>(
-        `SELECT count(*) AS n FROM jobs WHERE target=? AND status=? AND ${BY_USER} AND (delivery IS NULL OR delivery NOT GLOB 'task:*:wake:*')`)
+        `SELECT count(*) AS n FROM jobs WHERE target=? AND status=? AND ${BY_USER} AND (delivery IS NULL OR (delivery NOT GLOB 'task:*:wake:*' AND delivery NOT GLOB 'task:*:ask:*'))`)
       .get(name, status, user)!.n;
   }
   /** Whether a wake of this monitor is still queued, running or steering for the agent. */
   monitorOpen(name: string, monitor: string) {
-    return !!this.db.query("SELECT 1 FROM jobs WHERE target=? AND status IN ('queued','running','steering') AND substr(delivery, 1, ?)=?")
+    return !!this.db.query("SELECT 1 FROM jobs WHERE target=? AND status IN ('queued','cut','running','stopping','steering') AND substr(delivery, 1, ?)=?")
       .get(name, ("monitor:" + monitor + ":").length, "monitor:" + monitor + ":");
   }
   /** Agents with a scheduled check that is running or about to. */
   checking() {
     return this.db.query<{ target: string }, []>(
-      "SELECT target FROM jobs WHERE status IN ('queued','running') AND delivery GLOB 'monitor:*'").all().map((r) => r.target);
+      "SELECT target FROM jobs WHERE status IN ('queued','cut','running') AND delivery GLOB 'monitor:*'").all().map((r) => r.target);
   }
+  /** "queued" counts every job that waits for a turn. */
   count(name: string, status: string) {
+    if (status === "queued")
+      return this.db.query<{ n: number }, [string]>(`SELECT count(*) AS n FROM jobs WHERE target=? AND ${WAITING}`).get(name)!.n;
     return this.db
       .query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM jobs WHERE target=? AND status=?")
       .get(name, status)!.n;
@@ -288,22 +321,45 @@ export class AgentStore {
     name: string,
     sender: Principal,
     text: string,
-    opts: { origin?: string; receipt?: string; delivery?: string; initiator?: Initiator | null; factory?: string | null; requestKey?: string; digest?: string; files?: readonly FileRef[] } = {},
+    opts: { origin?: string; receipt?: string; delivery?: string; initiator?: Initiator | null; factory?: string | null; requestKey?: string; digest?: string; files?: readonly FileRef[];
+      /** Kept with the job until it is over, so that the next host still has them. */
+      images?: readonly ImageAttachment[];
+      /** It joins the running turn, so it takes no place in the inbox. */
+      held?: boolean } = {},
   ) {
     if (
       opts.delivery &&
       this.db.query("SELECT id FROM jobs WHERE target=? AND delivery=?").get(name, opts.delivery)
     )
       return null;
-    if (this.count(name, "queued") >= 100) throw new Error("Agent inbox is full");
-    const r = this.db
-      .query("INSERT INTO jobs(target,sender,text,origin,receipt,delivery,status,initiator,initiator_factory,request_key,digest,queued_at,files) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?)")
-      .run(name, JSON.stringify(sender), text, opts.origin ?? null, opts.receipt ?? null, opts.delivery ?? null,
-        opts.initiator ? JSON.stringify({ kind: "user", id: opts.initiator.id }) : null,
-        opts.initiator ? opts.factory ?? null : null,
-        opts.requestKey ?? null, opts.requestKey ? opts.digest ?? null : null, opts.requestKey ? Date.now() : null,
-        opts.files?.length ? JSON.stringify(opts.files) : null);
-    return Number(r.lastInsertRowid);
+    if (!opts.held && this.count(name, "queued") >= 100) throw new Error("Agent inbox is full");
+    return this.db.transaction(() => {
+      const r = this.db
+        .query("INSERT INTO jobs(target,sender,text,origin,receipt,delivery,status,initiator,initiator_factory,request_key,digest,queued_at,files) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(name, JSON.stringify(sender), text, opts.origin ?? null, opts.receipt ?? null, opts.delivery ?? null, opts.held ? "steering" : "queued",
+          opts.initiator ? storedInitiator(opts.initiator) : null,
+          opts.initiator ? opts.factory ?? null : null,
+          opts.requestKey ?? null, opts.requestKey ? opts.digest ?? null : null, opts.requestKey ? Date.now() : null,
+          opts.files?.length ? JSON.stringify(opts.files) : null);
+      const id = Number(r.lastInsertRowid);
+      if (opts.images?.length) this.db.query("INSERT INTO job_images(job,images) VALUES(?,?)").run(id, JSON.stringify(opts.images));
+      return id;
+    })();
+  }
+  /** The images of every message that is not over. */
+  savedImages() {
+    return this.db.query<{ id: number; name: string; images: string }, []>(
+      "SELECT jobs.id AS id, target AS name, images FROM job_images JOIN jobs ON jobs.id=job").all()
+      .map((r) => ({ ...r, images: JSON.parse(r.images) as ImageAttachment[] }));
+  }
+  /** A CLI was given this message. */
+  offer(id: number, receipt: string) {
+    this.db.query("UPDATE jobs SET offer=? WHERE id=?").run(receipt, id);
+  }
+  /** Whether a person's own chat message is next in line or behind it. A person waits for that answer. */
+  personWaits(name: string) {
+    return !!this.db.query(`SELECT 1 FROM jobs WHERE target=? AND status='queued' AND json_extract(sender,'$.kind')='user'
+      AND (delivery IS NULL OR delivery GLOB 'image:*')`).get(name);
   }
   queuedJobs(name: string) {
     return this.db.query<JobRow, [string]>(
@@ -313,13 +369,13 @@ export class AgentStore {
   /** Fails every queued job sent by this principal. Returns how many. */
   failQueuedFrom(sender: Principal) {
     return this.db
-      .query("UPDATE jobs SET status='failed' WHERE status='queued' AND json_extract(sender,'$.kind')=? AND json_extract(sender,'$.id')=?")
+      .query("UPDATE jobs SET status='failed' WHERE status IN ('queued','cut') AND json_extract(sender,'$.kind')=? AND json_extract(sender,'$.id')=?")
       .run(sender.kind, sender.id).changes;
   }
   take(name: string) {
     const claim = this.db.query<JobRow, [string]>(
-      `UPDATE jobs SET status='running' WHERE id=(
-        SELECT id FROM jobs WHERE target=? AND status='queued' ORDER BY id LIMIT 1
+      `UPDATE jobs SET status='running', input='' WHERE id=(
+        SELECT id FROM jobs WHERE target=? AND ${WAITING} ORDER BY id LIMIT 1
       ) RETURNING ${JOB_COLUMNS}`,
     );
     try {
@@ -342,7 +398,7 @@ export class AgentStore {
   /** Record a proven initiator on a job that has none. A set one never changes. */
   stampInitiator(id: number, initiator: Initiator, factory: string | null) {
     this.db.query("UPDATE jobs SET initiator=?, initiator_factory=? WHERE id=? AND initiator IS NULL")
-      .run(JSON.stringify({ kind: "user", id: initiator.id }), factory, id);
+      .run(storedInitiator(initiator), factory, id);
   }
   /** Keep a job whose initiator cannot be proven: not run, not failed, not dropped.
    *  Its delivery key keeps any re-push from duplicating it. */
@@ -356,7 +412,7 @@ export class AgentStore {
   unpark(id: number, initiator: Initiator, factory: string | null) {
     return this.db.query(`UPDATE jobs SET status='queued',
         initiator=coalesce(initiator, ?), initiator_factory=CASE WHEN initiator IS NULL THEN ? ELSE initiator_factory END
-      WHERE id=? AND status='parked'`).run(JSON.stringify({ kind: "user", id: initiator.id }), factory, id).changes === 1;
+      WHERE id=? AND status='parked'`).run(storedInitiator(initiator), factory, id).changes === 1;
   }
   /** Host records only: the job a delivery receipt belongs to. */
   byReceipt(target: string, receipt: string) {
@@ -374,6 +430,14 @@ export class AgentStore {
   retryWake(id: number, text: string) {
     return this.db.query(`UPDATE jobs SET status='queued', text=?, attempts=coalesce(attempts,0)+1
       WHERE id=? AND coalesce(attempts,0) < 1 AND status IN ('running','done','failed','interrupted')`).run(text, id).changes === 1;
+  }
+  /** Whether a job for this request from outside LM waits or runs (Initiator.via). */
+  requestRuns(via: string) {
+    return !!this.db.query(`SELECT 1 FROM jobs WHERE json_extract(initiator,'$.via')=? AND status IN (${ACTIVE.map(() => "?").join()}) LIMIT 1`).get(via, ...ACTIVE);
+  }
+  /** The state of one agent's job with this delivery key. */
+  delivery(target: string, delivery: string) {
+    return this.db.query<{ id: number; status: string }, [string, string]>("SELECT id, status FROM jobs WHERE target=? AND delivery=?").get(target, delivery) ?? undefined;
   }
   job(id: number) {
     return job(this.db.query<JobRow, [number]>(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id=?`).get(id));
@@ -401,19 +465,41 @@ export class AgentStore {
    *  this or take() wins. The row stays as status 'removed' with no text, and
    *  its delivery key blocks any re-push. */
   retire(id: number) {
-    return this.db.query("UPDATE jobs SET status='removed', text='' WHERE id=? AND status='queued'").run(id).changes === 1;
+    return this.db.query("UPDATE jobs SET status='removed', text='' WHERE id=? AND status='queued'").run(id).changes > 0; // Its images count too.
   }
   /** A handed-over keyed job its owner removed from the stream's queue. */
   markRemoved(id: number) {
     this.db.query("UPDATE jobs SET status='removed', text='' WHERE id=? AND status='running'").run(id);
   }
-  /** Put back a keyed owner job a stopped host had taken before its input was
-   *  appended, keeping its id, key and place. */
-  requeueKeyed(id: number) {
-    return this.db.query("UPDATE jobs SET status='queued' WHERE id=? AND status='interrupted' AND request_key IS NOT NULL")
-      .run(id).changes === 1;
+  /** The turn of this job has its input: this ledger event. */
+  began(id: number, input: string) {
+    this.db.query("UPDATE jobs SET input=? WHERE id=?").run(input, id);
   }
-  finish(id: number, status: "done" | "failed" | "interrupted") {
+  /** A person stopped this agent's turn. That is final, also when the host ends before the turn does. */
+  stopping(name: string) {
+    this.db.query("UPDATE jobs SET status='stopping' WHERE target=? AND status='running'").run(name);
+  }
+  /** Give a job of a stopped host its turn: again from the start, or on from where it was cut off. The job keeps its id, key and place. */
+  resume(id: number, cut?: Cut | null) {
+    this.db.query("UPDATE jobs SET status=?, cut=? WHERE id=? AND status='running'")
+      .run(cut ? "cut" : "queued", cut ? JSON.stringify(cut) : null, id);
+  }
+  /** Whether this job waits for a turn. */
+  waits(id: number) {
+    return !!this.db.query(`SELECT 1 FROM jobs WHERE id=? AND ${WAITING}`).get(id);
+  }
+  /** A CLI process of this host started or ended. */
+  engine(e: Engine, running: boolean) {
+    if (running) this.db.query("INSERT OR REPLACE INTO engines(pid,started,born,host,agent) VALUES(?,?,?,?,?)").run(e.pid, e.started, e.born, e.host, e.agent);
+    // The system may have given the number to a newer CLI, whose record stays.
+    else this.db.query("DELETE FROM engines WHERE pid=? AND started=?").run(e.pid, e.started);
+  }
+  /** The CLI processes a previous host never saw end. Each stays on record until it is known to be gone. */
+  leftovers() {
+    return this.db.query<Engine, []>("SELECT pid,started,born,host,agent FROM engines").all();
+  }
+  /** stopped and unread are for a message whose turn ended before it read it. They are no turns, so nothing counts them. */
+  finish(id: number, status: "done" | "failed" | "interrupted" | "stopped" | "unread") {
     // The full conversation stays in the ledger. Only the receipt is
     // needed for duplicate detection once delivery has completed.
     this.db

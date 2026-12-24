@@ -29,6 +29,10 @@ small,.messageMeta,time,.empty p,.inspect p,dt,nav p { color:var(--secondary) }
 small { font-size:12px }
 :focus-visible { outline:2px solid #707070; outline-offset:2px }
 svg.lucide { flex:none; width:18px; height:18px; stroke-width:1.75 }
+/* What an icon's color means, as on the iPhone (components/icons.tsx): orange waits for someone, green runs or went well, red went wrong. */
+.icon-attention { color:#c2570c }
+.icon-ok { color:#15803d }
+.icon-bad { color:#dc2626 }
 code,pre { font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace }
 code { overflow-wrap:anywhere }
 :not(pre) > code { background:var(--hover); border-radius:5px; padding:.12em .32em; font-size:.88em }
@@ -99,6 +103,8 @@ pre code { font:inherit; overflow-wrap:normal }
 .navItem small { font-variant-numeric:tabular-nums; font-weight:400; white-space:nowrap }
 nav p { padding:6px 10px; font-size:13px }
 /* Host machine CPU and memory under Settings (task 180). The height is kept so Settings never moves. */
+.memberFooter { justify-content:space-between; gap:8px }
+.memberFooter > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .hostFooter { min-height:46px; padding:8px 11px 12px; font-size:12px; color:var(--secondary); display:flex; align-items:center }
 .hostStats { flex:1; min-width:0; display:grid; grid-template-columns:minmax(0,4fr) minmax(0,6fr); gap:14px }
 .hostMeter { min-width:0; display:grid; gap:4px }
@@ -107,7 +113,7 @@ nav p { padding:6px 10px; font-size:13px }
 .hostBar { height:3px; border-radius:2px; background:#e3e3e3; overflow:hidden }
 .hostBar > span { display:block; height:100%; border-radius:inherit; background:#6b6b6b; transition:width .4s ease }
 .hostOffline { display:flex; align-items:center; gap:7px; color:var(--ink); font-weight:500 }
-.hostOffline svg.lucide { width:15px; height:15px; color:var(--secondary) }
+.hostOffline svg.lucide { width:15px; height:15px }
 .streamStatus i { width:7px; height:7px; background:#ccc; border-radius:50%; flex:none }
 .streamStatus i.online { background:#575757 }
 
@@ -119,6 +125,9 @@ main { flex:1; min-width:0; display:flex; flex-direction:column; container-type:
 .workspaceName { max-width:100%; min-width:0 }
 .streamStatus { flex-wrap:wrap; gap:4px 10px; font-variant-numeric:tabular-nums; white-space:nowrap }
 .streamStatus .pendingLink { height:auto; padding:0; font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:3px }
+.inChat i { flex:none; width:7px; height:7px; border-radius:50%; background:#2f8f4e }
+.inChat { display:flex; align-items:center; gap:6px; min-width:0; max-width:28ch; font-size:13px; color:var(--secondary) }
+.inChat .names { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .role { text-transform:capitalize }
 .role::before { content:"·" }
 .streambar { min-width:0 }
@@ -174,8 +183,10 @@ article { margin:22px 0; font-size:16px; line-height:1.7; overflow-wrap:anywhere
   white-space:pre-wrap; background:#f2f2f2; padding:11px 18px; border-radius:22px;
   width:fit-content; margin-left:auto; line-height:1.55;
 }
+.human.other,.human.other .plain { margin-left:0 }
+.human.other .speaker { margin:0 0 4px 14px; font-size:13px }
 .messageMeta { font-size:12px; line-height:1.4; margin:4px 0 0 -6px; gap:8px }
-.human .messageMeta { flex-direction:row-reverse; margin:4px -6px 0 0 }
+.human:not(.other) .messageMeta { flex-direction:row-reverse; margin:4px -6px 0 0 }
 .messageMeta > span { max-width:40ch }
 button.copy { min-width:28px; min-height:28px; padding:6px; border-radius:8px }
 .copy svg.lucide,.log svg.lucide { width:15px; height:15px }
@@ -292,6 +303,7 @@ button.progressLine:enabled:hover,button.progressLine[aria-expanded=true] { back
   margin:4px auto; padding:9px 16px; flex:none; max-width:95%; font-size:14px; white-space:pre-wrap;
   overflow-wrap:anywhere; max-height:16dvh; overflow:auto;
 }
+.notice button { margin-left:8px }
 .panel { overflow:auto; padding:18px; width:300px }
 .drawerBody :is(.rail,.panel) { width:100% }
 .panel > button { align-self:flex-end }
@@ -344,7 +356,7 @@ dd:has(code) { grid-column:1/-1; text-align:left; user-select:all }
 .resources { width:min(100%,var(--column)); margin-inline:auto; padding:8px 0 32px; display:grid; gap:28px }
 .resources > [role=status]:first-child { display:flex; gap:10px; align-items:center; color:var(--secondary) }
 .resourceSection { display:grid; gap:10px }
-.resourceSection h2,.resourceHeading { display:flex; align-items:center; gap:8px }
+.resourceSection h2,.resourceBlocked h2,.resourceHeading { display:flex; align-items:center; gap:8px }
 .resourceHeading { justify-content:space-between; flex-wrap:wrap; row-gap:8px }
 .resourceSection > p,.resourceBlocked p { color:var(--secondary); max-width:62ch }
 .resourceList { list-style:none; margin:0; padding:0; display:grid; gap:8px }
@@ -365,6 +377,8 @@ dd:has(code) { grid-column:1/-1; text-align:left; user-select:all }
 .resourceSection h2 small { font-weight:400; color:var(--secondary) }
 .resourcePast { box-shadow:none; background:var(--soft) }
 .settingsPanel { display:grid; gap:28px; padding-top:20px }
+/* The tab list scrolls; it must not widen the page below it on a phone. */
+.settingsTabs { min-width:0 }
 .settingsTabs .mantine-Tabs-list { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none }
 .settingsTabs .mantine-Tabs-tab { white-space:nowrap }
 .settingsTabs .mantine-Tabs-tab:focus-visible { outline:2px solid var(--ink); outline-offset:-2px }

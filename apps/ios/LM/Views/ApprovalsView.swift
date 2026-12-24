@@ -4,6 +4,7 @@ import SwiftUI
 struct ApprovalsView: View {
     let model: ProjectModel
     @State private var confirming: (PendingApproval, Bool)?
+    @Environment(\.agentNames) private var names
 
     var body: some View {
         List {
@@ -41,7 +42,7 @@ struct ApprovalsView: View {
                                     .foregroundStyle(approved ? .green : denied ? .red : .secondary)
                             } label: {
                                 Text(d.action)
-                                Text(d.worker)
+                                Text(names[d.worker] ?? d.worker)
                             }
                             .accessibilityIdentifier("decided-\(d.outcome)")
                         }
@@ -51,8 +52,8 @@ struct ApprovalsView: View {
         }
         .navigationTitle("Approvals")
         .refreshable { await model.refreshApprovals() }
-        .task { model.start() }
-        .confirmationDialog(confirming.map { ($0.1 ? "Approve " : "Deny ") + $0.0.headline + "?" } ?? "",
+        .task { await model.watch() }
+        .confirmationDialog(confirming.map { ($0.1 ? "Approve " : "Deny ") + String($0.0.heading.characters) + "?" } ?? "",
                             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             titleVisibility: .visible, presenting: confirming) { item in
             Button(item.1 ? "Approve Once" : "Deny", role: item.1 ? nil : .destructive) {
@@ -61,7 +62,7 @@ struct ApprovalsView: View {
             .accessibilityIdentifier(item.1 ? "confirmApprove" : "confirmDeny")
             Button("Cancel", role: .cancel) {}
         } message: { item in
-            Text("\(item.0.worker) asked to use \(item.0.action).")
+            Text("\(names[item.0.worker] ?? item.0.worker) asked to use \(item.0.action).")
         }
         .alert("Couldn't Decide", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) {}
@@ -74,11 +75,12 @@ struct ApprovalRow: View {
     let busy: Bool
     let approve: () -> Void
     let deny: () -> Void
+    @Environment(\.agentNames) private var names
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Label(approval.headline, systemImage: "shield.lefthalf.filled")
+                Label { Text(approval.heading) } icon: { Image(systemName: "shield.lefthalf.filled") }
                     .font(.headline)
                     .foregroundStyle(.primary)
                 Spacer()
@@ -87,7 +89,7 @@ struct ApprovalRow: View {
                 }
             }
             HStack(spacing: 10) {
-                Text(approval.worker)
+                Text(names[approval.worker] ?? approval.worker)
                 if let task = approval.task { Label("Task #\(task)", systemImage: "number") }
             }
             .font(.subheadline)

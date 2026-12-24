@@ -1,6 +1,9 @@
 import type { EffortView } from "./effort";
+import type { Joined } from "./team/types";
+import { visibleText } from "./visible";
 // machine: a project on an SSH machine (task 120), reached through that machine's link on this Mac.
-export type Project = { id: string; name: string; machine?: string };
+// team: a team's project that this Mac joined (task 993), reached through the team's relay. The person is a teammate there.
+export type Project = { id: string; name: string; machine?: string; team?: Joined };
 export type Session = {
   sessionId: string; running: boolean; role: "owner" | "driver" | "viewer";
   events: number; members: number; streams: number;
@@ -21,8 +24,15 @@ export type Worker = {
   activity?: AgentActivity; queuedMessages?: number; queuedNotices?: number;
   // The job this agent is on, with its latest steps (agentJob below). Absent: none, or an older host.
   job?: AgentJob;
-  // A general worker takes any job. Its id says nothing, so lists show its description: the job it has or had last.
-  general?: true;
+  // name is the agent's id and the key everywhere. label is what people call it: a general worker's lasting name, or a
+  // standing agent's own. Shown through chatName (lib/activity.ts). Absent from an older host.
+  label?: string;
+  // A general worker takes any job. jobTitle is the one it has, or had last, and jobOpen says that it isn't closed yet.
+  // The owner's rows only: a job may be a private task. An older host has the title as the description instead.
+  general?: true; jobTitle?: string; jobOpen?: true;
+  // you: the viewer's own Orchestrator, where the page opens. ended: the chat of a teammate who left. The owner can only
+  // read it, and the description says so. Absent from an older host.
+  you?: true; ended?: true;
 };
 // An agent's current Queue job: its title and, oldest first, the agent's own progress notes and short steps.
 export type AgentJob = { task: number; title: string; steps: { at: string; text: string }[] };
@@ -82,21 +92,52 @@ export type Detail = {
   attachments?: AttachmentCapability;
   // The main chat's git branch, as Stream.branch (#139). Absent from an older host.
   branch?: string | null;
+  // Task 317: the viewer's own principal key ("user:<id>"), so the timeline tells its own messages from another
+  // person's, and who has this chat open now. Absent from an older host.
+  you?: string; present?: Present[];
+  // A teammate's chat (task 317): whether their message runs a turn here, and why not. Absent for the owner.
+  turns?: MemberTurns;
 };
+// Who has a chat open now (live sockets on the host). name is the person's display name.
+export type Present = { principal: string; name: string; role: Session["role"] };
+export type MemberTurns = { ok: true } | { ok: false; code: string; message: string };
+const principalKey = /^user:[A-Za-z0-9][A-Za-z0-9._%+@-]{0,253}$/;
+export function presentList(value: unknown): Present[] | undefined {
+  if (!Array.isArray(value)) return;
+  return value.slice(0, 64).flatMap((p: Record<string, unknown> | null) =>
+    p && typeof p.principal === "string" && principalKey.test(p.principal) && typeof p.name === "string" && p.name.trim()
+      && (p.role === "owner" || p.role === "driver" || p.role === "viewer")
+      ? [{ principal: p.principal, name: p.name.slice(0, 128), role: p.role }] : []);
+}
+export function memberTurns(value: unknown): MemberTurns | undefined {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object") return;
+  if (v.ok === true) return { ok: true };
+  return v.ok === false && typeof v.code === "string" && /^[a-z_]{1,40}$/.test(v.code) && typeof v.message === "string"
+    ? { ok: false, code: v.code, message: v.message.slice(0, 400) } : undefined;
+}
+// The display name of an event's author: a person's own name when the host sent one, else their id.
+export const authorName = (author: Entry["author"]) => author.name || author.id;
 export type Entry = {
   sessionId: string; id: string; ts: string; kind: string; streamId?: string;
-  author: { kind: string; id: string }; payload: unknown;
+  author: { kind: string; id: string; name?: string }; payload: unknown;
   // Host-set marker for agent/wake inputs and the turns they start. Only boolean true counts; missing means visible.
   internal?: true;
   // A message.user's attached files (#1607): metadata only, in send order. Never their contents.
   files?: FileMeta[];
+  // A message.user's sent images (task 532): metadata only, in send order. No id: the host didn't keep that one.
+  images?: ImageMeta[];
 };
-export type Frame = { type: "event"; event: Entry } | { type: "live" | "shutdown" };
+export type Frame = { type: "event"; event: Entry } | { type: "live" | "shutdown" }
+  // Task 317: who has the chat open changed (live only, never stored).
+  | { type: "presence"; present: Present[]; change?: { kind: "presence.joined" | "presence.left"; principal: string; name: string } };
 export type Attachment = { mediaType: string; data: string };
 // A file sent beside images (#1607): any type, the exact bytes as standard padded base64.
 export type FileAttachment = { name: string; mediaType: string; data: string };
 // A file as the host lists it back: no bytes.
 export type FileMeta = { name: string; mediaType: string; size: number };
+// A sent image as the host lists it back. Its id reads the picture through op detail {image: id}, for whoever may read the chat.
+export type ImageMeta = { id?: string; mediaType: string; size: number };
 // GET /session/:id `attachments` (#1607). maxTotalBytes is per message: files plus images, decoded.
 export type AttachmentCapability = {
   files: true; maxFiles: number; maxFileBytes: number; maxTotalBytes: number;
@@ -104,6 +145,8 @@ export type AttachmentCapability = {
   // Stable (#1611 r28, backend-lead): the host takes a file-only send (text "") on this chat. Declared on every chat
   // where that works, plain or agent, once the host fix lands; until then an agent chat needs text with its files.
   fileOnly?: true;
+  // The host takes a send of only images (text "") on this chat (task 532). Without it, images need text.
+  imageOnly?: true;
 };
 // The host's file metadata (message.user, the queue listing), as the page may show it: name, media
 // type and size only. Never an id, a path or bytes. Malformed entries are left out.
@@ -113,6 +156,14 @@ export function fileList(value: unknown): FileMeta[] | undefined {
     f && typeof f === "object" && typeof f.name === "string" && typeof f.size === "number" && Number.isSafeInteger(f.size) && f.size >= 0
       ? [{ name: f.name.slice(0, 1024), mediaType: typeof f.mediaType === "string" ? f.mediaType.slice(0, 255) : "", size: f.size }] : []);
   return files.length ? files : undefined;
+}
+// The host's image metadata (message.user), as the page may show it. An entry that isn't an image is left out.
+export function imageList(value: unknown): ImageMeta[] | undefined {
+  if (!Array.isArray(value)) return;
+  const images = value.slice(0, 16).flatMap((i: Record<string, unknown> | null) =>
+    i && typeof i === "object" && typeof i.mediaType === "string" && imageTypes.includes(i.mediaType) && Number.isSafeInteger(i.size) && (i.size as number) >= 0
+      ? [{ ...(typeof i.id === "string" && /^att_[A-Za-z0-9_-]{24}$/.test(i.id) ? { id: i.id } : {}), mediaType: i.mediaType, size: i.size as number }] : []);
+  return images.length ? images : undefined;
 }
 // A model choice as the host lists it (task 168): the value sent back, the model's real name and the exact ID the
 // engine is given. Auto has no provider or id. The host's list comes from its engines (packages/cli/src/models.ts).
@@ -158,6 +209,8 @@ export const efforts = ["default", "off", "low", "medium", "high", "max",
   ...["low", "medium", "high", "max", "default"].map(x => "claude " + x)];
 export const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 export const imageLimit = 5 * 1024 * 1024;
+// Task 532: a host from before image-only messages.
+export const imagesNeedText = "Add a few words to send with the images. This version of LM doesn't take images alone.";
 // #2794: the most text an agent's main chat takes. Its sends go through the Factory queue, which refuses longer
 // text (packages/core/src/factory/queue.ts text() and chatText()); an older host answers that with a code-less 503.
 // tests/agent-text-limit.test.tsx checks the value against queue.ts. Plain chats and branch streams take 100,000.
@@ -189,22 +242,27 @@ export function approvalContext(entries: Entry[], approval: Approval) {
 
 // What the card shows for an approval's arguments. A native CLI action's request carries the host's
 // redacted preview (the full command and directory, or the file and change), shown as written.
+// Another tool's arguments are the agent's own text: characters that can't be seen are written out.
 export function approvalText(approval: Approval, input: unknown) {
   const preview = (input as { preview?:unknown } | null)?.preview;
   return approval.capability === "native:" + approval.tool && typeof preview === "string" && preview
-    ? preview : JSON.stringify(input, null, 2);
+    ? preview : visibleText(JSON.stringify(input, null, 2) ?? "");
 }
 
 // Decisions a person must act on stay visible even inside an internal turn.
 const visibleKinds = new Set(["approval.requested", "approval.resolved", "question.asked", "question.answered", "question.cancelled"]);
 
+// A message that reached LM over MCP (task 884). The host makes this author; its name says whose connection it is.
+export const throughMcp = (author?: { kind: string; id?: string }) => author?.kind === "agent" && !!author.id?.startsWith("mcp:");
+
 // Events that never reach the chat store, decided by structured fields alone, never by text (#656):
 // - the host's internal flag (boolean true), except approvals and questions a person must act on;
 // - any ext.queue.* machine event, flagged or not;
 // - a message.user that a person didn't type: authored by an agent or the system (older hosts didn't flag these).
-export function isInternal(event: { kind: string; internal?: unknown; author?: { kind: string } }) {
+//   A person's own connection from outside LM is the exception (task 884): its messages show, under its name.
+export function isInternal(event: { kind: string; internal?: unknown; author?: { kind: string; id?: string } }) {
   if (event.kind.startsWith("ext.queue.")) return true;
-  if (event.kind === "message.user" && event.author?.kind !== "user") return true;
+  if (event.kind === "message.user" && event.author?.kind !== "user" && !throughMcp(event.author)) return true;
   return event.internal === true && !visibleKinds.has(event.kind);
 }
 

@@ -3,7 +3,7 @@
 // status, the remote-clients API and the host's POST /factory route. No ssh is run
 // here; the Docker sshd check is scripts/machines-test (see the doc).
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapabilityBroker, Ledger } from "@secondaxis/core";
@@ -18,11 +18,12 @@ import { configHosts, listHosts, writeHostBlock } from "../src/machines/sshConfi
 import { linkPaths, readStatus } from "../src/machines/link";
 import { localProjects, projectStatus, type Registration } from "../src/machines/projects";
 import { WebProxy } from "../src/machines/proxy";
-import { bunFor, bunTarget, parseProbe, stepFailure, unzipEntry } from "../src/machines/remote";
+import { bundledSource, bunFor, bunTarget, localCommit, parseProbe, stepFailure, unzipEntry } from "../src/machines/remote";
 import { factoryRoute, remoteClients } from "../src/machines/remoteClients";
 import { askpassEnv, classify, fingerprintOf, hostKeyChange, quote, replaceCommand, sshArgs } from "../src/machines/ssh";
 import { MachineStore } from "../src/machines/store";
 import { Machines } from "../src/machines/api";
+import { workspaceId } from "../src/agentStore";
 import { listProject, listRemoteProject, parseProcNet } from "../src/webService";
 
 const dirs: string[] = [];
@@ -347,6 +348,54 @@ test("the web app's project list keeps projects on saved machines beside local o
   expect(remoteProjectId("lab", "/home/me/demo")).not.toBe(remoteProjectId("lab2", "/home/me/demo"));
 });
 
+// Mode 000 stops everyone but root.
+const unreadable = process.getuid?.() === 0 ? [] : ["no permission"];
+for (const how of [...unreadable, "cut in half", "empty", "not a list"])
+  for (const broken of ["web/projects.json", "machines.json"])
+    test("a project list that can't be known is never written over: " + broken + ", " + how, () => {
+      const state = temp(), first = temp(), added = temp(), list = join(state, "web", "projects.json"), file = join(state, broken);
+      mkdirSync(join(state, "servers"));
+      writeFileSync(join(state, "servers", workspaceId(first) + ".json"), "{}");
+      writeFileSync(join(state, "machines.json"), JSON.stringify({ version: 1, machines: [{ id: "lab" }] }));
+      listProject(first, false, state);
+      listRemoteProject("demo — Lab", "lab", "/home/me/demo", state);
+      const good = readFileSync(file, "utf8"), saved = readFileSync(list, "utf8");
+      if (how === "no permission") chmodSync(file, 0);
+      else writeFileSync(file, how === "cut in half" ? good.slice(0, good.length / 2) : how === "empty" ? "" : "[]");
+      const bytes = () => { chmodSync(file, 0o600); const now = readFileSync(file, "utf8"); if (how === "no permission") chmodSync(file, 0); return now; };
+      const before = bytes();
+      const writes = [() => listProject(added, false, state), () => listProject(added, true, state),
+        // Adding a project on a machine doesn't read the saved machines.
+        ...(broken === "machines.json" ? [] : [() => listRemoteProject("new — Lab", "lab", "/home/me/new", state)])];
+      for (const write of writes) {
+        expect(write).toThrow(file);
+        expect(bytes()).toBe(before);
+        if (broken === "machines.json") expect(readFileSync(list, "utf8")).toBe(saved);
+      }
+      // Once the file is good again, nothing is missing.
+      chmodSync(file, 0o600);
+      writeFileSync(file, good);
+      listProject(added, false, state);
+      expect(Object.values(JSON.parse(readFileSync(list, "utf8")))).toEqual([first, added, { machine: "lab", path: "/home/me/demo" }]);
+    });
+
+test("a project list or saved machines that don't exist count as empty, and broken machines matter only to a list that names one", () => {
+  const state = temp(), a = temp(), b = temp(), list = () => JSON.parse(readFileSync(join(state, "web", "projects.json"), "utf8"));
+  mkdirSync(join(state, "servers"));
+  writeFileSync(join(state, "servers", workspaceId(a) + ".json"), "{}");
+  expect(existsSync(join(state, "web"))).toBe(false);
+  listProject(a, false, state);
+  expect(Object.values(list())).toEqual([a]);
+  writeFileSync(join(state, "machines.json"), "{");
+  listProject(b, false, state);
+  expect(Object.values(list())).toEqual([a, b]);
+  // No saved machines at all: a project on one has nothing to reach it.
+  rmSync(join(state, "machines.json"));
+  listRemoteProject("demo — Lab", "lab", "/home/me/demo", state);
+  listProject(a, false, state);
+  expect(Object.values(list())).toEqual([a]);
+});
+
 // ------------------------------------------------------------------ proxy
 
 test("the web proxy presents the remote UI's own Host and Origin, only for its own origin, and marks requests remote", async () => {
@@ -507,4 +556,20 @@ test("Linux listeners come from /proc/net, since lsof skips next dev's server pr
   expect([...parseProcNet(v4, 3410, false)]).toEqual([["16052", "127.0.0.1:3410"]]);
   expect([...parseProcNet(v6, 3410, true)]).toEqual([["14770", "[::1]:3410"]]);
   expect(parseProcNet(v4, 22, false).size).toBe(0);
+});
+
+// ------------------------------------------------------------------ LM.app's built-in LM
+
+test("setup installs the built-in LM's own commit from the sources it carries; a checkout or a plain folder has none", () => {
+  const root = temp(), commit = "a1".repeat(20);
+  expect(bundledSource(root)).toBeUndefined();
+  expect(() => localCommit(root)).toThrow("no commit to install");
+  // An install on an SSH machine has the marker but no sources, so it is no source for another machine.
+  writeFileSync(join(root, ".lm-commit"), commit + "\n");
+  expect(bundledSource(root)).toBeUndefined();
+  writeFileSync(join(root, "lm-source.tar"), "tar");
+  expect(bundledSource(root)).toEqual({ commit, tar: join(root, "lm-source.tar") });
+  expect(localCommit(root)).toBe(commit);
+  writeFileSync(join(root, ".lm-commit"), "not a commit\n");
+  expect(bundledSource(root)).toBeUndefined();
 });

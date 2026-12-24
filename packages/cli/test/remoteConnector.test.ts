@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunSpawn, COOLDOWN_MS, EXIT_REPLACED, EXIT_REPLACED_OLD_RELAY, RECONNECT_GRACE_MS, RemoteConnector, type ConnectorChild, type SpawnConnector } from "../src/remoteConnector";
-import { applyChildEnv, CHILD_ENV_KEEP, connectorEnv, connectorStatusPath, disableConnector, enableConnector, parsePublicValues, readConnectorConfig, readConnectorStatus, setConnectorEnabled, writeConnectorConfig, type PublicRemoteValues } from "../../remote/src/connectorConfig";
+import { applyChildEnv, CHILD_ENV_KEEP, connectorEnv, connectorStatusPath, disableConnector, enableConnector, parsePublicValues, readConnectorConfig, readConnectorStatus, setConnectorEnabled, startLocalRelay, stopLocalRelay, writeConnectorConfig, type PublicRemoteValues } from "../../remote/src/connectorConfig";
 
 // Fixtures live in one OS temp dir per run, removed after the file's tests.
 const scratchRoot = mkdtempSync(join(tmpdir(), "remote-connector-"));
@@ -311,6 +311,29 @@ test("status for local Settings: connector-status.json (0600, no secret or ids) 
   expect(readConnectorStatus(dir, { alive: () => true })).toMatchObject({ enabled: false, state: "error" });
 });
 
+test("the address for agents elsewhere: known while a relay that has one runs, also when another LM holds the connector", async () => {
+  const dir = setup(), up = (pid: number) => pid === 4242 || pid === 4343, url = "https://relay.example.com/mcp";
+  const shown = () => readConnectorStatus(dir, { alive: up }).mcpUrl;
+  const h = harness(dir, { alive: up });
+  h.sup.start();
+  await h.advance(0);
+  const child = h.spawned[0]!;
+  child.line(JSON.stringify({ event: "relay.open" }));
+  expect(shown()).toBeUndefined();
+  child.line(JSON.stringify({ event: "mcp.address", url }));
+  expect(shown()).toBe(url);
+  // A second LM on this machine writes the same file.
+  const other = harness(dir, { pid: 4343, alive: up });
+  other.sup.start();
+  await other.advance(0);
+  expect([readConnectorStatus(dir, { alive: up }).state, shown()]).toEqual(["locked", url]);
+  // A short loss keeps it. A relay without the address, such as an older one, ends it.
+  child.line(JSON.stringify({ event: "relay.closed", code: 1006 }));
+  expect(shown()).toBe(url);
+  child.line(JSON.stringify({ event: "relay.open" }));
+  expect(shown()).toBeUndefined();
+});
+
 test("Settings switch: public values are validated (wss, Google client id, the same rules as connector.json); on writes this workspace in", () => {
   const dir = scratch();
   const published = { version: 1, ...values };
@@ -383,4 +406,115 @@ test("the child scrubs its own env before loading the connector: only the allowl
   const child = readFileSync(join(import.meta.dir, "../src/remoteConnectorChild.ts"), "utf8");
   expect(child.indexOf("applyChildEnv(process.env, config, dir)")).toBeGreaterThan(-1);
   expect(child.indexOf("applyChildEnv(process.env, config, dir)")).toBeLessThan(child.indexOf('await import("../../remote/src/connector-main")'));
+});
+
+// Task 332: with a local relay in the settings, LM runs the relay too.
+const local = { publicUrl: "https://lm.example.test", googleClientId: values.googleClientId, ownerEmail: "o@example.com" };
+const entries = (h: ReturnType<typeof harness>) => h.spawned.map((s) => s.cmd[1]!.split("/").pop());
+const up = JSON.stringify({ event: "relay.start" }), open = JSON.stringify({ event: "relay.open" });
+
+test("local relay: the relay starts first, the connector only once it listens; both have the minimal env and one lock", async () => {
+  const dir = setup({ enabled: false });
+  startLocalRelay(WS, local, dir);
+  const h = harness(dir);
+  h.sup.start();
+  await h.advance(20_000);
+  expect(entries(h)).toEqual(["remoteRelayChild.ts"]);
+  expect(h.sup.status()).toMatchObject({ state: "starting", detail: "Building the page and starting the relay on this machine." });
+  h.spawned[0]!.line(up);
+  h.spawned[0]!.line(up);
+  expect(entries(h)).toEqual(["remoteRelayChild.ts", "remoteConnectorChild.ts"]);
+  for (const s of h.spawned) { expect(s.cmd[2]).toBe(dir); expect(s.env).toEqual({ HOME: "/home/o", PATH: "/usr/bin", USER: "o", TMPDIR: "/t" }); }
+  h.spawned[1]!.line(open);
+  expect([h.sup.status().state, h.lock()?.pid]).toEqual(["connected", 4242]);
+  // Another LM on this machine starts neither.
+  const other = harness(dir, { pid: 4343, alive: (pid) => pid === 4242 });
+  other.sup.start();
+  await other.advance(20_000);
+  expect([other.spawned.length, other.sup.status().state]).toEqual([0, "locked"]);
+});
+
+test("local relay: a relay that can't start says why and is retried with backoff; one that dies later is restarted without touching the connector", async () => {
+  const dir = setup({ enabled: false });
+  startLocalRelay(WS, local, dir);
+  const h = harness(dir);
+  h.sup.start();
+  h.spawned[0]!.line("relay: refusing to start: port 8787 is already in use");
+  h.spawned[0]!.child.exit(1);
+  await h.advance(0);
+  expect(h.sup.status()).toMatchObject({ state: "restarting", detail: "The relay on this machine stopped: port 8787 is already in use. Restarting it." });
+  await h.advance(999);
+  expect(h.spawned).toHaveLength(1);
+  await h.advance(1);
+  h.spawned[1]!.child.exit(1);
+  await h.advance(0);
+  await h.advance(1999);
+  expect(h.spawned).toHaveLength(2);
+  await h.advance(1);
+  h.spawned[2]!.line(up);
+  h.spawned[3]!.line(open);
+  expect(entries(h)).toEqual(["remoteRelayChild.ts", "remoteRelayChild.ts", "remoteRelayChild.ts", "remoteConnectorChild.ts"]);
+  await h.advance(61_000);
+  h.spawned[2]!.child.exit(137);
+  h.spawned[3]!.line(JSON.stringify({ event: "relay.closed" }));
+  await h.advance(0);
+  expect(h.sup.status().state).toBe("restarting");
+  await h.advance(1000);
+  expect(entries(h).slice(4)).toEqual(["remoteRelayChild.ts"]);
+  h.spawned[4]!.line(up);
+  h.spawned[3]!.line(open);
+  expect([h.spawned.length, h.spawned[3]!.child.signals, h.sup.status().state]).toEqual([5, [], "connected"]);
+  // Only the connector crashes: the relay stays.
+  h.spawned[3]!.child.exit(1);
+  await h.advance(0);
+  await h.advance(1000);
+  expect([entries(h).at(-1), h.spawned[4]!.child.signals]).toEqual(["remoteConnectorChild.ts", []]);
+});
+
+test("local relay: stop, off, a settings change and LM stopping end both; stop goes back to the hosted connector alone", async () => {
+  const dir = setup();
+  startLocalRelay(WS, local, dir);
+  const h = harness(dir);
+  h.sup.start();
+  h.spawned[0]!.line(up);
+  h.spawned[1]!.line(open);
+  // A new port: both end, and the new relay waits for the old one to let go of its port.
+  startLocalRelay(WS, { ...local, port: 9001 }, dir);
+  await h.advance(5000);
+  expect(h.spawned.map((s) => s.child.signals)).toEqual([["SIGTERM"], ["SIGTERM"]]);
+  h.spawned[1]!.child.exit(0);
+  await h.advance(1);
+  expect(h.spawned).toHaveLength(2);
+  h.spawned[0]!.child.exit(0);
+  await h.advance(1);
+  expect(entries(h).slice(2)).toEqual(["remoteRelayChild.ts"]);
+  h.spawned[2]!.line(up);
+  h.spawned[3]!.line(open);
+  // `lm remote local stop`: the hosted settings from before, so one connector and no relay.
+  stopLocalRelay(dir);
+  await h.advance(5000);
+  for (const s of h.spawned.slice(2)) { expect(s.child.signals).toEqual(["SIGTERM"]); s.child.exit(0); }
+  await h.advance(1);
+  expect(entries(h).slice(4)).toEqual(["remoteConnectorChild.ts"]);
+  h.spawned[4]!.line(open);
+  // On again, then off: neither runs and the lock is free.
+  startLocalRelay(WS, local, dir);
+  await h.advance(5000);
+  h.spawned[4]!.child.exit(0);
+  await h.advance(1);
+  h.spawned[5]!.line(up);
+  disableConnector(dir);
+  await h.advance(5000);
+  expect([h.spawned[5]!.child.signals, h.spawned[6]!.child.signals, h.sup.status().state, h.lock()]).toEqual([["SIGTERM"], ["SIGTERM"], "off", null]);
+  // LM stops while the relay is still building the page.
+  const dir2 = setup({ enabled: false });
+  startLocalRelay(WS, local, dir2);
+  const g = harness(dir2);
+  g.sup.start();
+  const stopped = g.sup.stop();
+  expect(g.spawned[0]!.child.signals).toEqual(["SIGTERM"]);
+  g.spawned[0]!.child.exit(0);
+  await stopped;
+  await g.advance(120_000);
+  expect([g.spawned.length, g.lock()]).toEqual([1, null]);
 });

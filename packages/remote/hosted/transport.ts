@@ -3,12 +3,17 @@
 // as locally. Each body goes to the relay unchanged, plus the chosen workspace as `project`.
 //   owner (and before the mode is known): the relay answers with the connector's lib/bridge.ts result,
 //     byte for byte, including the events NDJSON stream.
-//   member: the existing member path answers host JSON, so ./client.ts turns it into the UI's shapes.
+//   member: agent chats and their Claude sign-in (CHAT below) are bridge results too and pass through the same way. Settings and the Queue
+//     answer host JSON, so ./client.ts turns that into the UI's shapes.
 //   projects: answered here from the relay's GET /v1/session workspace, never relayed.
 import { expiresAt, HostError, relay, renew, setToken, token } from "./auth";
 import { member } from "./client";
 
 export const hosted = true;
+/** A teammate's chat ops, the message board and their own Sign in with Claude (packages/remote/src/policy.ts
+ *  MEMBER_CHAT_OPS; the connector runs them through the bridge). */
+const CHAT = new Set<unknown>(["directory", "detail", "events", "send", "queued", "unsend", "answer", "resolve", "message-board",
+  "usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel"]);
 // The hosted transport's ceiling on one message's attachments, per file and per message, in decoded bytes
 // (#2700's composer reads it; lib/transport.ts has null). The relay refuses a request body over 28 MiB
 // (packages/remote/src/wire.ts MAX_BODY): 20 MiB as base64, 100k characters of worst-case escaped text and
@@ -45,6 +50,8 @@ export const account = {
 const losers = new Set<() => void>();
 export function onOwnerLost(l: () => void) { losers.add(l); return () => { losers.delete(l); }; }
 function ownerLost() { if (lost) return; lost = true; for (const l of losers) l(); }
+// A teammate the host no longer knows (removed) goes back to the entry, which offers the code form.
+const unpaired = (e: unknown) => { if (mode === "member" && e instanceof HostError && e.code === "enrollment_required") ownerLost(); };
 // A 403 in owner mode can be an ordinary refusal (a viewer session, an owner-only control) or the
 // end of owner access. Ask `session` quietly; only a non-owner answer goes back to the gate.
 let verifying: Promise<void> | null = null;
@@ -69,7 +76,7 @@ function watch(res: Response): Response {
     try {
       const f = JSON.parse(line) as { type?: string; code?: string };
       if (f.type !== "error") return;
-      if (f.code === "owner_revoked") ownerLost();
+      if (f.code === "owner_revoked" || f.code === "membership_ended") ownerLost();
       else if (f.code === "session_expired") void renew();
     } catch { /* not a frame */ }
   };
@@ -86,8 +93,15 @@ const json = (value: unknown) => new Response(JSON.stringify(value), { headers: 
 export async function request(params: Params, signal?: AbortSignal): Promise<Response> {
   if (params.op === "projects") return json(workspace ? [workspace] : []);
   const body = { ...params, project: params.project ?? workspace?.id };
-  if (mode === "member") return json(await member(body, signal));
-  if (mode === "owner" && lost) throw new HostError(403, "Owner access ended. Checking your access…", "owner_lost");
+  // The code form also shows before anyone knows this account's mode; it always pairs a teammate, never an owner.
+  if (params.op === "sign-in" && mode !== "owner") return json(await member(body, signal));
+  if (mode && lost) throw new HostError(403, "Your access ended. Checking it again…", "owner_lost");
+  if (mode === "member" && !CHAT.has(params.op)) {
+    try {
+      const answer = await member(body, signal);
+      return json(params.op === "session" ? { ...answer, project: workspace?.id } : answer);
+    } catch (e) { unpaired(e); throw e; }
+  }
   // A token about to expire (a stream that ended at exp, a long-open tab) is renewed silently first.
   // Only a renewal that fails on an expired token signs out.
   const kept = token();
@@ -101,6 +115,7 @@ export async function request(params: Params, signal?: AbortSignal): Promise<Res
   } catch (e) {
     // A reconnect (or any owner request) that is no longer owner goes back to the gate.
     if (mode === "owner" && e instanceof HostError && e.status === 403) verify();
+    unpaired(e);
     throw e;
   }
 }

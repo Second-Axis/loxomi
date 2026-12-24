@@ -2,20 +2,27 @@
 //
 //   bun scripts/build.ts             app files in build/app (run them with `npx electron build/app`)
 //   bun scripts/build.ts --package   also out/LM-darwin-<arch>/LM.app and out/LM-<version>-<arch>.dmg
+//   bun scripts/build.ts --release   the same, for other people's Macs: it knows no checkout
 //
-// Options: --lm-root <dir>   the LM checkout the app's hosts run (default: this repository's main checkout)
+// Every LM.app has LM built in (bundle-lm.ts): the host code of this commit, its packages and Bun.
+// An app from --package still runs its hosts from this repository's main checkout, as `lm` does in a
+// terminal, until Settings says otherwise. An app from --release runs the built-in LM.
+//
+// Options: --lm-root <dir>   the LM checkout a --package app's hosts run (default: this repository's main checkout)
 //          --working-tree    build the web app from uncommitted files too (default: the committed HEAD)
 //          --reuse-web       keep the web app from the last build (only the shell changed)
 //
 // The web app is built in a scratch copy under build/, never in apps/factory-ui, so a running
 // `next dev` or `lm web start` there is untouched. Nothing is signed with a developer identity,
 // notarized or uploaded: the bundle gets an ad-hoc signature so macOS runs it on this Mac.
-// LM.app/Contents/Resources carries LICENSE, LICENSE.electron.txt, LICENSES.chromium.html and
-// THIRD_PARTY_NOTICES.txt (scripts/notices.ts), so the .dmg has them too.
+// LM.app/Contents/Resources carries LICENSE, LICENSE.electron.txt, LICENSES.chromium.html, LICENSES.bun.txt
+// and THIRD_PARTY_NOTICES.txt (scripts/notices.ts), so the .dmg has them too.
 import { $ } from "bun";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { forbiddenIn, thirdPartyNotices } from "./notices";
+import { BUN, bundleLm } from "./bundle-lm";
+import { thirdPartyNotices } from "./notices";
+import { buildWeb, noForbidden } from "./web";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(name);
@@ -31,13 +38,17 @@ const outDir = join(desktop, "out");
 const pkg = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8"));
 const electronVersion = JSON.parse(readFileSync(join(desktop, "node_modules", "electron", "package.json"), "utf8")).version;
 const arch = process.arch === "arm64" ? "arm64" : "x64";
+const release = flag("--release");
+/** Electron 44 and later need macOS 13 (electron docs/breaking-changes.md), and so does Bun (its installation docs). */
+const MIN_MACOS = "13.0";
 
 const step = (text: string) => console.log("\n▸ " + text);
 
-// The checkout hosts run from: the main worktree of this repository, so an app built in a linked
-// worktree still runs the owner's usual `lm` code.
+// The checkout a --package app's hosts run from: the main worktree of this repository, so an app built in
+// a linked worktree still runs the owner's usual `lm` code. A release app has none, and no path of this Mac.
 const commonDir = (await $`git -C ${repo} rev-parse --path-format=absolute --git-common-dir`.text()).trim();
-const lmRoot = resolve(value("--lm-root") ?? dirname(commonDir));
+if (release && value("--lm-root")) throw new Error("A --release app runs its built-in LM. Leave out --lm-root.");
+const lmRoot = release ? undefined : resolve(value("--lm-root") ?? dirname(commonDir));
 const commit = (await $`git -C ${repo} rev-parse HEAD`.text()).trim();
 const dirty = (await $`git -C ${repo} status --porcelain -- apps/factory-ui apps/desktop`.text()).trim() !== "";
 
@@ -52,39 +63,12 @@ mkdirSync(join(appDir, "dist", "home"), { recursive: true });
 // ---------------------------------------------------------------- web app (Next standalone)
 const webOut = join(buildDir, "web");
 if (flag("--reuse-web") && existsSync(join(webOut, "server.js"))) step("Reusing the web app built before (--reuse-web)");
-else await buildWeb();
-// sharp's libvips is LGPL-3.0-or-later, which LM's license can't carry (next.config.mjs keeps it out).
-const forbidden = forbiddenIn(webOut);
-if (forbidden.length) throw new Error("The web app must not ship sharp or libvips. Found: " + forbidden.join(", "));
+else {
+  step("Building the web app (" + (flag("--working-tree") ? "working tree" : "commit " + commit.slice(0, 10)) + ")");
+  await buildWeb({ repo, copy: uiCopy, out: webOut, workingTree: flag("--working-tree") });
+}
+noForbidden(webOut);
 cpSync(webOut, join(appDir, "web"), { recursive: true });
-
-async function buildWeb() {
-step("Building the web app (" + (flag("--working-tree") ? "working tree" : "commit " + commit.slice(0, 10)) + ")");
-rmSync(uiCopy, { recursive: true, force: true });
-mkdirSync(uiCopy, { recursive: true });
-if (flag("--working-tree")) {
-  for (const name of readdirSync(ui)) {
-    if ([".next", "node_modules", "tests", "next-env.d.ts"].includes(name) || name.startsWith(".env") || name.endsWith(".tsbuildinfo")) continue;
-    cpSync(join(ui, name), join(uiCopy, name), { recursive: true });
-  }
-} else {
-  await $`git -C ${repo} archive --format=tar HEAD apps/factory-ui | tar -x -C ${uiCopy} --strip-components=2 --exclude=apps/factory-ui/tests`;
-}
-// APFS clone: instant and takes no extra space. The copy's own dependencies, so file tracing stays inside it.
-await $`cp -cR ${join(ui, "node_modules")} ${join(uiCopy, "node_modules")}`;
-await $`./node_modules/.bin/next build --webpack`.cwd(uiCopy).env({
-  PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NEXT_TELEMETRY_DISABLED: "1", FACTORY_STANDALONE: "1",
-  ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
-});
-const standalone = join(uiCopy, ".next", "standalone");
-if (!existsSync(join(standalone, "server.js"))) throw new Error("next build gave no standalone server.js");
-rmSync(webOut, { recursive: true, force: true });
-cpSync(standalone, webOut, { recursive: true, verbatimSymlinks: false, dereference: true });
-cpSync(join(uiCopy, ".next", "static"), join(webOut, ".next", "static"), { recursive: true });
-cpSync(join(uiCopy, "public"), join(webOut, "public"), { recursive: true });
-// Never ship env files or a project list from the build machine.
-for (const name of readdirSync(webOut)) if (name.startsWith(".env")) rmSync(join(webOut, name));
-}
 
 // ---------------------------------------------------------------- the shell
 step("Bundling the desktop shell");
@@ -107,28 +91,34 @@ writeFileSync(join(appDir, "package.json"), JSON.stringify({
 // The license requires its notice in every copy, and package.json points at this file.
 cpSync(join(repo, "LICENSE"), join(appDir, "LICENSE"));
 
-// Notices for LM.app/Contents/Resources: LM's license, Electron's, Chromium's, and the web app's
-// packages (texts from the full install the web app was built from; tracing drops license files).
+// ---------------------------------------------------------------- the built-in LM
+step("Bundling LM " + commit.slice(0, 10) + " and Bun " + BUN.version);
+const lm = await bundleLm({ repo, commit, out: join(buildDir, "lm"), cache: join(buildDir, "cache"), arch, ui: uiCopy });
+console.log(`  ${lm.id}: ${lm.packages.length} packages`);
+
+// Notices for LM.app/Contents/Resources: LM's license, Electron's, Chromium's, Bun's, and the packages of
+// the built-in LM and the web app (texts from the full install it was built from; tracing drops license files).
 const noticesDir = join(buildDir, "notices");
 rmSync(noticesDir, { recursive: true, force: true });
 mkdirSync(noticesDir);
 if (!existsSync(join(uiCopy, "node_modules"))) throw new Error("No web app install at " + uiCopy + " to read licenses from. Build without --reuse-web.");
-const notices = thirdPartyNotices(webOut, uiCopy);
+const notices = thirdPartyNotices(webOut, uiCopy, lm.packages);
 writeFileSync(join(noticesDir, "THIRD_PARTY_NOTICES.txt"), notices.text);
 cpSync(join(repo, "LICENSE"), join(noticesDir, "LICENSE"));
 const electronDist = join(desktop, "node_modules", "electron", "dist");
 cpSync(join(electronDist, "LICENSE"), join(noticesDir, "LICENSE.electron.txt"));
 cpSync(join(electronDist, "LICENSES.chromium.html"), join(noticesDir, "LICENSES.chromium.html"));
+cpSync(join(desktop, "licenses", `bun-${BUN.version}.txt`), join(noticesDir, "LICENSES.bun.txt"));
 const noticeFiles = readdirSync(noticesDir).sort().map(name => join(noticesDir, name));
 console.log(`  notices: ${notices.shipped.length} server packages, ${notices.vendored.length} vendored by Next, ` +
-  `${notices.bundled.length} compiled into the web app`);
+  `${notices.bundled.length} compiled into the web app, ${lm.packages.length} in the built-in LM`);
 writeFileSync(join(appDir, "build-info.json"), JSON.stringify({
-  lmRoot, commit: commit + (dirty ? "-dirty" : ""), builtAt: new Date().toISOString(), version: pkg.version,
+  ...(lmRoot ? { lmRoot } : {}), commit: commit + (dirty ? "-dirty" : ""), builtAt: new Date().toISOString(), version: pkg.version,
 }, null, 2) + "\n");
 console.log("  app files: " + appDir);
-console.log("  hosts run the LM checkout at " + lmRoot);
+console.log("  hosts run " + (lmRoot ? "the LM checkout at " + lmRoot : "the built-in LM"));
 
-if (!flag("--package")) process.exit(0);
+if (!flag("--package") && !release) process.exit(0);
 
 // ---------------------------------------------------------------- LM.app and the .dmg
 step("Making the icon");
@@ -151,7 +141,7 @@ const [bundleDir] = await packager({
   extraResource: noticeFiles,
   appCopyright: "Copyright © 2026 Aakash Bhatnagar",
   extendInfo: {
-    LSMinimumSystemVersion: "12.0",
+    LSMinimumSystemVersion: MIN_MACOS,
     NSHumanReadableCopyright: "Copyright © 2026 Aakash Bhatnagar",
     // Folders dropped on the Dock icon open as projects (app "open-file").
     CFBundleDocumentTypes: [{ CFBundleTypeName: "Folder", CFBundleTypeRole: "Viewer", LSHandlerRank: "Alternate",
@@ -161,9 +151,14 @@ const [bundleDir] = await packager({
 const appPath = join(bundleDir!, "LM.app");
 for (const file of noticeFiles)
   if (!existsSync(join(appPath, "Contents", "Resources", basename(file)))) throw new Error("LM.app is missing " + basename(file));
+// Copied after packaging, so its links stay links.
+const shipped = join(appPath, "Contents", "Resources", "lm");
+await $`ditto ${lm.dir} ${shipped}`;
 step("Ad-hoc signing (this Mac only; not notarized)");
 await $`codesign --force --deep --sign - ${appPath}`;
 await $`codesign --verify --deep --strict ${appPath}`;
+// Bun keeps the signature of its own release: macOS ties the Keychain items LM's host makes to it.
+await $`codesign --verify --strict -R ${'=anchor apple generic and certificate leaf[subject.OU] = "7FRXF46ZSN"'} ${join(shipped, "bin", "bun")}`;
 
 step("Making the disk image");
 const dmgStage = join(buildDir, "dmg");

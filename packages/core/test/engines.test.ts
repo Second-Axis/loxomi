@@ -19,6 +19,7 @@ import {
   type Attempt,
   type ToolDef,
 } from "../src";
+import { speaking } from "./speaking";
 
 const user = { kind: "user", id: "u" } as const;
 const accounts: Account[] = [
@@ -26,7 +27,7 @@ const accounts: Account[] = [
   { name: "beta", provider: "claude", tags: ["home"] },
   { name: "codex", provider: "codex", tags: ["work"] },
 ];
-function setup(run: Adapter["run"], route: Routing = { preferred: "claude" }, tools: ToolDef[] = []) {
+function setup(run: Adapter["run"], route: Routing = { preferred: "claude" }, tools: ToolDef[] = [], wrap = speaking) {
   const ledger = new Ledger(),
     id = ledger.createSession();
   const state = new Map<string, Limits>();
@@ -48,7 +49,7 @@ function setup(run: Adapter["run"], route: Routing = { preferred: "claude" }, to
     owner: "u",
     pool,
     route,
-    adapters: { claude: adapter, codex: adapter },
+    adapters: { claude: wrap(adapter), codex: wrap(adapter) },
     cwd: "/tmp",
   });
   const loop = new AgentLoop({
@@ -122,7 +123,7 @@ describe("Auto subscriptions", () => {
       const { loop, attempts, ledger, id } = setup(async (t) => {
         t.model?.("working-model", "selected");
         const context = contexts[attempts.length - 1]!;
-        t.usage({ inputTokens: context, cachedInputTokens: 0, outputTokens: 0, context, window: 100 });
+        t.usage({ inputTokens: context, cachedInputTokens: 0, outputTokens: 1, context, window: 100 });
         if (attempts.length === 2) loop.steer(user, "correction");
         return ok;
       }, { preferred });
@@ -271,6 +272,60 @@ describe("Auto subscriptions", () => {
   });
 });
 
+describe("a turn without any model output", () => {
+  const raw = (adapter: Adapter) => adapter;
+  test("runs once more in a fresh native session, and the message is answered once", async () => {
+    const { loop, attempts, ledger, id } = setup(async (t) => {
+      if (attempts.length === 2) return ok; // the resumed session closes at once
+      t.text("answer " + attempts.length);
+      return { outcome: "end", session: attempts.length === 1 ? "native" : "fresh" };
+    }, undefined, [], raw);
+    await loop.runTurn(user, "first");
+    const result = await loop.runTurn(user, "do the second thing");
+    expect(result).toMatchObject({ text: "answer 3", stopReason: "end" });
+    expect(attempts.map((t) => t.resume)).toEqual([undefined, "native", undefined]);
+    expect(attempts[2]!.account.name).toBe(attempts[1]!.account.name);
+    expect(attempts[2]!.prompt).toContain("do the second thing");
+    expect(attempts[2]!.prompt).toContain("answer 1");
+    const events = ledger.events(id);
+    expect(events.filter((e) => e.kind === "message.user").map((e) => e.payload)).toEqual(["first", "do the second thing"]);
+    expect(events.filter((e) => e.kind === "turn.completed")).toHaveLength(2);
+    expect(events.filter((e) => e.kind === "ext.engine.started").map((e) => (e.payload as { reason: string }).reason))
+      .toEqual(["selection", "selection", "no model output"]);
+    await loop.runTurn(user, "third");
+    expect(attempts[3]!.resume).toBe("fresh");
+  });
+  test("fails with its reason after one retry, and the next message starts a fresh session", async () => {
+    const { loop, attempts } = setup(async (t) => {
+      if (attempts.length > 3) t.text("back");
+      return ok;
+    }, undefined, [], raw);
+    attempts.push({} as Attempt); // so the numbers below count from the second turn on
+    await expect(loop.runTurn(user, "hello")).rejects.toMatchObject({ code: "no_output", message: expect.stringContaining("no output") });
+    expect(attempts).toHaveLength(3);
+    expect((await loop.runTurn(user, "hello again")).text).toBe("back");
+    expect(attempts).toHaveLength(4);
+    expect(attempts[3]!.resume).toBeUndefined();
+  });
+  const work: Record<string, (t: Attempt) => unknown> = {
+    "an LM tool call": (t) => t.call({ id: "c", tool: "note", input: {} }),
+    "one of the CLI's own tools": (t) => t.nativeTools!.trace("c", "claude.Bash", "started", "Send the mail"),
+    "a reply": (t) => t.text("done"),
+    "output tokens and nothing else": (t) => t.usage({ context: 9, window: 100, inputTokens: 9, outputTokens: 1, cachedInputTokens: 0 }),
+  };
+  for (const [name, act] of Object.entries(work))
+    test("is never assumed after " + name + ": that turn runs once", async () => {
+      const { engine, attempts, ledger, id } = setup(async (t) => { await act(t); return ok; }, undefined, [], raw);
+      ledger.append(id, { kind: "message.user", author: user, payload: "send the mail" });
+      const result = await engine.run({
+        ledger, sessionId: id, author: user, agent: { kind: "agent", id: "runner" }, instructions: [], tools: [],
+        nativeTools: { confirm: async () => false, trace() {} },
+        call: async () => "sent", steering: () => [], signal: new AbortController().signal,
+      });
+      expect(result.stopReason).toBe("end");
+      expect(attempts).toHaveLength(1);
+    });
+});
 test("sender checks precede ledger writes and also guard steering", async () => {
   const { loop, ledger, id } = setup(async () => ok);
   const guest = { kind: "user", id: "viewer" } as const;
@@ -323,6 +378,32 @@ test("a job that moves to another account hands over only its own history, also 
   expect(moved.prompt).not.toContain("secret garden");
   expect(moved.prompt).not.toContain('"task":7');
 });
+test("a turn whose host was killed goes on in the native session it had begun, and a stale one is never used", async () => {
+  let session = "native-1", killed = true;
+  const { loop, ledger, id, attempts } = setup(async (turn) => {
+    turn.nativeSession?.(session);
+    turn.nativeSession?.(session);
+    // The host dies here: nothing closes the turn on the ledger.
+    if (killed) return new Promise<never>(() => {});
+    return { outcome: "end", session };
+  });
+  void loop.runTurn(user, "long work");
+  while (!ledger.events(id).some((e) => e.kind === "ext.engine.session")) await Bun.sleep(1);
+  expect(ledger.events(id).filter((e) => e.kind === "ext.engine.session")).toHaveLength(1);
+  expect(ledger.events(id).some((e) => e.kind === "ext.engine.saved")).toBe(false);
+  killed = false;
+  const next = setup(async (turn) => { attempts.push(turn); turn.nativeSession?.(session); return { outcome: "end", session }; });
+  const after = new AgentLoop({ provider: next.engine, ledger, sessionId: id, tools: [], agent: { kind: "agent", id: "runner" },
+    broker: new CapabilityBroker(), workspaces: new WorkspaceManager("none", async () => new LocalWorkspace("/tmp")) });
+  await after.runTurn(user, "go on");
+  expect(attempts.at(-1)!.resume).toBe("native-1");
+  // A turn that ended is bound by what it saved, never by what it only began.
+  session = "native-2";
+  await after.runTurn(user, "more");
+  await after.runTurn(user, "and more");
+  expect(attempts.slice(-2).map((t) => t.resume)).toEqual(["native-1", "native-2"]);
+});
+
 test("a missing native session can recover verbatim instructions omitted from the handoff", async () => {
   let old = "";
   const { loop, attempts } = setup(async (t) => {
@@ -438,7 +519,7 @@ describe("tool list changes across a restart", () => {
     const pool: Pool = { accounts: async () => accounts, limits: () => undefined, record: () => {} };
     const loopWith = (tools: ToolDef[], run: Adapter["run"]) => new AgentLoop({
       provider: new AutoEngine({ owner: "u", pool, route: { preferred }, cwd: "/tmp",
-        adapters: { claude: { run: (t) => (attempts.push(t), run(t)) }, codex: { run: (t) => (attempts.push(t), run(t)) } } }),
+        adapters: { claude: speaking({ run: (t) => (attempts.push(t), run(t)) }), codex: speaking({ run: (t) => (attempts.push(t), run(t)) }) } }),
       ledger, sessionId: id, tools, agent: { kind: "agent", id: "orchestrator" }, broker: new CapabilityBroker(),
       workspaces: new WorkspaceManager("none", async () => new LocalWorkspace("/tmp")),
     });
@@ -484,7 +565,7 @@ test("native benchmarks use the CLI's own coding tools, preserve Queue calls and
     provider: new AutoEngine({
       owner: user.id, cwd: "/tmp", benchmark, route: { preferred: "codex" },
       pool: { accounts: async () => [account], limits: () => undefined, record() {} },
-      adapters: { codex: adapter, claude: adapter },
+      adapters: { codex: speaking(adapter), claude: speaking(adapter) },
     }),
     nativeTools: () => true,
     workspaces: new WorkspaceManager("none", async () => { throw Error("unexpected LM execution"); }),
@@ -498,6 +579,8 @@ test("native benchmarks use the CLI's own coding tools, preserve Queue calls and
   await run(false);
   expect(seen.map(t => t.resume)).toEqual([undefined, undefined, "native", undefined]);
   expect(seen.map(t => !!t.nativeTools?.benchmark)).toEqual([false, true, true, false]);
+  // The agent is named to its engine, the same in each turn, so its shells may stop what they started before (task 504).
+  expect(seen.map(t => t.nativeTools?.job)).toEqual(Array(4).fill(sessionId));
   expect(seen[1]!.tools.map(t => t.name)).toEqual(["factory_task", "recall_session"]);
   account.provider = "claude";
   await run(true);
@@ -528,7 +611,7 @@ test("native permission handling stays with personal coding turns and cannot lea
   } };
   const provider = new AutoEngine({ owner:user.id, cwd:"/tmp", route:{preferred:"claude"},
     pool:{accounts:async () => [{provider:"claude",name:account,tags:[]}],limits:()=>undefined,record(){}},
-    adapters:{claude:adapter,codex:adapter}, members:()=>true, accepts:()=>true });
+    adapters:{claude:speaking(adapter),codex:speaking(adapter)}, members:()=>true, accepts:()=>true });
   const loop = new AgentLoop({
     ledger, sessionId, broker, owner:user, agent:{kind:"agent",id:"worker"}, provider,
     workspaces:new WorkspaceManager("none",async () => { throw Error("unexpected LM execution"); }),
@@ -575,7 +658,7 @@ for (const provider of ["claude", "codex"] as const)
     } };
     const engine = new AutoEngine({ owner: user.id, cwd: "/tmp", route: { preferred: provider },
       pool: { accounts: async () => [{ provider, name: "personal", tags: [] }], limits: () => undefined, record() {} },
-      adapters: { claude: adapter, codex: adapter }, members: () => true, accepts: () => true });
+      adapters: { claude: speaking(adapter), codex: speaking(adapter) }, members: () => true, accepts: () => true });
     const loop = new AgentLoop({
       ledger, sessionId, broker: new CapabilityBroker(), owner: user, agent: { kind: "agent", id: "orchestrator" }, provider: engine,
       workspaces: new WorkspaceManager("none", async () => { throw Error("unexpected LM execution"); }),
@@ -599,6 +682,39 @@ for (const provider of ["claude", "codex"] as const)
     ledger.close();
   });
 
+test("work someone else started runs apart, and their words reach the owner's next turn only as history", async () => {
+  const { engine, ledger, id, attempts } = setup(async (t) => ({ outcome: "end", session: t.apart ? "theirs" : "owners" }));
+  let others = false;
+  const loop = new AgentLoop({
+    systemBlocks: ["MY-SKILLS"], othersBlocks: ["PROJECT-SKILLS"],
+    provider: engine, ledger, sessionId: id, tools: [], agent: { kind: "agent", id: "runner" }, owner: user, nativeTools: () => true, othersWork: () => others,
+    broker: new CapabilityBroker(), workspaces: new WorkspaceManager("none", async () => new LocalWorkspace("/tmp")),
+  });
+  await loop.runTurn(user, "mine");
+  others = true; // the owner's word on a teammate's task
+  await loop.runTurn(user, "look at @/secret");
+  await loop.runTurn(user, "and again");
+  others = false;
+  await loop.runTurn(user, "now mine");
+  expect(attempts.map((a) => [a.apart, !!a.nativeTools, a.resume])).toEqual([[undefined, true, undefined], [true, false, undefined], [true, false, "theirs"], [undefined, true, undefined]]);
+  expect(attempts.map((a) => [a.instructions.includes("MY-SKILLS"), a.instructions.includes("PROJECT-SKILLS")])).toEqual([[true, false], [false, true], [false, true], [true, false]]);
+  const last = attempts[3]!;
+  expect(last.prompt.slice(0, last.prelude)).toContain("look at @/secret");
+  expect(last.prompt.slice(last.prelude)).toBe('["user","u","now mine"]');
+});
+test("work for a teammate is apart whether or not the loop says so, and the owner's is not", async () => {
+  const { pool, ledger, id } = setup(async () => ok), attempts: Attempt[] = [];
+  const adapter: Adapter = { async run(t) { attempts.push(t); t.text("done"); return ok; } };
+  const engine = new AutoEngine({ owner: "u", pool, route: { preferred: "claude" }, adapters: { claude: adapter, codex: adapter }, cwd: "/tmp", members: () => true, accepts: () => true });
+  for (const author of [user, { kind: "user", id: "mate" } as const, { kind: "agent", id: "lead" } as const]) {
+    ledger.append(id, { kind: "message.user", author, payload: "hi" });
+    await engine.run({ sessionId: id, ledger, author, agent: { kind: "agent", id: "runner" }, signal: AbortSignal.timeout(5000), instructions: [], tools: [],
+      ...(author.kind === "agent" ? { initiator: user } : {}), call: async () => "ok", steering: () => [] } as never);
+  }
+  expect(attempts.map((a) => [a.initiator?.id, a.apart])).toEqual([["u", undefined], ["mate", true], ["u", undefined]]);
+  // Another agent's message is nobody's own words, on the owner's turn either.
+  expect(attempts[2]!.prelude).toBe(attempts[2]!.prompt.length);
+});
 test("active session learns about peer and owner input before the next tool result", async () => {
   let notices = 0, consumed = 0;
   const { loop, attempts } = setup(async turn => {
@@ -610,8 +726,8 @@ test("active session learns about peer and owner input before the next tool resu
     expect(notices).toBe(2);
     expect(consumed).toBe(0);
     const first = turn.previewSteering!()!;
-    expect(first.text).toContain("peer");
-    expect(first.text).toContain("owner");
+    expect(first.text.slice(0, first.prelude)).toContain("peer");
+    expect(first.text.slice(first.prelude)).toBe('["user","u","owner"]');
     first.accept();
     expect(consumed).toBe(1);
     off();
@@ -633,7 +749,7 @@ test("an agent works under the same project rules on either CLI, and an edit rea
   const adapter: Adapter = { async run(t) { seen.push(t); return ok; } };
   const run = async (sessionId: string, only: "claude" | "codex", native: boolean, benchmark = false) => {
     const provider = new AutoEngine({ owner: user.id, cwd, benchmark, route: { preferred: only, only },
-      pool: { accounts: async () => accounts, limits: () => undefined, record() {} }, adapters: { claude: adapter, codex: adapter } });
+      pool: { accounts: async () => accounts, limits: () => undefined, record() {} }, adapters: { claude: speaking(adapter), codex: speaking(adapter) } });
     await new AgentLoop({ ledger, sessionId, provider, owner: user, agent: { kind: "agent", id: "worker" }, tools: [], nativeTools: () => native,
       projectRules: "for API providers only", broker: new CapabilityBroker(), workspaces: new WorkspaceManager("none", async () => new LocalWorkspace(cwd)),
     }).runTurn(user, "go");

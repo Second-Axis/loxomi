@@ -1,4 +1,4 @@
-import { QueueError, type Change, type Principal, type TaskQueue, type TaskSummary, type TaskViewer } from "@secondaxis/core";
+import { APPROVE, approvalAsk, DENY, sameAnswer, QueueError, type Change, type ContributionCard, type MessageBoard, type OwnerAsk, type OwnerMessage, type Principal, type TaskQueue, type TaskSummary, type TaskViewer } from "@secondaxis/core";
 
 // Human controls for the shared Factory task queue, mounted under the
 // existing header-bearer /factories route. Authority comes only from the
@@ -11,8 +11,20 @@ export type TaskHost = {
   /** The host owner's principal id. */
   readonly owner: string;
   queue: TaskQueue;
+  /** The agents' message board. People only read it. */
+  board: MessageBoard;
   workers(): { id: string; name: string; running: boolean; paused: boolean; queuedJobs: number }[];
+  /** What retired agents were called, by id. Their finished tasks keep them as the assignee. */
+  names(): Record<string, string>;
   active(task: number): boolean;
+  /** The message on a task's ticket, as this reader may see it. */
+  message(task: number, viewer?: Extract<TaskViewer, { owner: false }>, held?: string | null): OwnerMessage;
+  /** Who asked for a task, by name. Undefined when that is the reader, or nobody did. */
+  askedBy?(task: number, reader: string): string | undefined;
+  /** What people call a person here, never their address. */
+  person(id: string): string;
+  /** The agent that gets what the owner writes on a task. */
+  replyTo(task: number): string | undefined;
   /** Whether member work may run now (team capacity). */
   memberCapacity(): boolean;
   /** Whether the worker's inbox can take another job. */
@@ -21,11 +33,29 @@ export type TaskHost = {
   deliver(task: number): void;
   /** Wake agents after a human change, as that human's own job. */
   wake(author: Principal, change: Change, body?: string): void;
+  /** Send an answered ask to its worker. */
+  answered(ask: OwnerAsk): void;
+  /** The owner's decision on a tool call that waits for approval. Throws when it is already decided. */
+  decide(author: Principal, approval: string, resolution: "approved" | "denied"): void;
   /** Owner adopts an `initiator_unattributed` task: it runs once for them. */
   adopt?(author: Principal, task: number): Change;
+  /** How many agents work now and the most that may. problem: what can't be measured, for the owner only. */
+  agents?(): { working: number; max: number; problem?: string };
+  /** Why tasks wait for a start, by task. Without `numbers`, nothing about the machine's load, which is the owner's to see. */
+  waiting?(numbers: boolean): Map<number, string>;
+  /** Owner only: the full text of what a teammate brings with this task. */
+  brought?(task: number): ContributionCard | undefined;
   /** Owner only: how much work is kept for adoption. Counts, never content. */
   unattributed?(): { tasks: number; jobs: number; monitors: number };
 };
+/** An ask with the person whose request led to it, when that is not the owner. */
+export function withStarter(queue: TaskQueue, owner: string, ask: OwnerAsk): OwnerAsk {
+  if (ask.askedOf) return ask; // It is about that person's own job.
+  const from = queue.initiatorOf(ask.task)?.initiator;
+  // The owner's word on a teammate's work leaves it the teammate's (task 551). null: the host can't name them.
+  const starter = !from || from.id !== owner ? from?.id : from.work === undefined || from.work === owner ? undefined : from.work ?? "someone else";
+  return starter ? { ...ask, startedBy: starter } : ask;
+}
 export type QueueRole = "owner" | "admin" | "user";
 export type Caps = { canComment: boolean; canCancel: boolean; canRetry: boolean; canEdit: boolean; canShare: boolean; canReassign: boolean; canResolve: boolean };
 const ALL: Caps = { canComment: true, canCancel: true, canRetry: true, canEdit: true, canShare: true, canReassign: true, canResolve: true };
@@ -34,7 +64,7 @@ class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
 const reply = (status: number, body: unknown) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
-const statusFor: Record<QueueError["code"], number> = { invalid: 400, task_not_found: 404, conflict: 409, forbidden: 403 };
+const statusFor: Record<QueueError["code"], number> = { invalid: 400, task_not_found: 404, conflict: 409, forbidden: 403, ask_closed: 409 };
 const forbidden = () => new HttpError(403, "forbidden", "Not allowed for this task");
 const notFound = () => new HttpError(404, "task_not_found", "Task not found");
 const capacityError = () => new HttpError(409, "capacity_not_team", "Member work needs this Factory to run on team capacity");
@@ -49,18 +79,20 @@ function decode(segment: string) {
 
 /**
  * Human task routes. `role` resolves the bearer's role in this Factory, or
- * null. The owner's behaviour is the full queue. A member (user or admin) gets
- * a host-computed projection: only visible tasks, links filtered, and
- * per-task capabilities that the routes enforce.
+ * null. Everyone in the project reads the whole queue. The owner may change all
+ * of it. A member (user or admin) gets per-task capabilities that the routes
+ * enforce, and nothing that is between the owner and the agents.
  */
 export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: string) => QueueRole | null) {
   return async (req: Request, principal: Principal, path: string): Promise<Response> => {
     try {
-      const m = path.match(/^\/factories\/([^/]+)\/tasks(?:\/([^/]+))?(?:\/([^/]+))?$/);
+      const m = path.match(/^\/factories\/([^/]+)\/(tasks|board)(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+)\/([^/]+))?$/);
       if (!m) throw new HttpError(404, "not_found", "Not found");
       const factory = decode(m[1]!);
-      const item = m[2] === undefined ? undefined : decode(m[2]);
-      const sub = m[3] === undefined ? undefined : decode(m[3]);
+      const item = m[3] === undefined ? undefined : decode(m[3]);
+      const sub = m[4] === undefined ? undefined : decode(m[4]);
+      const ask = m[5] === undefined ? undefined : decode(m[5]);
+      const act = m[6] === undefined ? undefined : decode(m[6]);
       if (principal.kind !== "user") throw new HttpError(404, "factory_not_found", "Factory not found");
       const level = factory === host.factory ? role(principal, factory) : null;
       if (!level) throw new HttpError(404, "factory_not_found", "Factory not found");
@@ -74,21 +106,62 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
         const ofMember = t.requester.kind === "user" && t.requester.id !== host.owner;
         const manage = mine || (level === "admin" && ofMember);
         return {
-          canComment: t.status !== "done" && t.status !== "cancelled",
+          canComment: t.status !== "done" && t.status !== "cancelled" && queue.takesPart(t.id, viewer),
           canCancel: manage, canRetry: manage, canEdit: manage, canShare: level === "admin",
           canReassign: false, canResolve: false,
         };
       };
-      const see = (id: number) => queue.canSee(id, viewer);
-      const summary = (t: TaskSummary) => ({
+      if (m[2] === "board") {
+        // Agents write through their own tools only. Nobody posts, votes or deletes over HTTP.
+        if (req.method !== "GET") throw new HttpError(405, "invalid", "The message board is read-only here");
+        if (sub !== undefined || (item !== undefined && !/^[1-9]\d{0,15}$/.test(item))) throw new HttpError(404, "not_found", "Not found");
+        const q = new URL(req.url).searchParams;
+        const get = (name: string) => q.get(name) ?? undefined;
+        // The host owner is "owner" to every reader, never their account name on this machine.
+        const by = <T extends { requestedBy: string | null }>(p: T): T => ({ ...p, requestedBy: p.requestedBy === host.owner ? "owner" : p.requestedBy });
+        if (item !== undefined) {
+          const { post, comments, next } = host.board.thread(Number(item), { before: get("before") });
+          return reply(200, { version: 1, post: by(post), comments: comments.map(by), next });
+        }
+        const limit = get("limit");
+        const { posts, ...rest } = host.board.feed({ sort: get("sort"), topic: get("topic"), before: get("before"),
+          limit: limit === undefined ? undefined : Number(limit) });
+        return reply(200, { version: 1, posts: posts.map(by), ...rest });
+      }
+      let waits: Map<number, string> | undefined;
+      const waiting = (id: number) => (waits ??= host.waiting?.(owner) ?? new Map()).get(id);
+      // The owner reads who a question was put to. Whoever it was put to knows.
+      const shown = ({ askedOf, ...ask }: OwnerAsk) => ({ ...withStarter(queue, host.owner, askedOf ? { ...ask, askedOf } : ask),
+        askedOf: owner && askedOf ? host.person(askedOf) : undefined });
+      /** Who a question in the history was put to, when that is a teammate. */
+      const asker = (a: { kind: string; ask?: string }) => {
+        const of = a.kind === "owner_ask" && a.ask ? queue.findAsk(a.ask)?.askedOf : undefined;
+        return of === undefined ? {} : { asked: of === principal.id ? "you" : host.person(of) };
+      };
+      const mine = (ask: OwnerAsk | undefined) => ask?.askedOf === principal.id ? ask : undefined;
+      // An ask is between an agent and the person it is put to. The state of the owner's reply is the owner's.
+      const asked = (id: number) => {
+        if (!owner) {
+          const ask = mine(queue.openAsk(id));
+          return ask ? { ownerAsk: shown(ask) } : {};
+        }
+        const { ownerAsk, ownerReply } = queue.forOwner(id);
+        return { ...(ownerAsk ? { ownerAsk: shown(ownerAsk) } : {}), ...(ownerReply ? { ownerReply } : {}) };
+      };
+      /** A person by name, where the record has only an address. */
+      const named = <P extends Principal>(p: P): P => p.kind === "user" && (p.name ?? p.id).includes("@") ? { ...p, name: host.person(p.id) } : p;
+      const summary = ({ needsPerson: _, ...t }: TaskSummary) => ({
         ...t,
-        ...(owner ? {} : { parent: t.parent !== null && see(t.parent) ? t.parent : null,
-          children: t.children.filter(see), related: t.related.filter(see) }),
+        requester: named(t.requester),
+        ...(waiting(t.id) ? { waiting: waiting(t.id) } : {}),
+        ...asked(t.id),
         active: host.active(t.id),
+        ...((askedBy) => askedBy && { askedBy })(host.askedBy?.(t.id, principal.id)),
+        message: host.message(t.id, viewer.owner ? undefined : viewer, waiting(t.id) ?? null),
         caps: caps(t),
       });
       const visible = (id: number) => {
-        if (!see(id)) throw notFound();
+        if (!queue.has(id)) throw notFound();
         return queue.get(id);
       };
       const body = async () => {
@@ -104,6 +177,10 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           throw new HttpError(400, "invalid", "requestKey is required");
         return "api:" + b.requestKey;
       };
+      if (item === "asks" && sub === undefined && req.method === "GET") {
+        // The questions put to whoever asks for them.
+        return reply(200, { version: 1, asks: queue.openAsks(owner ? undefined : principal.id).map(shown) });
+      }
       const id = item === undefined ? undefined : /^[1-9]\d{0,15}$/.test(item) ? Number(item) : (() => { throw notFound(); })();
       const method = req.method;
 
@@ -117,7 +194,6 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           const limit = q.get("limit");
           if (limit !== null && !/^\d{1,3}$/.test(limit)) throw new HttpError(400, "invalid", "limit must be 1–100");
           const page = queue.closed({
-            viewer,
             ...(assignee !== null ? { assignee: assignee === "none" ? null : assignee } : {}),
             ...(q.get("status") !== null ? { status: q.get("status")! } : {}),
             ...(q.get("tag") !== null ? { tag: q.get("tag")! } : {}),
@@ -127,7 +203,7 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           return reply(200, { tasks: page.tasks.map(summary), next: page.next });
         }
         const tasks = queue.list({
-          scope, viewer,
+          scope,
           ...(assignee !== null ? { assignee: assignee === "none" ? null : assignee } : {}),
           ...(q.get("status") !== null ? { status: q.get("status")! } : {}),
           ...(q.get("tag") !== null ? { tag: q.get("tag")! } : {}),
@@ -138,6 +214,8 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           version: 1,
           viewer: { role: level, canCreate: capacity, canEdit: owner, ...(capacity ? {} : { reason: "capacity_not_team" }) },
           workers: owner ? host.workers() : host.workers().map(({ id, name, running, paused }) => ({ id, name, running, paused })),
+          ...(host.agents ? { agents: owner ? host.agents() : { working: host.agents().working } } : {}),
+          names: host.names(),
           ...(owner && host.unattributed ? { unattributed: host.unattributed() } : {}),
           tasks: tasks.map(summary),
         });
@@ -163,16 +241,13 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
       if (id !== undefined && !sub && method === "GET") {
         visible(id);
         const detail = queue.detail(id);
-        // Owner steering is never shown to a member, even on their own task.
-        // A link never reveals a task the member cannot see.
-        const activity = owner ? detail.activity
-          : detail.activity.filter((a) => !(a.kind === "steer" && !(a.actor.kind === "user" && a.actor.id === principal.id)))
-            .map((a) => a.kind !== "linked" ? a : {
-              ...a,
-              ...(a.parent !== undefined ? { parent: a.parent !== null && see(a.parent) ? a.parent : null } : {}),
-              ...(a.related ? { related: a.related.filter(see) } : {}),
-            });
-        return reply(200, { ...detail, activity, task: summary(detail.task) });
+        const asks = queue.asks(id).filter((ask) => owner || mine(ask));
+        // What a teammate brings is the owner's to read in full. The person themself sees what became of it.
+        const brought = owner ? host.brought?.(id) : undefined;
+        const activity = owner ? detail.activity : queue.historyFor(detail.activity, principal.id);
+        return reply(200, { ...detail, request: { ...detail.request, author: named(detail.request.author) },
+          result: detail.result && { ...detail.result, author: named(detail.result.author) },
+          activity: activity.map((a) => ({ ...a, actor: named(a.actor), ...asker(a) })), task: summary(detail.task), ...(asks.length ? { ownerAsks: asks.map(shown) } : {}), ...(brought ? { brought } : {}) });
       }
       if (id !== undefined && !sub && method === "PATCH") {
         const b = await body();
@@ -203,11 +278,36 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           // Links are the owner's (and coordinators', through the worker tool).
           if (b.parent !== undefined || b.related !== undefined) throw forbidden();
         }
-        const change = queue.update(author, id, b, { retry });
+        const change = queue.update(author, id, b, { retry, owner });
         host.wake(author, change);
         return reply(200, { task: summary(change.task) });
       }
-      if (id !== undefined && sub === "messages" && method === "POST") {
+      if (id !== undefined && sub === "asks" && ask !== undefined && act === "answer" && method === "POST") {
+        // Only the person it is put to answers: the owner, or the teammate whose job it is. No other text on the task counts.
+        visible(id);
+        const put = queue.findAsk(ask);
+        if (owner ? put?.askedOf : !mine(put)) throw owner ? new HttpError(403, "forbidden", "This question is for " + host.person(put!.askedOf!)) : forbidden();
+        if (!owner && !host.memberCapacity()) throw capacityError();
+        const b = await body();
+        only(b, ["answer", "text"]);
+        const waiting = queue.approvals.get(ask);
+        if (waiting) {
+          // A tool call that waits for approval, not a question. The broker decides who may answer, as in every other place.
+          if (waiting.task !== id) throw notFound();
+          const answer = typeof b.answer === "string" ? sameAnswer([APPROVE, DENY], b.answer) : undefined;
+          if (!answer) throw new HttpError(400, "invalid", "This is a tool call that waits for approval. Answer Approve or Deny");
+          const resolution = answer === APPROVE ? "approved" : "denied";
+          if (waiting.state === "open")
+            try { host.decide(author, ask, resolution); } catch { /* answered or closed meanwhile */ }
+          const now = queue.approvals.get(ask)!;
+          if (now.state !== resolution) throw new QueueError("ask_closed", now.state === "open" ? "This approval could not be recorded. Try again" : "This approval is already " + now.state);
+          return reply(200, { ask: shown(approvalAsk(now)), task: summary(queue.get(id)) });
+        }
+        const change = queue.answerAsk(author, id, ask, { answer: b.answer, text: b.text, via: "queue" });
+        if (!change.replay) host.answered(change.ask);
+        return reply(200, { ask: shown(change.ask), task: summary(queue.get(id)) });
+      }
+      if (id !== undefined && sub === "messages" && ask === undefined && method === "POST") {
         const b = await body();
         const current = visible(id);
         let kind = b.kind === undefined ? "message" : b.kind;
@@ -218,7 +318,10 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           key(b);
           if (!host.memberCapacity()) throw capacityError();
         }
-        const change = queue.message(author, id, { text: b.text, kind, request: key(b) });
+        // What the owner writes on a task always reaches its worker. Older apps send it as a note, which would wake nobody.
+        if (owner && kind === "note") kind = "message";
+        const recipient = owner && kind === "message" ? host.replyTo(id) : undefined;
+        const change = queue.message(author, id, { text: b.text, kind, request: key(b), fromOwner: owner, ...(recipient ? { recipient } : {}) });
         if (typeof b.text === "string") host.wake(author, change, b.text);
         const activity = queue.detail(id).activity.find((a) => a.id === change.activity) ?? null;
         return reply(change.replay ? 200 : 201, { activity, task: summary(change.task) });
@@ -245,11 +348,12 @@ export function queueRole(host: TaskHost, team: { roleOf(p: Principal): string |
   };
 }
 
-/** Route /factories/:id/tasks… to the queue and everything else to the team API, unchanged. */
+/** Route /factories/:id/tasks… and /board… to the queue, /contributions to what teammates bring, and everything else to the team API, unchanged. */
 export function factoryRoutes(
   team: (req: Request, principal: Principal, path: string) => Promise<Response>,
-  tasks?: (req: Request, principal: Principal, path: string) => Promise<Response>,
+  tasks?: ((req: Request, principal: Principal, path: string) => Promise<Response>) | undefined,
+  contributions?: ((req: Request, principal: Principal, path: string) => Promise<Response>) | undefined,
 ) {
   return (req: Request, principal: Principal, path: string) =>
-    tasks && /^\/factories\/[^/]+\/tasks(?:\/|$)/.test(path) ? tasks(req, principal, path) : team(req, principal, path);
+    contributions && /^\/factories\/[^/]+\/contributions(?:\/|$)/.test(path) ? contributions(req, principal, path) : tasks && /^\/factories\/[^/]+\/(?:tasks|board)(?:\/|$)/.test(path) ? tasks(req, principal, path) : team(req, principal, path);
 }

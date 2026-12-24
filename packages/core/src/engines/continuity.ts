@@ -1,12 +1,19 @@
 import type { LedgerEvent, Principal } from "../types";
+import { BOARD_NEWS, boardInput, boardNewsOf } from "../agent/board";
 import { QUEUE_WAKE, queueWakeOf, wakeInput } from "../agent/wake";
 import { withFilesManifest } from "../agent/files";
+import { inPrompt } from "../factory/people";
+
+/** A message from an agent outside LM, which came over MCP (task 884). */
+export const fromOutside = (author: Principal) => author.kind === "agent" && author.id.startsWith("mcp:");
 
 // Keep the host's identity metadata separate from the sender's own words.
 export function attributedRequest(author: Principal, payload: unknown) {
+  // Nobody typed it in LM. The turn's instructions say whose request it is (cli/src/outside).
+  if (fromOutside(author)) return JSON.stringify(["message over MCP", ("name" in author && author.name) || author.id, payload]);
   const sender = author.kind === "agent" && author.agentId
     ? { name: author.id, agentId: author.agentId }
-    : author.id;
+    : author.kind === "user" ? inPrompt(author.id) : author.id;
   return JSON.stringify([author.kind, sender, payload]);
 }
 
@@ -33,6 +40,12 @@ export function checkpoint(events: LedgerEvent[]): string {
       case QUEUE_WAKE: {
         const wake = queueWakeOf(event);
         if (wake) goals.push(wakeInput(wake));
+        break;
+      }
+      case BOARD_NEWS: {
+        // Never among the instructions.
+        const news = boardNewsOf(event);
+        if (news) progress.push(boardInput(news));
         break;
       }
       case "message.agent":

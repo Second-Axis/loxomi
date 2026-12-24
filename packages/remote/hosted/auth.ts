@@ -3,7 +3,7 @@
 // through Google Identity Services. The connector verifies it on every request (#1770 D).
 // No cookies: credentials are always omitted.
 
-type Config = { relayUrl: string; clientId: string; domain: string };
+type Config = { relayUrl: string; clientId: string; domain: string; nativeClientId?: string };
 export const config = (): Config | undefined => (globalThis as { LOXOMI_REMOTE?: Config }).LOXOMI_REMOTE;
 
 export class HostError extends Error {
@@ -60,7 +60,7 @@ export function renew(timeout = 8000): Promise<boolean> {
 // Usage sign-ins (#2442): removing one is managed on the Mac only (#2600), so the page refuses it before any
 // relay call. Task 33: the sign-in itself (start, status, code, cancel) is relayed, through Claude's code page.
 // Written so the shipped app.js never contains the local-only op names themselves (release leak scan).
-export const LOCAL_ONLY = /^remote-(?:owner|connector)|^usage-signin-remove$|^(?:sign-in|sign-out|projects)$/;
+export const LOCAL_ONLY = /^remote-(?:owner|connector)|^usage-signin-remove$|^(?:sign-in|sign-out|projects)$|^join-(?:step|retry|cancel|again)$|^team-(?:now|check|leave)$/;
 export const REFUSED = "That action isn't available remotely.";
 
 export async function relay(path: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {

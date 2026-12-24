@@ -1,13 +1,14 @@
 // #2442 usage sign-ins, without a DOM: the decoders (URL allowlist, progress, canAdd presence, code and name rules), the
 // Accounts page as the server renders it (owner, member, the Mac's own sign-in card, setup-token rows), and the bridge's
-// five owner-only ops against a fake host (exact fields, x-loxomi-remote and member 403s, nothing reaches the host,
+// five ops against a fake host (exact fields, x-loxomi-remote and member 403s, a member's own sign-in,
 // the code sent once and never logged or returned). Synthetic ids, labels, codes and figures only; no host, provider or
 // account is reached.
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UIProvider } from "../app/ui";
 import Accounts, { AccountDetails, SETUP_TOKEN_FOR, moreItems } from "../app/accounts";
-import { bridge, relayedSigninOps, usageSigninOps } from "../lib/bridge";
+import { relayedSigninOps, usageSigninOps } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { memberQueueOps } from "../lib/tasks-bridge";
@@ -301,12 +302,13 @@ try {
   // ---------- The bridge ----------
   const [alpha] = projects(JSON.stringify({ Alpha: "/fixtures/alpha" }));
   const host = { base: "http://127.0.0.1:4391", token: "owner_usage_fixture_token" };
-  type Call = { method: string; path: string; body: string };
+  type Call = { method: string; path: string; body: string; auth?: string };
   const lm: Call[] = [];
   let reply: (c: Call) => Response = () => Response.json({ error: "unexpected" }, { status: 500 });
   const transport = async (url: string, init: RequestInit) => {
-    const c = { method: String(init.method), path: new URL(url).pathname, body: typeof init.body === "string" ? init.body : "" };
-    lm.push(c);
+    const c: Call = { method: String(init.method), path: new URL(url).pathname, body: typeof init.body === "string" ? init.body : "" };
+    // Beside the call, not in it: the exact comparisons below are of method, path and body.
+    lm.push(Object.defineProperty(c, "auth", { value: new Headers(init.headers).get("authorization"), enumerable: false }));
     return reply(c);
   };
   async function run(op: string, extra: Raw = {}, opts: { cookie?: string; store?: Sessions; headers?: Record<string, string> } = {}) {
@@ -429,25 +431,41 @@ try {
     assert.equal((await run("usage-signin-status", body("usage-signin-status"))).json.localUrl, LOOP);
   });
 
-  await test("bridge: members get 403 for all five; nothing reaches the host", async () => {
+  await test("bridge: a member runs the steps of their own Claude sign-in (task 453) on their own bearer, code page only; remove is 403 before the host", async () => {
     lm.length = 0;
     const store = new Sessions();
     const m = store.create({ project: alpha.id, base: host.base, token: "member_usage_fixture_token", principal: "user:mira", factories: ["software-factory"] });
-    for (const op of OPS) {
-      const r = await run(op, body(op), { cookie: "lxf_member=" + m.id, store });
-      assert.equal(r.status, 403, op);
-      assert.match(r.json.error, /Member sign-ins can use Factory settings, team jobs and the queue only/);
-    }
-    assert.equal(lm.length, 0);
+    const as = (op: string, extra: Raw = body(op)) => run(op, extra, { cookie: "lxf_member=" + m.id, store });
+    const removed = await as("usage-signin-remove");
+    assert.equal(removed.status, 403);
+    assert.match(removed.json.error, /Only the owner can do that/);
+    // A field that isn't theirs, an owner's sign-in as `replace`, anything but true for accept, or another Factory.
+    for (const extra of [{ member: "kabir" }, { replace: "signin-00000000000000a1" }, { accept: "yes" }, { accept: false }])
+      assert.ok([400, 403].includes((await as("usage-signin-start", { ...body("usage-signin-start"), ...extra })).status), JSON.stringify(extra));
+    assert.equal((await as("usage-signin-start", { factory: "someone-elses", label: "x", accept: true })).status, 404);
+    assert.equal(lm.length, 0, "none of them reached the host");
+    const LOOP = "https://claude.ai/oauth/authorize?redirect_uri=" + encodeURIComponent("http://localhost:54545/callback");
+    reply = () => Response.json({ signin: { ...waiting.signin, localUrl: LOOP } });
+    const again = "ms_00000000000000a1";
+    const started = await as("usage-signin-start", { ...body("usage-signin-start"), replace: again, accept: true });
+    assert.deepEqual([started.status, started.json], [200, waiting.signin], "no loopback page, even on the Mac");
+    assert.deepEqual(JSON.parse(lm.at(-1)!.body), { label: "Personal Max", replace: again, accept: true });
+    reply = () => Response.json({ signin: { id: ID, label: "Personal Max", state: "signed_in", account: again } });
+    assert.equal((await as("usage-signin-code")).json.account, again);
+    for (const op of ["usage-signin-status", "usage-signin-cancel"]) assert.equal((await as(op)).status, 200, op);
+    assert.deepEqual(new Set(lm.map(c => c.auth)), new Set(["Bearer member_usage_fixture_token"]), "never the owner's");
+    // accept is a teammate's confirmation; the owner's start has none.
+    assert.equal((await run("usage-signin-start", { ...body("usage-signin-start"), accept: true })).status, 400);
   });
 
-  await test("the five ops are owner only: the four sign-in steps are relayed for the owner (task 33), remove never; none in a member or public set (packages/remote/src/policy.ts)", () => {
+  await test("the four sign-in steps are relayed for the owner (task 33) and a member (task 453), remove never; none is public (packages/remote/src/policy.ts)", () => {
     assert.deepEqual(Object.keys(usageSigninOps).sort(), [...OPS].sort());
     assert.deepEqual([...relayedSigninOps].sort(), OPS.filter(op => op !== "usage-signin-remove").sort());
     for (const op of OPS) {
       const step = relayedSigninOps.has(op);
       assert.equal(Object.hasOwn(memberQueueOps, op), false, op);
-      assert.equal(remoteOp(op) || publicOp(op) || PUBLIC_OPS.has(op) || REMOTE_OPS.has(op), false, op + ": never a member's or public");
+      assert.equal(publicOp(op) || PUBLIC_OPS.has(op), false, op + ": never public");
+      assert.deepEqual([remoteOp(op), REMOTE_OPS.has(op)], [step, step], op + " member");
       assert.equal(ownerOp(op), step, op + " owner");
       assert.equal(relayOp(op), step, op + " relayed");
       assert.equal(OWNER_OPS.has(op), step, op);

@@ -2,7 +2,7 @@ import Foundation
 
 // Sign in with Claude (task 38's flow, opened to the relayed owner by task 33): a named Claude sign-in that LM
 // keeps and refreshes on the Mac, so agents there and on its SSH machines can use it. The phone runs the sign-in
-// itself through Claude's page that ends with a code to paste; the Mac lists and removes the sign-ins.
+// itself through Claude's page that ends with a code to paste. Accounts lists the sign-ins; only the Mac removes them.
 // The web reference is apps/factory-ui/app/usage-signin-dialog.tsx and lib/settings.ts.
 
 enum SigninState: String, Sendable {
@@ -65,7 +65,8 @@ struct ClaudeSignin: Equatable, Sendable {
 /// What a team read says about this project's Factory, for Settings › Accounts.
 enum TeamAnswer: Equatable, Sendable {
     /// canSignIn: the team answer has canAdd.usageSignin, so the owner can Sign in with Claude here.
-    case ok(canSignIn: Bool)
+    /// accounts: the agent accounts the Mac lists; nil when this host version doesn't report accounts.
+    case ok(canSignIn: Bool, accounts: [ConnectedAccount]?)
     case unauthorized(String)
     case unsupported(String)
 
@@ -79,7 +80,8 @@ enum TeamAnswer: Equatable, Sendable {
         default:
             // Presence only (#2442 r11): the bridge passes `true`, the host `{method: "signin"}`.
             let offer = json["canAdd"]?["usageSignin"]
-            self = .ok(canSignIn: offer?.bool == true || offer?.object != nil)
+            self = .ok(canSignIn: offer?.bool == true || offer?.object != nil,
+                       accounts: json["accounts"]?.array.map { $0.compactMap(ConnectedAccount.init(json:)).filter(\.isListed) })
         }
     }
 }

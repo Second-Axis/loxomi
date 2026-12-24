@@ -18,7 +18,7 @@ const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url)
 // The UI modules follow the app's own tsconfig, so load them at runtime instead of
 // pulling them into this package's typecheck.
 const ui = (file: string) => join(import.meta.dir, "../../../apps/factory-ui/lib", file);
-const { bridge } = await import(ui("bridge.ts")) as { bridge: (...a: unknown[]) => Promise<Response> };
+const { bridge } = await import(ui("../tests/as-owner.ts")) as { bridge: (...a: unknown[]) => Promise<Response> };
 const { projects } = await import(ui("projects.ts")) as { projects: (config: string) => { id: string; name: string }[] };
 const { Sessions } = await import(ui("session.ts")) as { Sessions: new () => unknown };
 
@@ -120,7 +120,7 @@ test("the owner Queue through the UI bridge: requests, duplicates, full inbox, r
     expect(note.status).toBe(200);
     await run("task-message", { ...F, id: made.json.id, text: "First note", requestKey: "note-0000001" });
     const detail = await run("task", { ...F, id: made.json.id });
-    expect(JSON.stringify(detail.json).match(/First note/g)).toHaveLength(1);
+    expect(JSON.stringify(detail.json.activity).match(/First note/g)).toHaveLength(1);
     // A stale revision is a conflict state carrying the latest task, never a silent overwrite.
     const beforeStale = wire.length;
     const stale = await run("task-update", { ...F, id: made.json.id, revision: 0, urgency: "high" });

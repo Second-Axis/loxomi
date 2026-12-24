@@ -3,15 +3,16 @@
 import { Alert, Paper, TextInput, Textarea } from "@mantine/core";
 import { Button, Confirm, Dialog, Picker, overlayActive } from "./ui";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { GitBranch, GitMerge, ShieldCheck, Plus } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { useAction, useLedger, usePoll, type Act } from "../lib/client";
 import {
   approvalContext, approvalText, forStream, rights,
-  type Detail, type Entry, type Session, type Worker,
+  type Detail, type Entry, type Present, type Session, type Worker,
 } from "../lib/protocol";
-import { streamActivity } from "../lib/activity";
+import { about, chatName, streamActivity } from "../lib/activity";
 import { feedFor } from "../lib/chat-memory";
 import { chatKey, queueFor } from "../lib/pending";
+import { HereContext, LinkedText, useAgentName } from "./chat-links";
 import Composer from "./composer";
 import { EffortSource, effortFor } from "./effort-menu";
 import Timeline from "./timeline";
@@ -19,23 +20,24 @@ import Timeline from "./timeline";
 function Decisions({ data, stream, act, disabled, entries, select }: {
   data:Detail; stream:string; act:Act; disabled:boolean; entries:Entry[]; select:(id:string)=>void;
 }) {
-  const grants = rights(data.role);
+  const grants = rights(data.role), named = useAgentName();
   const questions = data.questions.filter(q => forStream(q, stream));
   if (!questions.length && !data.approvals.length) return null;
   return <section className="decisions" id="pendingDecisions" tabIndex={-1} aria-label="Pending decisions">
+    {/* The host sends each person only the approvals that are theirs to decide. */}
     {data.approvals.map(a => {
       const context = approvalContext(entries, a);
       const elsewhere = context && context.stream !== stream;
       return <Paper key={a.id} className="decision" shadow="xs" radius="lg">
-      <strong><ShieldCheck/> {a.tool} · {a.capability}</strong>
+      <strong><Icon name="approval"/> {a.tool} · {a.capability}</strong>
       <p>{a.intent || "No intent provided"}</p>
-      <small>Requested by {a.requester} · {context?.stream || "Stream unknown"} · {a.id}</small>
+      <small>Requested by {named(a.requester)} · {context?.stream || "Stream unknown"} · {a.id}</small>
       {elsewhere ? <div className="actions"><Button onClick={() => select(context.stream)}>Review in {context.stream}</Button></div> : <>
       {context?.input === undefined ? <p>Arguments unavailable. Check the tool call in the session before approving.</p>
         : <pre>{approvalText(a, context.input)}</pre>}
       <div className="actions">
-        <Button disabled={!grants.owner || disabled} onClick={() => act({op:"resolve", id:a.id, resolution:"denied"})}>Deny</Button>
-        <Button kind="primary" disabled={!grants.owner || disabled}
+        <Button disabled={!grants.chat || disabled} onClick={() => act({op:"resolve", id:a.id, resolution:"denied"})}>Deny</Button>
+        <Button kind="primary" disabled={!grants.chat || disabled}
           onClick={() => act({op:"resolve", id:a.id, resolution:"approved"})}>Approve once</Button>
       </div></>}
       </Paper>;
@@ -45,7 +47,7 @@ function Decisions({ data, stream, act, disabled, entries, select }: {
       const answer = new FormData(e.currentTarget).get("answer");
       if (String(answer).trim()) void act({op:"answer", id:q.id, answer});
     }}>
-      <strong>{q.of && q.of + " · "}{q.question}</strong>
+      <strong><Icon name="asksYou"/> {q.of && q.of + " · "}<LinkedText text={q.question}/></strong>
       <div className="actions">{q.options?.map((answer, i) => <Button key={i} type="button"
         disabled={!grants.chat || disabled} onClick={() => act({op:"answer", id:q.id, answer})}>{answer}</Button>)}</div>
       <div className="answer"><TextInput name="answer" placeholder="Your answer" required aria-label="Your answer"/>
@@ -67,7 +69,7 @@ export function StatusLine({ state, available, waiting, queued, role }:{
 }) {
   if (!state && waiting <= 0 && queued <= 0 && !role) return null;
   return <div className="streamStatus" role="status">
-    {state && <span><i className={available ? "online" : ""}/>{state}</span>}
+    {state && <span>{state === "Offline" ? <Icon name="offline" className="mr-1 inline-block size-3.5! align-[-2px]"/> : <i className={available ? "online" : ""}/>}{state}</span>}
     {waiting > 0 && <Button kind="subtle" className="pendingLink" aria-controls="pendingDecisions"
       onClick={() => document.getElementById("pendingDecisions")?.focus()}>{waiting} pending</Button>}
     {queued > 0 && <span>{queued} queued</span>}
@@ -75,9 +77,20 @@ export function StatusLine({ state, available, waiting, queued, role }:{
   </div>;
 }
 
-type Props = { header:(controls:ReactNode, status:ReactNode)=>ReactNode; project:string; session:Session; worker?:Worker; offline:boolean; refresh:()=>void };
-function StreamView({ header, project, session, worker, offline, refresh, stream, select, entries, status }: Props & {
-  stream:string; select:(id:string)=>void; entries:Entry[]; status:string;
+// Who has this chat open now (task 317), shown once anyone besides the viewer does.
+export function InChat({ present, you }:{ present?:Present[]; you?:string }) {
+  if (!you || !present?.some(p => p.principal !== you)) return null;
+  const names = [...present.filter(p => p.principal !== you).map(p => p.name), ...(present.some(p => p.principal === you) ? ["you"] : [])];
+  return <span className="inChat" role="status" title={"In this chat: " + names.join(", ")}><i aria-hidden="true" className="online"/>
+    <span className="sr-only">In this chat: </span><span className="names">{names.join(", ")}</span></span>;
+}
+
+// member: a teammate's view, without the owner's controls. invite: the owner's way to add someone (Settings › Teammates).
+// connect: opens the teammate's own Accounts. start: the branch to show first, for someone coming back to it.
+type Props = { header:(controls:ReactNode, status:ReactNode)=>ReactNode; project:string; session:Session; worker?:Worker; offline:boolean; refresh:()=>void;
+  member?:boolean; invite?:()=>void; connect?:()=>void; start?:string | undefined };
+function StreamView({ header, project, session, worker, offline, refresh, member = false, invite, connect, stream, select, entries, status, present }: Props & {
+  stream:string; select:(id:string)=>void; entries:Entry[]; status:string; present?:Present[];
 }) {
   const scope = { project, session:session.sessionId, stream };
   // A chat seen before shows its last known detail at once; the first poll refreshes it.
@@ -102,9 +115,10 @@ function StreamView({ header, project, session, worker, offline, refresh, stream
   const sends = queueFor(chatKey(scope));
   const keyedSends = useSyncExternalStore(sends.subscribe, () => sends.pickup, () => sends.pickup);
   const queued = keyedSends ? 0 : branch?.queued ?? 0;
-  const canChat = chat && !(worker?.paused && stream === "main");
-  const reason = !available ? "Waiting for a live connection" : !chat ? "Viewer · read only"
-    : !canChat ? "Agent paused · resume in agent details" : "";
+  const canChat = chat && !worker?.ended && !(worker?.paused && stream === "main") && !(member && stream !== "main");
+  const reason = worker?.ended ? worker.description : !available ? "Waiting for a live connection" : !chat ? "Viewer · read only"
+    : member && stream !== "main" ? "Only the owner can message a branch"
+    : !canChat && member ? "Agent paused by the owner" : !canChat ? "Agent paused · resume in agent details" : "";
   const stop = () => { if (owner && available) void act({op:"stop"}); };
   useEffect(() => {
     const key = (e:KeyboardEvent) => {
@@ -135,28 +149,31 @@ function StreamView({ header, project, session, worker, offline, refresh, stream
     const waiting = questionCount(id), git = gitBranchOf(id), none = git ? null : noBranch(id);
     const label = id === "main" ? "Main chat" : info?.task || id;
     const description = [git ?? none?.note, info?.running && "Working", waiting > 0 && waiting + " waiting"].filter(Boolean).join(" · ");
-    const trigger = git ? <><GitBranch/><span title={git}>{git}</span></>
+    const trigger = git ? <><Icon name="branch"/><span title={git}>{git}</span></>
       : none ? <span className="noBranch" title={none.tip}>{none.text}</span> : <span aria-label="Loading branch">…</span>;
     return {value:id, label, description, trigger};
   });
-  const target = worker?.name ?? "Loxomi";
+  const target = worker ? chatName(worker) : "Loxomi";
   const waiting = questionCount(stream) + (data?.approvals.length ?? 0);
   const state = headingState({ offline, error:!!error, available, status, paused:!!worker?.paused && stream === "main" });
-  const statusLine = <StatusLine state={state} available={available} waiting={waiting} queued={queued} role={data?.role}/>;
+  const statusLine = <StatusLine state={state} available={available} waiting={waiting} queued={queued} role={member ? undefined : data?.role}/>;
+  const turns = data?.turns;
   return <>
     {header(<div className="streambar">
+      <InChat present={present ?? data?.present} you={data?.you}/>
       <div className="streamControls">
-        <Picker label="Active stream" icon={<GitBranch/>} className="branch" value={stream}
+        {invite && worker && <Button aria-label="Invite a teammate" title="Invite a teammate to this project's chats" kind="icon" onClick={invite}><Icon name="addTeammate"/></Button>}
+        <Picker label="Active stream" icon={<Icon name="branch"/>} className="branch" value={stream}
           onChange={select} options={streamOptions}/>
-        {stream === "main" ? <Button aria-label="Start branch" title="Start a parallel task in its own worktree" kind="icon"
-          disabled={!canChat || !available || busy} onClick={() => setCreatingBranch(true)}><Plus/></Button> :
+        {member ? null : stream === "main" ? <Button aria-label="Start branch" title="Start a parallel task in its own worktree" kind="icon"
+          disabled={!canChat || !available || busy} onClick={() => setCreatingBranch(true)}><Icon name="add"/></Button> :
           <Confirm title={"Merge into " + mergeInto + "?"} action="Merge" disabled={!chat || !available || busy || running}
             description={"Merging " + (gitBranchOf(stream) ?? stream) + " into " + mergeInto + " may commit and merge changes in this project."}
             onConfirm={async () => {
               const result = await act({op:"merge",confirm:stream});
               if (result?.mergeOk) select("main");
             }}>
-            <GitMerge/> Merge
+            <Icon name="merge"/> Merge
           </Confirm>}
       </div>
     </div>, statusLine)}
@@ -176,25 +193,28 @@ function StreamView({ header, project, session, worker, offline, refresh, stream
         </div>
       </form>
     </Dialog>}
-    {error && <Alert className="notice error">{error}
+    {error && <Alert className="notice error" icon={<Icon name="connectionProblem"/>}>{error}
       {stream !== "main" && <Button onClick={() => select("main")}>Return to main</Button>}</Alert>}
     {!creatingBranch && feedback?.error && <Alert className="notice error" withCloseButton closeButtonLabel="Dismiss error" onClose={dismiss}>{feedback.text}</Alert>}
-    <Timeline activity={activity} target={target}
-      description={branch?.task || worker?.description} reason={reason} running={running && available} act={act} live={available}
-      direct={!!worker} agent={stream === "main" ? worker : undefined}>
+    <Timeline activity={activity} target={target} self={worker?.name}
+      description={branch?.task || worker && about(worker)} reason={reason} running={running && available} act={act} live={available}
+      direct={!!worker} agent={stream === "main" ? worker : undefined} you={data?.you}>
       {data && waiting > 0 && <Decisions data={data} stream={stream} entries={entries} select={select} act={act}
         disabled={busy || !available}/>}
     </Timeline>
-    <EffortSource.Provider value={{ view: effortFor(worker, data) }}>
-      <Composer target={target} act={act} busy={busy} disabled={!available} owner={owner} canChat={canChat} reason={reason}
+    {member && turns && !turns.ok && <Alert className="notice" role="status">{turns.message}
+      {turns.code === "no_account" && connect && <Button onClick={connect}>Connect an account</Button>}</Alert>}
+    {worker?.ended ? <Alert className="notice mb-6!" role="status">{worker.description}</Alert> : <EffortSource.Provider value={{ view: effortFor(worker, data) }}>
+      <Composer target={worker ? chatName(worker) : target} act={act} busy={busy} disabled={!available} owner={owner} canChat={canChat} reason={reason}
         info={feedback?.error ? undefined : feedback?.text} model={data?.choice} models={data?.models} auto={data?.auto} stop={stop} running={running}
-        attach={data ? data.attachments ?? null : undefined} agent={!!worker && stream === "main"}/>
-    </EffortSource.Provider>
+        attach={data ? data.attachments ?? null : undefined} agent={!!worker && stream === "main"} member={member}/>
+    </EffortSource.Provider>}
   </>;
 }
 
 export default function Conversation(props:Props) {
-  const [stream, select] = useState("main");
+  const [stream, select] = useState(props.start ?? "main");
   const ledger = useLedger(props.project, props.session.sessionId);
-  return <StreamView key={stream} {...props} {...ledger} stream={stream} select={select}/>;
+  const here = useMemo(() => stream === "main" ? {} : { stream }, [stream]);
+  return <HereContext.Provider value={here}><StreamView key={stream} {...props} {...ledger} stream={stream} select={select}/></HereContext.Provider>;
 }

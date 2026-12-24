@@ -247,7 +247,7 @@ test("a failed turn renders as a shadcn Alert: short title, its own words wrappe
   const row = ev("turn.completed", { stopReason:"error", error, code:"effort_unsupported", requestedBy:{ kind:"user", id:"aakash" } });
   const html = renderToStaticMarkup(<Failure row={row} announce={false}/>);
   assert.match(html, /^<div data-slot="alert" class="[^"]*\btext-destructive\b[^"]*\bmy-5\b[^"]*">/);
-  assert.match(html, /<svg[^>]*lucide-circle-alert[^>]*aria-hidden="true"/);
+  assert.match(html, /<svg[^>]*lucide-lm-warning[^>]*aria-hidden="true"/);
   assert.match(html, /data-slot="alert-title"[^>]*>Turn failed<\/div>/);
   assert.match(html, /data-slot="alert-description" class="[^"]*whitespace-pre-wrap [^"]*\[overflow-wrap:anywhere\][^"]*">Effort Max isn&#x27;t available for this engine.\nChoose High and send again.<\/div>/);
   assert.doesNotMatch(html, /<button|<pre|effort_unsupported|requestedBy|\{/);

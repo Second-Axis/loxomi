@@ -2,8 +2,12 @@ import Foundation
 
 /// Where a `{op, project, ...}` body goes. Both answer with the console bridge's shapes; "events" is NDJSON.
 protocol OpsTransport: Sendable {
-    func post(_ body: JSONValue) async throws -> JSONValue
+    func post(_ body: JSONValue, progress: (@Sendable (Double) -> Void)?) async throws -> JSONValue
     func lines(_ body: JSONValue) -> AsyncThrowingStream<String, Error>
+}
+
+extension OpsTransport {
+    func post(_ body: JSONValue) async throws -> JSONValue { try await post(body, progress: nil) }
 }
 
 /// LM's remote-access relay, as the hosted page uses it (packages/remote/hosted):
@@ -36,17 +40,19 @@ final class RelayTransport: OpsTransport {
     }
 
     /// A 401 renews the token once; a second 401 is final.
-    private func call(_ path: String, _ body: JSONValue?) async throws -> JSONValue {
+    private func call(_ path: String, _ body: JSONValue?, progress: (@Sendable (Double) -> Void)? = nil) async throws -> JSONValue {
         let bearer = try await token(false)
-        do { return try await HTTP.perform(request(path, body: body, bearer: bearer), redact: [bearer]) }
+        do { return try await HTTP.perform(request(path, body: body, bearer: bearer), redact: [bearer], progress: progress) }
         catch let e as LMError where e.status == 401 {
             let fresh = try await token(true)
             guard fresh != bearer else { throw LMError(status: 401, code: e.code, message: "Sign in again to continue.") }
-            return try await HTTP.perform(request(path, body: body, bearer: fresh), redact: [fresh])
+            return try await HTTP.perform(request(path, body: body, bearer: fresh), redact: [fresh], progress: progress)
         }
     }
 
-    func post(_ body: JSONValue) async throws -> JSONValue { try await call("v1/factory", body) }
+    func post(_ body: JSONValue, progress: (@Sendable (Double) -> Void)?) async throws -> JSONValue {
+        try await call("v1/factory", body, progress: progress)
+    }
 
     func lines(_ body: JSONValue) -> AsyncThrowingStream<String, Error> {
         StreamLines.open { force in
@@ -104,7 +110,9 @@ final class HostOpsTransport: OpsTransport {
         return r
     }
 
-    func post(_ body: JSONValue) async throws -> JSONValue { try await HTTP.perform(request(body), redact: [token]) }
+    func post(_ body: JSONValue, progress: (@Sendable (Double) -> Void)?) async throws -> JSONValue {
+        try await HTTP.perform(request(body), redact: [token], progress: progress)
+    }
 
     func lines(_ body: JSONValue) -> AsyncThrowingStream<String, Error> {
         let token = token
@@ -234,7 +242,8 @@ final class OpsClient: LMClient {
         let r = try await op("detail", p, ["session": .string(session)])
         return SessionDetail(role: r["role"]?.string ?? "viewer",
                              questions: (r["questions"]?.array ?? []).compactMap(Question.init(json:)),
-                             approvals: (r["approvals"]?.array ?? []).compactMap(SessionApproval.init(json:)))
+                             approvals: (r["approvals"]?.array ?? []).compactMap(SessionApproval.init(json:)),
+                             you: r["you"]?.string, images: ImageLimits(json: r["attachments"]))
     }
 
     func events(_ p: ProjectRef, session: String, after: String?) -> AsyncThrowingStream<Frame, Error> {
@@ -255,8 +264,17 @@ final class OpsClient: LMClient {
         }
     }
 
-    func send(_ p: ProjectRef, session: String, text: String, requestKey: String) async throws {
-        try await op("send", p, ["session": .string(session), "text": .string(text), "requestKey": .string(requestKey)])
+    func send(_ p: ProjectRef, session: String, text: String, images: [OutgoingImage], requestKey: String,
+              progress: @escaping @Sendable (Double) -> Void) async throws {
+        var fields: [String: JSONValue] = ["session": .string(session), "text": .string(text), "requestKey": .string(requestKey)]
+        if !images.isEmpty { fields["images"] = .array(images.map(\.json)) }
+        _ = try await transport.post(body("send", p, fields), progress: images.isEmpty ? nil : progress)
+    }
+
+    /// Read through `detail`, which every released relay passes on. An older host answers with the chat's details and no data.
+    func image(_ p: ProjectRef, session: String, id: String) async throws -> Data? {
+        do { return try await op("detail", p, ["session": .string(session), "image": .string(id)])["data"]?.string.flatMap { Data(base64Encoded: $0) } }
+        catch let e as LMError where e.status == 404 && e.code == "image_not_found" || e.status == 410 { return nil }
     }
 
     func stop(_ p: ProjectRef, session: String) async throws {
@@ -294,8 +312,16 @@ final class OpsClient: LMClient {
     }
 
     func updateTask(_ p: ProjectRef, factory: String, id: Int, revision: Int, status: String) async throws {
+        try await change(p, factory: factory, id: id, revision: revision, ["status": .string(status)])
+    }
+
+    func adoptTask(_ p: ProjectRef, factory: String, id: Int, revision: Int) async throws {
+        try await change(p, factory: factory, id: id, revision: revision, ["adopt": .bool(true)])
+    }
+
+    private func change(_ p: ProjectRef, factory: String, id: Int, revision: Int, _ fields: [String: JSONValue]) async throws {
         let r = try await op("task-update", p, ["factory": .string(factory), "id": .number(Double(id)),
-                                                 "revision": .number(Double(revision)), "status": .string(status)])
+                                                 "revision": .number(Double(revision))].merging(fields) { _, new in new })
         if r["conflict"]?.bool == true {
             throw LMError(status: 409, code: "conflict", message: r["message"]?.string ?? "Someone else changed this task.")
         }
@@ -312,6 +338,38 @@ final class OpsClient: LMClient {
                                            "urgency": .string(urgency.rawValue), "requestKey": .string(requestKey)]
         if let title, !title.isEmpty { fields["title"] = .string(title) }
         return TaskSummary(json: try await op("task-create", p, fields))
+    }
+
+    func asks(_ p: ProjectRef, factory: String) async throws -> [OwnerAsk] {
+        do { return OwnerAsks.list(try await op("task-asks", p, ["factory": .string(factory)])) }
+        catch let e as LMError where Self.unknownOp(e) || e.status == 403 { return [] }
+    }
+
+    func answer(_ p: ProjectRef, factory: String, ask: OwnerAsk, _ answer: OwnerAnswer) async throws {
+        do {
+            try await op("task-answer", p, answer.fields.merging(["factory": .string(factory), "id": .number(Double(ask.task)), "ask": .string(ask.id)]) { a, _ in a })
+        } catch let e as LMError where Self.unknownOp(e) { throw LMError(status: e.status, code: nil, message: OwnerAsks.unsupported) }
+    }
+
+    // MARK: Message board (one read-only op, apps/factory-ui/lib/message-board-bridge.ts)
+
+    private func messageBoard<T>(_ p: ProjectRef, _ factory: String, _ fields: [String: JSONValue], _ decode: (JSONValue) -> T?) async throws -> MessageBoard.Answer<T> {
+        do { return try .init(json: try await op("message-board", p, fields.merging(["factory": .string(factory)]) { a, _ in a }), decode) }
+        catch let e as LMError where Self.unknownOp(e) || e.status == 403 { return .unsupported }
+    }
+
+    func posts(_ p: ProjectRef, factory: String, sort: MessageBoard.Sort, topic: String?, before: String?, limit: Int?) async throws -> MessageBoard.Answer<MessageBoard.Feed> {
+        var fields: [String: JSONValue] = ["sort": .string(sort.rawValue)]
+        if let topic { fields["topic"] = .string(topic) }
+        if let before { fields["before"] = .string(before) }
+        if let limit { fields["limit"] = .number(Double(limit)) }
+        return try await messageBoard(p, factory, fields, MessageBoard.Feed.init(json:))
+    }
+
+    func thread(_ p: ProjectRef, factory: String, post: Int, before: String?) async throws -> MessageBoard.Answer<MessageBoard.Thread> {
+        var fields: [String: JSONValue] = ["post": .number(Double(post))]
+        if let before { fields["before"] = .string(before) }
+        return try await messageBoard(p, factory, fields, MessageBoard.Thread.init(json:))
     }
 
     // MARK: Approvals

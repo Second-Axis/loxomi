@@ -26,8 +26,10 @@ export function subscriptionReviewer(
       try {
         let text = "";
         let attemptedTool = false;
+        // All of it quotes the step under review, so nothing in it is a message whose files Claude Code may read.
+        const prompt = req.messages[0]!.text;
         const result = await adapter(account.provider).run({
-          account, cwd, prompt: req.messages[0]!.text, instructions: req.system,
+          account, cwd, prompt, prelude: prompt.length, instructions: req.system,
           tools: [], signal, effort: "low",
           call: async () => { attemptedTool = true; return "denied: review has no tools"; },
           text: (value) => { text = value; },

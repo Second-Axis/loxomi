@@ -4,16 +4,26 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
-  hasLocalSandbox, localSandbox, LocalWorkspace, splitCommand, WorkspaceManager,
+  hasLocalSandbox, localSandbox, LocalWorkspace, SandboxedWorkspace, splitCommand, WorkspaceManager,
   type LocalAccess, type PathRestriction, type PolicyDecision, type Principal, type Provider, type SandboxMode, type SandboxNetwork,
 } from "@secondaxis/core";
 import { env } from "./config";
-import { factoryGit } from "./factoryGit";
-import { inspectRead, protectedPath, publishes, shellLimit, workspacePath } from "./readOnlyShell";
+import { factoryGit, sharedGit } from "./factoryGit";
+import { lmPorts } from "./lmPorts";
+import { gitPath, inspectRead, protectedPath, publishes, setupPath, shellLimit, workspacePath } from "./readOnlyShell";
 
 type Decision = Exclude<PolicyDecision, "route-to-owner">;
 type Rule = { decision: Decision; matches: (tool: string, value: string, root: string) => boolean };
 const fileTools = new Set(["read", "ls", "edit", "write"]);
+/** Where work that a teammate started happens: the project itself, with every tool in LM's sandbox (task 858). */
+class SharedWorkspace extends SandboxedWorkspace {
+  override async exec(...call: Parameters<SandboxedWorkspace["exec"]>) {
+    const done = await super.exec(...call);
+    if (done.code !== 0 && /Permission denied \(publickey|could not read (?:Username|Password)|terminal prompts disabled|Host key verification failed/i.test(done.stdout + done.stderr))
+      done.stderr += "\n[loxomi] Only a git fetch or a git push that is a command of its own can sign in to a remote.\n";
+    return done;
+  }
+}
 export const isWorkspaceTool = (tool: string) => tool === "bash" || fileTools.has(tool);
 
 function compile(spec: string, home: string): Rule["matches"] | undefined {
@@ -278,6 +288,8 @@ export function loadDeveloperPolicy(
     canInspectWorkspace?: (requester: Principal) => boolean, autonomousGit = false, localAws = false,
     factoryPeer?: (requester: Principal) => boolean,
     ownerContinuation?: (requester: Principal) => boolean,
+    /** Whether a turn's work was started by someone other than the owner. */
+    othersWork?: (starter: { id: string } | undefined) => boolean,
   ) {
     const permissions = workerPermissions(readOnlyRole, coding);
     const authorizedTask = (who?: Principal) => permissions.shell === "workspace-write" && who &&
@@ -298,13 +310,28 @@ export function loadDeveloperPolicy(
       localAws && permissions.network === "development" && !!who &&
       (!!authorizedTask(who) || (factoryWork(who) && ownerContinuation?.(who) === true));
     const boundary = localSandbox(permissions.shell === "workspace-write" ? "workspace-write" : "read-only",
-      restrictions(root), { owner: ownerId, restrictions, git, worktreeState, awsProfile }, permissions.network);
+      restrictions(root), { owner: ownerId, restrictions, git, worktreeState, awsProfile, closedPorts: () => lmPorts() }, permissions.network);
     const workspaces = new WorkspaceManager("lazy", async () => new LocalWorkspace(
       root, "local", boundary, (path, requester) => {
         const listing = externalListing(root, requester, path);
         return listing && listing.decision !== "deny" ? listing.directory : undefined;
       },
     ));
+    // Work that a teammate started (task 858) runs in the same project, with a sandbox of its own rules (`shared`).
+    // An answer of the owner covers the one push that it was given for.
+    const asked = new Set<string>();
+    const sharedCommand = (command: string) => {
+      const operation = sharedGit(root, command);
+      return operation && !autonomousGit && !operation.refused ? { ...operation, confirm: true } : operation;
+    };
+    const sharedBox = (network: SandboxNetwork) => localSandbox(boundary!.mode, restrictions(root), {
+      owner: ownerId, restrictions, shared: true, worktreeState: () => autonomousGit, closedPorts: () => lmPorts(),
+      git: command => {
+        const operation = sharedCommand(command);
+        return operation?.repo && (!operation.confirm || asked.delete(command)) ? { remote: true, repo: operation.repo } : undefined;
+      },
+    }, network)!;
+    const sharedWorkspace = boundary && othersWork && new SharedWorkspace(root, "shared", sharedBox(permissions.network), sharedBox("none"));
     const fallback = forWorkspace(root);
     const delegatedRequest = (principal: Principal, tool: string) =>
       principal.kind === "agent" && isWorkspaceTool(tool) ? assignment?.(principal) : undefined;
@@ -313,19 +340,27 @@ export function loadDeveloperPolicy(
       owner: ownerId,
       workspaces,
       ...(automatic ? { reviewer: reviewerFactory } : {}),
-      classify(principal, tool, input) {
+      ...(sharedWorkspace ? { workspaceFor: (starter: Principal | undefined) => othersWork!(starter) ? Promise.resolve(sharedWorkspace) : undefined } : {}),
+      refusal: (tool, input, starter) => {
+        const command = (input as { command?: unknown } | null)?.command;
+        return tool === "bash" && typeof command === "string" && othersWork?.(starter) ? sharedGit(root, command)?.refused : undefined;
+      },
+      classify(principal, tool, input, starter) {
         const owner = principal.kind === "user" && principal.id === ownerId;
         if (tool === "approval_history") return owner ? "allow" : "deny";
         if (!isWorkspaceTool(tool)) return fallback(principal, tool, input);
         const localWork = factoryWork(principal);
-        const authorized = owner || localWork || delegatedRequest(principal, tool) !== undefined;
+        const shared = !!othersWork?.(starter);
+        // A teammate's own message is as good as the owner's here: the sandbox and the rules below hold their work.
+        const authorized = owner || localWork || delegatedRequest(principal, tool) !== undefined ||
+          (shared && principal.kind === "user" && principal.id === starter?.id);
         const args = input as { path?: unknown; command?: unknown } | null;
         if (fileTools.has(tool)) {
           const path = typeof args?.path === "string" && workspacePath(root, args.path);
-          if (!path && tool === "ls" && typeof args?.path === "string")
+          if (!path && !shared && tool === "ls" && typeof args?.path === "string")
             return externalListing(root, principal, args.path)?.decision ?? "deny";
-          if (!path || protectedPath.test(path)) return "deny";
           const writing = tool === "edit" || tool === "write";
+          if (!path || (!shared ? protectedPath : writing ? setupPath : gitPath).test(path)) return "deny";
           if (permissions.files === "read-only" && writing) return "deny";
           const result = decide(root, tool, path);
           if (result === "deny") return "deny";
@@ -333,9 +368,11 @@ export function loadDeveloperPolicy(
           // existing file rules. It gains no owner request for other actions.
           if ((tool === "read" || tool === "ls") && canInspectWorkspace?.(principal)) return result;
           if (!authorized) return "route-to-owner";
+          // Without a sandbox to hold a teammate's work, the owner sees each change first.
+          if (writing && shared && !boundary) return confirm;
           if (!active) return "allow";
           if (result === "ask" && !incomplete && !rules.some((r) => r.decision === "ask" && r.matches(tool, path, root))) {
-            if (writing && (permissions.files === "workspace-write" || (localWork && automatic))) return "allow";
+            if (writing && (permissions.files === "workspace-write" || ((localWork || shared) && automatic))) return "allow";
             if (automatic) return "review";
           }
           return result;
@@ -343,8 +380,10 @@ export function loadDeveloperPolicy(
 
         const command = args?.command;
         if (typeof command !== "string" || !command.trim() || command.includes("\0")) return "deny";
-        const operation = git(command, principal);
-        if (shellLimit(root, command, !!operation) === "deny") return "deny";
+        const sharedOperation = shared ? sharedCommand(command) : undefined;
+        if (sharedOperation?.refused) return "deny";
+        const operation = shared ? sharedOperation : git(command, principal), closed = shared ? gitPath : protectedPath;
+        if (shellLimit(root, command, !!operation, closed) === "deny") return "deny";
         const segments = splitCommand(command);
         let ask = incomplete;
         for (const part of [command, ...segments]) {
@@ -363,19 +402,21 @@ export function loadDeveloperPolicy(
             const file = decide(root, t, path);
             if (file === "ask") ask = true;
             return file;
-          });
+          }, closed);
           if (read === "deny") return "deny";
         }
         if (!boundary && (sandbox === "read-only" || readOnlyRole)) return "deny";
         if (ask || approval === "untrusted" || !boundary) return confirm;
+        if (shared && !authorized) return "route-to-owner";
+        if (sharedOperation?.confirm) asked.add(command);
         if (operation) return operation.confirm ? "ask" : "allow";
         // With network on, publishing, pushing and deploying leave the
         // machine. They always need the owner, unless a rule allows them.
-        const localProfile = awsProfile(principal);
+        const localProfile = !shared && awsProfile(principal);
         // A loopback request stays on this machine, so it is not publishing
         // for any authorized turn (the owner, a verified assignment or Factory work).
         if (boundary.network === "development" && segments.some((part) => publishes(part, localProfile, authorized)) &&
-          !segments.every((part) => rules.some((r) => r.decision === "allow" && r.matches("bash", part.replace(/ +/g, " "), root))))
+          (shared || !segments.every((part) => rules.some((r) => r.decision === "allow" && r.matches("bash", part.replace(/ +/g, " "), root)))))
           return confirm;
         if (!authorized) return "route-to-owner";
         // Use the same settings for the command, without changing the caller

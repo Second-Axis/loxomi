@@ -4,8 +4,8 @@
 //   1. relay: relayOp refuses remote-* (hosting policy.ts);
 //   2. connector: OWNER_OPS default-deny, and ownerDispatch's own refusal;
 //   3. bridge: x-loxomi-remote → 403 for every local remote-access op, before any helper runs.
-// A bound owner, the strongest remote caller, sends all 5 ops through the connector, and then the exact
-// synthetic request ownerDispatch builds goes straight to bridge() as if layers 1 and 2 had both regressed.
+// A bound owner, the strongest remote caller, sends every one of those ops through the connector, and then the exact
+// synthetic request ownerDispatch builds goes straight to relayedOwner() as if layers 1 and 2 had both regressed.
 // Either way: 403, no helper called, the binding files byte-identical, no lm call.
 // Disposable only: a temp ~/.loxomi/remote, a fake relay socket, a fake lm host, local tokens.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -26,7 +26,7 @@ const W1 = "a".repeat(64);
 const OWNER = "owner@" + DOMAIN, OTHER = "member@" + DOMAIN;
 const SECRET = "connector-secret-0123456789abcdef-0123456789";
 const id = (email: string): Identity => ({ email, sub: "sub-" + email, hd: DOMAIN });
-const LOCAL_OPS = ["remote-owner", "remote-owner-approve", "remote-owner-revoke", "remote-connector", "remote-connector-set"];
+const LOCAL_OPS = ["remote-owner", "remote-owner-approve", "remote-owner-revoke", "remote-connector", "remote-connector-set", "remote-local", "remote-local-set"];
 
 type Helpers = Record<"connector" | "setConnector" | "ownerState" | "approveOwner" | "revokeOwner", (...a: never[]) => unknown>;
 type RemoteLocal = { localHelpers(dir?: string): Helpers; setRemoteHelpers(next?: Helpers): void };
@@ -48,7 +48,8 @@ let sock: ServerWebSocket<Hs> | null = null;
 const replies = new Map<string, { status?: number; chunks: string[]; ended: boolean }>();
 let connector: Connector;
 let local: RemoteLocal;
-let bridge: Bridge;
+let relayed: Bridge; // what the connector calls
+let page: Bridge; // the page on this Mac, as the signed-in owner
 let attack: Record<string, Record<string, unknown>>;
 let before: string[];
 
@@ -66,7 +67,8 @@ beforeAll(async () => {
   };
   // The bridge's own remote-local module instance (bridge.ts imports ./remote-local): real helpers on the temp dir, counted.
   local = await import(join(uiLib(), "remote-local.ts")) as RemoteLocal;
-  bridge = (await import(join(uiLib(), "bridge.ts")) as { bridge: Bridge }).bridge;
+  relayed = (await import(join(uiLib(), "bridge.ts")) as { relayedOwner: Bridge }).relayedOwner;
+  page = (await import(join(uiLib(), "../tests/as-owner.ts")) as { bridge: Bridge }).bridge;
   const real = local.localHelpers(dir);
   local.setRemoteHelpers(Object.fromEntries(Object.entries(real).map(([k, f]) =>
     [k, (...a: never[]) => { calls.push(k); return (f as (...x: never[]) => unknown)(...a); }])) as Helpers);
@@ -107,22 +109,22 @@ const unchanged = () => {
 };
 
 describe("the hosted site can't reach this Mac's remote-access settings", () => {
-  test("layer 1: the relay never forwards any of the five ops", () => {
+  test("layer 1: the relay never forwards any of these ops", () => {
     for (const op of LOCAL_OPS) expect([op, relayOp(op)]).toEqual([op, false]);
   });
 
-  test("through the connector, a bound owner gets 403 for all five ops; no helper runs, files byte-identical, no lm call", async () => {
+  test("through the connector, a bound owner gets 403 for all of these ops; no helper runs, files byte-identical, no lm call", async () => {
     expect((await ask({ op: "session" })).json).toMatchObject({ mode: "owner", workspace: W1 }); // the caller really is the owner
     for (const op of LOCAL_OPS) expect([op, (await ask({ op, ...attack[op] })).status]).toEqual([op, 403]);
     unchanged();
   });
 
-  test("layer 3 alone: ownerDispatch's exact request sent straight to bridge() (both allowlists bypassed) → 403 before any helper", async () => {
+  test("layer 3 alone: ownerDispatch's exact request sent straight to relayedOwner() (both allowlists bypassed) → 403 before any helper", async () => {
     const project = { id: W1, name: "remote", path: "" };
     for (const op of LOCAL_OPS) {
       const req = ownerRequest({ op, ...attack[op] }, W1);
       expect(req.headers.get("x-loxomi-remote")).toBe("1");
-      const res = await bridge(req, bunConnect, async () => ({ base: "http://127.0.0.1:" + lm.port, token: OWNER_TOKEN }), () => [project], fetch);
+      const res = await relayed(req, bunConnect, async () => ({ base: "http://127.0.0.1:" + lm.port, token: OWNER_TOKEN }), () => [project], fetch);
       expect([op, res.status, ((await res.json()) as { error?: string }).error]).toEqual([op, 403, "Remote access is managed on this Mac only."]);
     }
     unchanged();
@@ -132,7 +134,7 @@ describe("the hosted site can't reach this Mac's remote-access settings", () => 
     const project = { id: W1, name: "remote", path: "" };
     const plain = ownerRequest({ op: "remote-owner" }, W1);
     const headers = new Headers(plain.headers); headers.delete("x-loxomi-remote");
-    const res = await bridge(new Request(plain.url, { method: "POST", headers, body: await plain.text() }), bunConnect,
+    const res = await page(new Request(plain.url, { method: "POST", headers, body: await plain.text() }), bunConnect,
       async () => ({ base: "http://127.0.0.1:" + lm.port, token: OWNER_TOKEN }), () => [project], fetch);
     expect(res.status).toBe(200);
     expect(calls).toEqual(["ownerState"]);

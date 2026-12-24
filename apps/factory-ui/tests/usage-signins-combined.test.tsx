@@ -16,7 +16,7 @@ import { join, resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UIProvider } from "../app/ui";
 import Accounts from "../app/accounts";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { account, team, type Team } from "../lib/settings";
@@ -300,16 +300,18 @@ try {
         console.log("  account on the row: " + JSON.stringify(read.account ?? null));
       });
 
-      await test("host: relayed owner and member get no rows; a relayed owner runs the sign-in on the code page only; relayed remove and member ops stop at the bridge; a relayed us_ refresh is the host's 403", async () => {
+      await test("host: relayed owner and member get no rows; a relayed owner runs the sign-in on the code page only; relayed remove and a member's remove stop at the bridge, and this host refuses a member's sign-in; a relayed us_ refresh is the host's 403", async () => {
         const remote = seen(await relayed("team", {}));
         assert.deepEqual(remote.usageSignins, [], "no rows remotely");
         assert.ok(!remote.accounts!.some(a => a.id === id));
         assert.deepEqual(seen(await asMember("team")).usageSignins, [], "no rows for a member");
-        const before = served.length;
-        for (const op of ["usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel", "usage-signin-remove"]) {
-          const extra = op === "usage-signin-start" ? { label: "X" } : op === "usage-signin-code" ? { id, code: CODE } : op === "usage-signin-remove" ? { id, confirm: id } : { id };
+        // Task 453: a member's own Claude sign-in is the host's to offer. This one doesn't, and says 403 to each step.
+        for (const op of ["usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel"]) {
+          const extra = op === "usage-signin-start" ? { label: "X", accept: true } : op === "usage-signin-code" ? { id, code: CODE } : { id };
           assert.equal((await asMember(op, extra)).status, 403, op + " member");
         }
+        const before = served.length;
+        assert.equal((await asMember("usage-signin-remove", { id, confirm: id })).status, 403, "remove member");
         const removing = await relayed("usage-signin-remove", { id, confirm: id });
         assert.deepEqual([removing.status, removing.json.error], [403, "Usage sign-ins are managed on this Mac only."], "remove relayed");
         assert.equal(served.length, before, "none of them reached the host");

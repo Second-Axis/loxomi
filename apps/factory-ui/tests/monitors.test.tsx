@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UIProvider } from "../app/ui";
 import Monitors, { MonitorsView } from "../app/monitors";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { decodeMonitor, decodeMonitors, heldMonitor, outcomeText, relative, type Monitor, type MonitorList } from "../lib/monitors";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
@@ -85,7 +85,7 @@ await test("outcomes and one-shot schedules read in words", () => {
   assert.deepEqual([relative(NOW + 30 * 60_000, NOW), relative(NOW - 3 * 86_400_000, NOW), relative(NOW + 10_000, NOW)],
     ["in 30 min", "3 d ago", "in less than a minute"]);
   const once = decodeMonitor(raw({ schedule:{ kind:"once", at:NOW + 5 * H }, scheduleText:"Once at 2027-01-15T13:00:00.000Z" }))!;
-  assert.match(view(ok(once)), /Once at 2027-01-15T13:00:00.000Z \([^)]+\)/, "one-shot adds the local absolute time");
+  assert.match(view(ok(once)), />Once on Jan 15, 2027[^<Z]+</, "a one-time wake-up in local time, never the raw timestamp");
 });
 
 await test("empty, unsupported, unknown agent, loading and offline states", () => {
@@ -143,6 +143,7 @@ async function transport(url:string, init:RequestInit) {
   const json = (v:unknown, status = 200) => Response.json(v, { status });
   if (req.headers.get("authorization") !== "Bearer " + OWNER) return json({ error:"Owner required" }, 403);
   if (host === "old") return new Response("Not found", { status:404 });
+  if (u.pathname === "/monitors") return json({ version:1, monitors:rows, ownerToken:OWNER });
   const m = u.pathname.match(/^\/agents\/([^/]+)\/monitors(?:\/([^/]+))?$/);
   if (!m) return json({ error:"nope", code:"not_routed" }, 404);
   if (m[1] !== "orchestrator") return json({ error:"Agent not found", code:"agent_not_found" }, 404);
@@ -175,7 +176,31 @@ await test("list: owner bearer, agent-scoped route, exact allowlist; no token or
   assert.deepEqual(r.json.monitors, [decodeMonitor(raw())]);
   assert.doesNotMatch(r.text, new RegExp(OWNER));
   assert.equal((await run("monitors", { agent:"nobody" })).json.status, "agent_not_found");
-  for (const bad of [{ agent:"../x" }, { agent:"orchestrator", extra:1 }, {}]) assert.equal((await run("monitors", bad)).status, 400);
+  for (const bad of [{ agent:"../x" }, { agent:"orchestrator", extra:1 }, { agent:"" }]) assert.equal((await run("monitors", bad)).status, 400);
+});
+
+await test("all agents (task 668): no agent reads GET /monitors; name, own and slowed marks pass; a change still names its agent", async () => {
+  rows = [raw({ workerName:"Fix the read-me", self:"idea", slowed:7 }), raw({ id:"mon_2", worker:"setup", self:null })];
+  const r = await run("monitors");
+  assert.deepEqual(calls.at(-1), { path:"/monitors", method:"GET", auth:"Bearer " + OWNER, body:undefined });
+  assert.deepEqual(r.json.monitors.map((m:Monitor) => [m.worker, m.workerName, m.self, m.slowed]),
+    [["orchestrator", "Fix the read-me", true, 7], ["setup", undefined, undefined, undefined]]);
+  for (const op of ["monitor-pause", "monitor-remove"]) assert.equal((await run(op, { id:"mon_1", paused:true })).status, 400);
+  host = "old";
+  assert.equal((await run("monitors")).json.status, "unsupported");
+  host = "current";
+});
+
+await test("all agents: each row names its agent and says when the agent set it itself and when LM slowed it", () => {
+  const html = view(ok(...decodeMonitors({ monitors:[raw({ workerName:"Fix the read-me", self:"idea", slowed:7 }), raw({ id:"mon_2", workerName:"Setup" })] })), { all:true });
+  assert.match(html, /<h3[^>]*>Fix the read-me<\/h3>/);
+  assert.match(html, /<h3[^>]*>Setup<\/h3>/);
+  assert.equal(html.match(/data-slot="badge"/g)?.length, 2, "only the first row has marks");
+  assert.match(html, />Set by the agent itself</);
+  assert.match(html, />Slowed down, its last 7 wake-ups did nothing</);
+  assert.match(html, /They may set their own, for any reason\./);
+  assert.doesNotMatch(html, /data-slot="separator"/, "the list stands alone");
+  assert.doesNotMatch(view(ok(decodeMonitor(raw())!)), /data-slot="badge"|They may set/, "an agent's own section is as before");
 });
 
 await test("pause, resume and remove send exact payloads with the seen revision", async () => {
@@ -237,7 +262,7 @@ await test("M3 loading and load error: spinner icon is decoration, the words are
   noMantine(failed);
   const alert = between(failed, '<div class="flex flex-wrap items-center gap-2" role="alert">', "</div>");
   assert.match(alert, /<p class="[^"]*text-sm text-muted-foreground[^"]*">Couldn&#x27;t load monitors\. Host unavailable\.<\/p>/);
-  assert.match(alert, /<button[^>]*data-app=""[^>]*>.*lucide-refresh-cw.*Retry<\/button>/s, "the app/ui Button on shadcn");
+  assert.match(alert, /lucide-lm-wifi-alert icon-bad.*<button[^>]*data-app=""[^>]*>.*lucide-rotate-cw.*Retry<\/button>/s, "the app/ui Button on shadcn");
 });
 
 await test("M3 non-ok, empty, notice and stale line keep their roles and words", () => {
@@ -250,7 +275,7 @@ await test("M3 non-ok, empty, notice and stale line keep their roles and words",
   const notice = view(ok(m), { notice:"That monitor was already removed." });
   assert.match(notice, /<p class="[^"]*text-xs[^"]*" role="status">That monitor was already removed\.<\/p>/);
   const stale = view(ok(m), { error:"Host unavailable." });
-  assert.match(stale, /<p class="[^"]*text-xs text-muted-foreground[^"]*" role="alert">Showing the last loaded monitors\. Host unavailable\.<\/p>/);
+  assert.match(stale, /<p class="[^"]*text-xs text-muted-foreground[^"]*" role="alert"><svg [^>]*lucide-lm-wifi-alert.*?<\/svg>Showing the last loaded monitors\. Host unavailable\.<\/p>/);
   assert.match(stale, /every five hours check CI/, "the last list stays");
   for (const html of [unsupported, empty, notice, stale]) noMantine(html);
 });

@@ -172,7 +172,7 @@ await test("removed workspace: a saved workspace no longer in projects opens the
   host.projects = [{ id: "p1", name: "Fixture one" }, { id: "p2", name: "Fixture two" }];
 });
 
-await test("a different account on the same tab (member): nothing restored, no chat requested, the owner's chat never shown", async () => {
+await test("a different account on the same tab (a teammate): the owner's saved chat is neither restored nor requested", async () => {
   const before = kept();
   host.session = MEMBER;
   await page?.unmount();
@@ -186,9 +186,9 @@ await test("a different account on the same tab (member): nothing restored, no c
   await act(async () => root.render(<UIProvider><Page/></UIProvider>));
   await settle(400);
   assert.ok(calls.some(c => c.op === "session"));
-  assert.ok(!calls.some(c => c.op === "events" || c.op === "detail" || c.op === "directory"), "no chat or directory for the member");
-  assert.ok(!titles.some(t => /Session p2|orchestrator/.test(t)), "nothing of the owner's chats");
-  assert.ok(!el.textContent?.includes("history."));
+  // They start on their own workspace's default chat (task 317), not on the one the owner left open in this tab.
+  assert.ok(calls.filter(c => c.op !== "session" && c.op !== "projects").every(c => c.project === "p1"), "only their own workspace is asked for");
+  assert.ok(!titles.some(t => /Session p/.test(t)), "the owner's saved chat never shows");
   assert.deepEqual(kept(), before, "the member wrote nothing and read nothing");
   watch.disconnect();
   await act(async () => root.unmount());

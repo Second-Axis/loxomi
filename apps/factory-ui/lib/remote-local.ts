@@ -7,7 +7,8 @@ import { Failure } from "./projects";
 // packages/remote/remote.public.json. tests/remote-vendor.test.ts fails when they drift or when any app source
 // imports outside the app again (#1890, local-integration).
 import { approveOwner, ownerState, revokeOwner } from "./remote-vendor/owner";
-import { deploymentPublicValues, disableConnector, enableConnector, readConnectorStatus, REMOTE_NOT_CONFIGURED } from "./remote-vendor/connectorConfig";
+import { deploymentPublicValues, disableConnector, enableConnector, LOCAL_HOST, LOCAL_PORT, localRelaySettings, readConnectorStatus,
+  REMOTE_NOT_CONFIGURED, resumeLocalRelay, startLocalRelay, stopLocalRelay, type PublicRemoteValues } from "./remote-vendor/connectorConfig";
 import publicValues from "./remote-vendor/remote.public.json";
 
 // Local, owner-only remote access ops (#1937, contract #1770 v1.3). Answered on this Mac from the
@@ -21,12 +22,18 @@ export type PendingRequest = { handle: string; email: string; workspace: string;
 export type OwnerState = { binding: Binding | null; pending: PendingRequest[] };
 export type Approval = { handle: string; email: string; workspace: string };
 
+/** The relay on this machine: its settings (the ones in use, or the last or default ones to start from). */
+export type LocalRelayForm = { publicUrl: string; host: string; port: number; googleClientId: string; workspaceDomain: string; ownerEmail: string };
+export type LocalRelayView = LocalRelayForm & { on: boolean };
+
 export type RemoteHelpers = {
   connector(): unknown | Promise<unknown>;
   setConnector(enabled: boolean, workspace: string): unknown | Promise<unknown>;
   ownerState(workspace: string): unknown | Promise<unknown>;
   approveOwner(request: Approval): unknown | Promise<unknown>;
   revokeOwner(): unknown | Promise<unknown>;
+  localRelay(): unknown | Promise<unknown>;
+  setLocalRelay(settings: LocalRelayForm | null, workspace: string): unknown | Promise<unknown>;
 };
 
 /**
@@ -47,9 +54,19 @@ export function localValuesPath(cwd = process.cwd()): string | null {
 // from remote.local.json when this checkout has one, else the checked-in remote.public.json (unconfigured in the
 // repository), never from the request. valuesPath: tests only (null: the checked-in file alone).
 export function localHelpers(dir?: string, valuesPath: string | null = localValuesPath()): RemoteHelpers {
+  const localRelay = (): LocalRelayView => {
+    const used = localRelaySettings(dir);
+    if (used) return used;
+    let saved: PublicRemoteValues | null = null;
+    try { saved = deploymentPublicValues(publicValues, valuesPath); } catch { /* the form starts empty */ }
+    return { on: false, publicUrl: "", host: LOCAL_HOST, port: LOCAL_PORT, googleClientId: saved?.googleClientId ?? "",
+      workspaceDomain: saved?.workspaceDomain ?? "", ownerEmail: saved?.ownerEmail ?? "" };
+  };
   return {
     connector: () => readConnectorStatus(dir),
     setConnector: (enabled, workspace) => {
+      // With the relay on this machine the switch turns that relay on and off; it never changes which relay is used.
+      if (enabled && resumeLocalRelay(workspace, dir)) return readConnectorStatus(dir);
       if (enabled) {
         // Read on each switch, so a values file added later applies without restarting LM.
         const values = deploymentPublicValues(publicValues, valuesPath);
@@ -61,6 +78,11 @@ export function localHelpers(dir?: string, valuesPath: string | null = localValu
     ownerState: workspace => ownerState(workspace, dir),
     approveOwner: request => approveOwner(request, dir),
     revokeOwner: () => revokeOwner(dir),
+    localRelay,
+    setLocalRelay: (settings, workspace) => {
+      if (settings) startLocalRelay(workspace, settings, dir); else stopLocalRelay(dir);
+      return localRelay();
+    },
   };
 }
 let helpers = localHelpers();
@@ -71,6 +93,8 @@ export function setRemoteHelpers(next?: RemoteHelpers) { helpers = next ?? local
 export const remoteLocalOps: Record<string, string[]> = {
   "remote-connector": [], "remote-connector-set": ["enabled"],
   "remote-owner": [], "remote-owner-approve": ["handle", "email", "workspace"], "remote-owner-revoke": [],
+  // The one place settings come from this screen: the owner's own address and sign-in values, checked by connectorConfig.ts.
+  "remote-local": [], "remote-local-set": ["enabled", "publicUrl", "host", "port", "googleClientId", "workspaceDomain", "ownerEmail"],
 };
 
 function invalid(ok: unknown, status = 400, message = "Invalid request."): asserts ok {
@@ -104,6 +128,12 @@ function owner(value: unknown): OwnerState {
   invalid(v && typeof v === "object", 502, "The owner state is unreadable.");
   return { binding: binding(v.binding), pending: pending(v.pending) };
 }
+const relayTexts = ["publicUrl", "host", "googleClientId", "workspaceDomain", "ownerEmail"] as const;
+function relay(value: unknown): LocalRelayView {
+  const v = value as LocalRelayView | null;
+  invalid(v && typeof v.on === "boolean" && Number.isInteger(v.port) && relayTexts.every(k => typeof v[k] === "string"), 502, "The relay settings are unreadable.");
+  return { on: v.on, publicUrl: v.publicUrl, host: v.host, port: v.port, googleClientId: v.googleClientId, workspaceDomain: v.workspaceDomain, ownerEmail: v.ownerEmail };
+}
 // owner.ts reports a stale or concurrent approval as an OwnerError {status, code}, or a result carrying a code.
 function stale(code: unknown): never | void {
   if (code === "pending_changed") throw new Failure(409, "The request changed.", "pending_changed");
@@ -134,6 +164,16 @@ export async function remoteLocal(b: Record<string, unknown>, workspace: string)
       invalid(typeof b.enabled === "boolean");
       const enabled = b.enabled;
       return connector(await local(() => helpers.setConnector(enabled, workspace), save, true));
+    }
+    case "remote-local": return relay(await local(() => helpers.localRelay(), read));
+    case "remote-local-set": {
+      invalid(typeof b.enabled === "boolean");
+      if (!b.enabled) return relay(await local(() => helpers.setLocalRelay(null, workspace), save, true));
+      invalid(relayTexts.every(k => typeof b[k] === "string" && (b[k] as string).length <= 320) && Number.isInteger(b.port));
+      const field = (k: typeof relayTexts[number]) => (b[k] as string).trim();
+      const settings = { publicUrl: field("publicUrl"), host: field("host"), port: b.port as number, googleClientId: field("googleClientId"),
+        workspaceDomain: field("workspaceDomain"), ownerEmail: field("ownerEmail") };
+      return relay(await local(() => helpers.setLocalRelay(settings, workspace), save, true));
     }
     case "remote-owner": return owner(await local(() => helpers.ownerState(workspace), read));
     case "remote-owner-approve": {

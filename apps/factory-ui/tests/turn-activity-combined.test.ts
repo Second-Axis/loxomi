@@ -17,7 +17,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Timeline from "../app/timeline";
 import { UIProvider } from "../app/ui";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import type { Socket } from "../lib/events";
 import { connectLedger } from "../lib/client";
 import type { Feed } from "../lib/chat-memory";

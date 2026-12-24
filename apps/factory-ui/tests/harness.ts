@@ -4,7 +4,7 @@ import { HarnessServer } from "../../../packages/server/src/server";
 import {
   AgentLoop, askUserTool, CapabilityBroker, FakeProvider, Ledger, WorkspaceManager,
 } from "../../../packages/core/src/index";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 
 const ledger = new Ledger(":memory:");

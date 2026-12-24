@@ -130,7 +130,7 @@ async function addAndPair(email: string) {
 }
 const factory = () => base.slice("/factories/".length);
 
-test("#595 closed history through the relay: {tasks, next} pages, following next returns the rest with no repeats, host visibility holds", async () => {
+test("#595 closed history through the relay: {tasks, next} pages, following next returns the rest with no repeats, the same for every member", async () => {
   // Member work runs only on team capacity (the host's rule).
   expect((await ownerHttp("PATCH", base + "/settings", { capacity: "team" })).status).toBe(200);
   await addAndPair(A);
@@ -164,12 +164,14 @@ test("#595 closed history through the relay: {tasks, next} pages, following next
     expect(typeof next).toBe("string");
     expect(next).toMatch(/^[A-Za-z0-9_-]{1,256}$/); // the relay's cursor shape accepts what the host emits
   }
-  expect(pages).toEqual([2, 2, 1]);
+  expect(pages).toEqual([2, 2, 2]);
   expect(new Set(seen).size).toBe(seen.length); // no repeats
-  expect(seen).toEqual([...mine].reverse()); // newest first; Bo's private task never shows for Anna
-  // Bo's closed page holds only Bo's own task.
+  const all = [...mine, bos.json.task.id].reverse();
+  expect(seen).toEqual(all); // newest first, with Bo's: everyone in the project reads the whole Queue (task 874)
   const bo = await call(B, { op: "tasks", ...F, scope: "closed" });
-  expect(bo.json.tasks.map((t: { id: number }) => t.id)).toEqual([bos.json.task.id]);
+  expect(bo.json.tasks.map((t: { id: number }) => t.id)).toEqual(all);
+  // Reading is all: Anna can't change what Bo asked for.
+  expect(bo.json.tasks.map((t: { caps: { canEdit: boolean } }) => t.caps.canEdit)).toEqual([true, ...mine.map(() => false)]);
   // A bad page shape is the relay's 400, before the host.
   expect((await call(A, { op: "tasks", ...F, scope: "closed", limit: 0 })).status).toBe(400);
   expect((await call(A, { op: "tasks", ...F, scope: "open", before: "abc" })).status).toBe(400);
@@ -190,9 +192,9 @@ test("#595 retitle through the relay: a member renames their own task (explicit)
   const short = await call(A, { op: "task-update", ...F, id, revision: await rev(), title: "abc" });
   expect([short.status, short.json.code]).toEqual([400, "invalid"]);
 
-  // Bo can't see Anna's private task at all; once the owner shares it, the host refuses the rename.
-  const hidden = await call(B, { op: "task-update", ...F, id, revision: await rev(), title: "Bo renames Anna's task" });
-  expect([hidden.status, hidden.json.code]).toEqual([404, "task_not_found"]);
+  // Bo reads Anna's task, and the host refuses the rename, also once the owner lets everyone reply on it.
+  const first = await call(B, { op: "task-update", ...F, id, revision: await rev(), title: "Bo renames Anna's task" });
+  expect([first.status, first.json.code]).toEqual([403, "forbidden"]);
   expect((await ownerHttp("PATCH", base + "/tasks/" + id, { revision: await rev(), visibility: "team" })).status).toBe(200);
   const other = await call(B, { op: "task-update", ...F, id, revision: await rev(), title: "Bo renames Anna's task" });
   expect([other.status, other.json.code]).toEqual([403, "forbidden"]);

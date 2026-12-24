@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, RefreshCw } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useEffect, useRef, useState } from "react";
 import { rpc, usePoll } from "../lib/client";
+import { useAgentName } from "./chat-links";
 import { actionText, settledCode, settledText, type ApprovalList, type PendingApproval } from "../lib/approvals";
 
 export type Resolution = "approved" | "denied";
@@ -39,7 +40,7 @@ export function ApprovalDetails({ details, defaultOpen = false }:{ details:strin
   return <Collapsible defaultOpen={defaultOpen}>
     <CollapsibleTrigger asChild>
       <Button variant="ghost" size="xs" className="group/details -ml-2 text-muted-foreground">
-        <ChevronRight aria-hidden className="transition-transform group-data-[state=open]/details:rotate-90"/>Technical details
+        <Icon name="open" className="transition-transform group-data-[state=open]/details:rotate-90"/>Technical details
       </Button>
     </CollapsibleTrigger>
     <CollapsibleContent>
@@ -58,26 +59,26 @@ export function ApprovalPreview({ preview, label }:{ preview:string; label:strin
 export function ApprovalRow({ a, state, approveRef, decide }:{
   a:PendingApproval; state?:RowState; approveRef?:(el:HTMLButtonElement | null) => void; decide:(a:PendingApproval, r:Resolution) => void;
 }) {
-  const action = actionText(a);
+  const action = actionText(a), worker = useAgentName()(a.worker);
   const busy = state?.kind === "pending";
   const settled = state?.kind === "done" || state?.kind === "settled";
   return <li className="grid gap-1.5 border-t border-border py-3 first:border-t-0 first:pt-0 last:pb-0" aria-busy={busy || undefined}>
     <div className="flex flex-wrap items-baseline gap-2">
-      <span className="font-medium text-foreground">{a.worker}</span>
+      <span className="font-medium text-foreground"><Icon name="approval" plain className="mr-1.5 inline-block size-4 align-[-3px]"/>{worker}</span>
       {a.task !== undefined && <span className="text-xs text-muted-foreground">#{a.task}</span>}
     </div>
     {a.reason && <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{a.reason}</p>}
     <p className="text-xs text-muted-foreground">Action: {action}</p>
-    {a.preview ? <ApprovalPreview preview={a.preview} label={"What " + a.worker + " will run"}/>
+    {a.preview ? <ApprovalPreview preview={a.preview} label={"What " + worker + " will run"}/>
       : a.details && <ApprovalDetails details={a.details}/>}
     {!settled && <div className="flex gap-2 pt-1">
-      <Button size="sm" ref={approveRef} disabled={busy} aria-label={"Approve " + action + " for " + a.worker}
+      <Button size="sm" ref={approveRef} disabled={busy} aria-label={"Approve " + action + " for " + worker}
         onClick={() => decide(a, "approved")}>{busy && state.resolution === "approved" ? "Approving…" : "Approve"}</Button>
-      <Button size="sm" variant="outline" disabled={busy} aria-label={"Deny " + action + " for " + a.worker}
+      <Button size="sm" variant="outline" disabled={busy} aria-label={"Deny " + action + " for " + worker}
         onClick={() => decide(a, "denied")}>{busy && state.resolution === "denied" ? "Denying…" : "Deny"}</Button>
     </div>}
-    {state?.kind === "done" && <p className="text-xs text-muted-foreground" role="status">{verb(state.resolution)} once.</p>}
-    {state?.kind === "settled" && <p className="text-xs text-muted-foreground" role="status">{settledText[state.code] ?? settledText.not_pending}.</p>}
+    {state?.kind === "done" && <p className="text-xs text-muted-foreground" role="status"><Icon name={state.resolution === "approved" ? "succeeded" : "refused"} className="mr-1 inline-block size-3.5 align-[-2px]"/>{verb(state.resolution)} once.</p>}
+    {state?.kind === "settled" && <p className="text-xs text-muted-foreground" role="status"><Icon name="info" className="mr-1 inline-block size-3.5 align-[-2px]"/>{settledText[state.code] ?? settledText.not_pending}.</p>}
     {state?.kind === "error" && <Alert variant="destructive"><AlertDescription>{state.text}</AlertDescription></Alert>}
   </li>;
 }
@@ -93,10 +94,10 @@ export function ApprovalsView({ list, rows, error, states, message, decide, retr
   headingRef?:React.Ref<HTMLHeadingElement>; approveRef?:(id:string) => (el:HTMLButtonElement | null) => void;
 }) {
   const waiting = rows.filter(a => !["done", "settled"].includes(states[a.id]?.kind ?? "")).length;
-  const retryButton = <Button variant="outline" size="xs" onClick={retry}><RefreshCw aria-hidden/> Retry</Button>;
+  const retryButton = <Button variant="outline" size="xs" onClick={retry}><Icon name="retry"/> Retry</Button>;
   const shown = rows.length > 0;
   if (!shown && !message) return error ? <Alert variant="destructive" className="approvals mx-4 mt-3 w-auto shrink-0">
-    <AlertDescription>{list ? "Couldn't refresh approvals." : "Couldn't load approvals."} {error}</AlertDescription>
+    <Icon name="connectionProblem"/><AlertDescription>{list ? "Couldn't refresh approvals." : "Couldn't load approvals."} {error}</AlertDescription>
     <AlertAction>{retryButton}</AlertAction>
   </Alert> : null;
   // One tree for both cases, so the live region stays the same element when the last row leaves and
@@ -105,6 +106,7 @@ export function ApprovalsView({ list, rows, error, states, message, decide, retr
     <Card size="sm">
       {shown && <CardHeader>
         <div className="flex items-center gap-2">
+          <Icon name="approvalsWaiting" className="size-4"/>
           <h2 id="approvals-heading" ref={headingRef} tabIndex={-1} className="text-sm font-medium outline-none">Waiting on you</h2>
           {list?.status === "ok" && <Badge variant="secondary" aria-label={waiting + " pending"}>{waiting}</Badge>}
         </div>
@@ -112,7 +114,7 @@ export function ApprovalsView({ list, rows, error, states, message, decide, retr
       <CardContent className="grid gap-2">
         <div role="status" aria-live="polite">{message && <p className="text-xs">{message}</p>}</div>
         {shown && list && error && <Alert variant="destructive">
-          <AlertDescription>Showing the last loaded list. {error}</AlertDescription><AlertAction>{retryButton}</AlertAction>
+          <Icon name="connectionProblem"/><AlertDescription>Showing the last loaded list. {error}</AlertDescription><AlertAction>{retryButton}</AlertAction>
         </Alert>}
         {shown && <ul aria-labelledby="approvals-heading" className="max-h-[min(40vh,28rem)] overflow-y-auto">
           {rows.map(a => <ApprovalRow key={a.id} a={a} state={states[a.id]} approveRef={approveRef?.(a.id)} decide={decide}/>)}
@@ -138,7 +140,7 @@ function OwnerApprovals({ project }:{ project:string }) {
   const previous = useRef<PendingApproval[]>([]);
   const [states, setStates] = useState<Record<string, RowState>>({});
   const [message, setMessage] = useState("");
-  const inflight = useRef(new Set<string>());
+  const inflight = useRef(new Set<string>()), named = useAgentName();
   const mounted = useRef(true);
   const heading = useRef<HTMLHeadingElement>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
@@ -170,7 +172,7 @@ function OwnerApprovals({ project }:{ project:string }) {
     focusAfter.current = { id:a.id, index:Math.max(0, rows.findIndex(r => r.id === a.id)) };
     setKept(k => ({ ...k, [a.id]:{ row:a } }));
     setStates(s => ({ ...s, [a.id]:{ kind:"pending", resolution } }));
-    const label = actionText(a) + " for " + a.worker;
+    const label = actionText(a) + " for " + named(a.worker);
     try {
       await rpc({ op:"approval-decide", project, id:a.id, resolution });
       if (!mounted.current) return;

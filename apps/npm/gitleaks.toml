@@ -1,0 +1,12 @@
+title = "The npm package loxomi"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Keys that `next build` makes at random for each build, for preview mode and server actions. LM's web app uses neither, so they protect nothing."
+paths = [
+  '''^package/lm/web/\.next/prerender-manifest\.json$''',
+  '''^package/lm/web/\.next/server/preview-props\.json$''',
+  '''^package/lm/web/\.next/server/server-reference-manifest\.json$''',
+]

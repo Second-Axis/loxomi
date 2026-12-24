@@ -193,7 +193,8 @@ test("two verified members authenticate with their own identity; outsiders and r
   const team = await call(kabirBearer, "GET", "/factories/" + FACTORY + "/team");
   expect(team.status).toBe(200);
   expect(team.json.viewer).toEqual({ principal: "user:kabir", role: "user" });
-  expect((await call(kabirBearer, "GET", "/factories")).json).toEqual({ factories: [{ id: FACTORY, role: "user" }] });
+  expect((await call(kabirBearer, "GET", "/factories")).json).toEqual({ factories: [{ id: FACTORY, role: "user", owner: { name: "Aakash" },
+    you: { id: "user:kabir", name: "Kabir" }, remotes: [] }] });
   expect((await call(ownerToken, "GET", "/factories/" + FACTORY + "/team")).json.viewer).toEqual({ principal: "user:aakash", role: "owner" });
 
   // A second member, Admin.
@@ -214,7 +215,15 @@ test("two verified members authenticate with their own identity; outsiders and r
   const after = await call(kabirBearer, "GET", "/factories/" + FACTORY + "/team");
   expect(after.status).toBe(404);
   expect(after.json.code).toBe("factory_not_found");
+  // A teammate may leave, whatever their role, and only by their own name (task 993). It ends their bearer like a removal.
+  const noah = (await call(ownerToken, "PUT", "/factories/" + FACTORY + "/members/noah", { role: "user" })).json.enrollmentToken;
+  const noahBearer = (await call(null, "POST", "/auth", { identityToken: noah })).json.token;
+  expect((await call(noahBearer, "PUT", "/factories/" + FACTORY + "/members/noah", { role: "admin" })).json.code).toBe("forbidden");
+  expect((await call(noahBearer, "DELETE", "/factories/" + FACTORY + "/members/riya")).json.code).toBe("forbidden");
+  expect((await call(noahBearer, "DELETE", "/factories/" + FACTORY + "/members/noah")).json.member.status).toBe("removed");
+  expect((await call(noahBearer, "GET", "/factories/" + FACTORY + "/team")).status).toBe(404);
   // The owner can never be removed or demoted.
+  expect((await call(ownerToken, "DELETE", "/factories/" + FACTORY + "/members/aakash")).status).toBe(403);
   expect((await call(riyaBearer, "DELETE", "/factories/" + FACTORY + "/members/aakash")).status).toBe(403);
   expect((await call(riyaBearer, "PUT", "/factories/" + FACTORY + "/members/aakash", { role: "user" })).status).toBe(403);
 });
@@ -492,6 +501,38 @@ test("selection is holder-only and follows the initiator: members and their agen
   expect(store.subscriptionHome(sub, riya)).toBeDefined();
 });
 
+test("a Codex account the owner connects in Settings runs the owner's work, on any capacity, and never a member's (task 361)", async () => {
+  const { store, login } = rig();
+  store.setMember(owner, FACTORY, "kabir", "user");
+  const agent: Principal = { kind: "agent", id: "main" };
+  const names = async (pool: TeamPool, who?: Principal, initiator?: Principal) =>
+    pool.accounts(who, initiator as never).then((a) => a.map((x) => x.name), (e: Error) => "refused: " + e.message);
+  // A new Mac: nothing on the host, so nothing can run until the owner connects an account.
+  const fresh = new TeamPool(store, personalPool([]));
+  expect(await names(fresh, owner)).toEqual([]);
+  const id = await connect(store, login, owner, "owner@example.test");
+  const mine = "sub-" + id.slice(3);
+  await connect(store, login, kabir, "kabir@example.test");
+  const kabirs = store.subscriptionAccounts(kabir)[0]!;
+  for (const capacity of ["personal", "team", "pooled"] as const) {
+    store.setCapacity(owner, FACTORY, capacity);
+    expect(await names(fresh, owner)).toEqual([mine]);
+    expect(await names(fresh, agent, owner)).toEqual([mine]);
+    // The host's accounts stay, first.
+    expect(await names(new TeamPool(store, personalPool(["aakash-max"])), owner)).toEqual(["aakash-max", mine]);
+    // A member's work never runs on it, and the owner's never on a member's.
+    expect(await names(fresh, kabir)).toEqual(capacity === "team" ? [kabirs.name] : expect.stringMatching(/^refused: Member capacity is off/));
+    // Settings says the same.
+    expect(store.team(owner, FACTORY).accounts.find((a) => a.id === id)!.pool).toEqual({ eligible: true });
+  }
+  const account = store.subscriptionAccounts(owner)[0]!;
+  expect(store.subscriptionHome(account, owner)).toBeDefined();
+  expect(store.subscriptionHome(account, kabir)).toBeUndefined();
+  // Disconnected: gone from the next selection.
+  store.removeSubscription(owner, FACTORY, id);
+  expect(await names(fresh, owner)).toEqual([]);
+});
+
 test("launch credentials: personal Claude gets exactly its token; any team key candidate fails closed in both adapters", async () => {
   const r = rig();
   const { store } = r;
@@ -508,7 +549,7 @@ test("launch credentials: personal Claude gets exactly its token; any team key c
   expect(await codexLaunch(codexAcct, accounts, store)).toBeUndefined();
   expect(await codexLaunch(codexAcct, accounts)).toBeUndefined();
   expect((await claudeCredential({ provider: "claude", name: "aakash-max", tags: [] }, accounts, store))!.env)
-    .toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "personal-oauth" });
+    .toEqual({ CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3" });
   const personal = (await codexLaunch({ provider: "codex", name: "work", tags: [] }, accounts, store))!;
   expect(personal).toMatchObject({ provider: "openai", home: accounts.home("work") });
   expect(personal.apiKey).toBeUndefined();
@@ -662,7 +703,7 @@ for await (const line of console) {
   if (m.method === "account/rateLimits/read") send({ id: m.id, result: { rateLimits: { primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 1800000000 } } } });
   if (m.method === "model/list") send({ id: m.id, result: { data: [{ model: "m1", isDefault: false }, { model: "m2", isDefault: true }] } });
 }`, { mode: 0o700 });
-  const client = codexClient(bin);
+  const client = codexClient(bin, (codex) => [codex]);
   const home = mkdtempSync(join(tmpdir(), "loxomi-codex-home-"));
   const started = await client.start(home, new AbortController().signal);
   expect(started.verificationUrl).toBe("https://auth.openai.com/codex/device");

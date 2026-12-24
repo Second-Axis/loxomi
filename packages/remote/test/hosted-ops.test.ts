@@ -32,7 +32,7 @@ else if (!RELAY) console.log("SKIP hosted ops: " + policyFile + " has no relayOp
 // Never relayed under these names: projects (answered from /v1/session), sign-in (a member's goes
 // out as enroll, which the relay allows) and sign-out. Plus removing a usage sign-in (#2600). The four
 // steps of a sign-in are relayed (task 33).
-const PAGE = ["projects", "sign-in", "sign-out"];
+const PAGE = ["projects", "sign-in", "sign-out", "join-step", "join-retry", "join-cancel", "join-again", "team-now", "team-check", "team-leave"];
 const USAGE = ["usage-signin-remove"];
 const SIGNIN = ["usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel"];
 

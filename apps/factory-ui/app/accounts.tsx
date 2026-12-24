@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CircleAlert, Copy, ExternalLink, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Trash2, UserRound, X } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import {
@@ -19,12 +19,13 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import type { SectionProps } from "./resources-view";
 import * as transport from "../lib/client";
-import { rpc } from "../lib/client";
+import { rpc, usePoll } from "../lib/client";
+import { useAgentName } from "./chat-links";
 import { UsageSigninDialog } from "./usage-signin-dialog";
 import {
-  accountUsage, ago, checkedText, checkingLoop, deleteText, displayName, duration, envBadge, keepReason, lastCheckText, notUsed, pageOnLoopback, poolText,
+  accountSource, accountUsage, ago, checkedText, checkingLoop, deleteText, displayName, duration, envBadge, keepReason, lastCheckText, notUsed, pageOnLoopback, personal, poolText,
   providerLabel, reasonLabel, remaining, resetLabel, runObserved, sourceLabel, timeMarker, unmeasured, unmeasuredWords, usageStatement, usageText,
-  usageView, windowKey, windowLabels, windowSentence, type Account, type CanAdd, type Login, type Subscription, type Team, type Unmeasured,
+  usageView, windowKey, windowLabels, windowSentence, type Account, type AccountUse, type CanAdd, type Login, type Subscription, type Team, type Unmeasured,
   type Window,
 } from "../lib/settings";
 
@@ -53,7 +54,7 @@ export function CopyButton({ value, children = "Copy", size = "xs" }: { value: s
     clipboard.writeText(value).then(() => setState("copied"), () => setState("failed"));
   };
   return <Button type="button" variant="outline" size={size} onClick={copy}>
-    {state === "copied" ? <Check aria-hidden="true"/> : state === "failed" ? <CircleAlert aria-hidden="true"/> : <Copy aria-hidden="true"/>}
+    <Icon name={state === "copied" ? "confirm" : state === "failed" ? "problem" : "copy"}/>
     <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : children}</span>
   </Button>;
 }
@@ -118,8 +119,8 @@ export function DeviceLogin({ project, factory, close, done }: {
         <DialogTitle>Connect Codex</DialogTitle>
         <DialogDescription>Sign in with ChatGPT on OpenAI's own page. Loxomi never sees your password.</DialogDescription>
       </DialogHeader>
-      <p className="text-sm text-muted-foreground">This subscription runs only <strong>your</strong> jobs in this Factory. It isn't shared with teammates.
-        They can see its plan and usage. The signed-in account is kept on this Factory's host machine, not in your browser.</p>
+      <p className="text-sm text-muted-foreground">This subscription runs only <strong>your</strong> jobs in this Factory. Teammates' work runs on it only if you share
+        it. They can see its plan and usage. The signed-in account is kept on this Factory's host machine, not in your browser.</p>
       {!pending && <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void start(); }}>
         <div className="grid gap-1.5">
           <Label htmlFor={field}>Label</Label>
@@ -139,11 +140,11 @@ export function DeviceLogin({ project, factory, close, done }: {
       {pending && <div className="grid gap-3 text-sm" aria-live="polite">
         {login.verificationUrl && login.userCode ? <>
           <p>1. Open <a className="inline-flex items-center gap-1 underline underline-offset-3" href={login.verificationUrl} target="_blank"
-            rel="noopener noreferrer">{new URL(login.verificationUrl).host} <ExternalLink aria-hidden="true"/></a></p>
+            rel="noopener noreferrer">{new URL(login.verificationUrl).host} <Icon name="newWindow"/></a></p>
           <p>2. Enter this code:</p>
           <div className="flex items-center gap-2"><code>{login.userCode}</code><CopyButton value={login.userCode}>Copy code</CopyButton></div>
         </> : <Alert role="alert" variant="destructive"><AlertDescription>The host didn't return a valid OpenAI sign-in link. Cancel and try again.</AlertDescription></Alert>}
-        <p role="status" className="flex items-center gap-2 text-muted-foreground"><LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none"/>
+        <p role="status" className="flex items-center gap-2 text-muted-foreground"><Icon name="loading" className="animate-spin motion-reduce:animate-none"/>
           Waiting for you to finish on OpenAI…{left !== null && left > 0 ? " Code expires in " + duration(left) + "." : ""}</p>
         {error && <Alert role="alert" variant="destructive"><AlertDescription>{error} Still waiting. You can cancel and start again.</AlertDescription></Alert>}
         <div className="flex justify-end"><Button type="button" variant="outline" onClick={() => void cancel()}>Cancel sign-in</Button></div>
@@ -194,16 +195,20 @@ export function SubscriptionRow({ item, pending, mutate, owner }: {
       {/* No success notice: "Saving…" while pending and the refreshed row are the feedback (#1274). */}
       <Button variant="outline" size="sm" disabled={pending !== null}
         onClick={() => void mutate(item.id, { op: "subscription-refresh", id: item.id }, "")}>
-        <RefreshCw/> Refresh usage</Button>
+        <Icon name="retry"/> Refresh usage</Button>
       <ConfirmButton disabled={pending !== null} title={"Disconnect " + item.label + "?"} action="Disconnect"
         description="The sign-in is deleted from the host and no jobs will use it. Connect it again later with a new code."
         onConfirm={() => void mutate(item.id, { op: "subscription-remove", id: item.id, confirm: item.id }, "Disconnected " + item.label + ".")}>
-        <Trash2/> Disconnect</ConfirmButton>
+        <Icon name="remove"/> Disconnect</ConfirmButton>
     </div>}
   </li>;
 }
 
-// One account in Teammates (each person's accounts). Usage is per window and never summed; pool is holder-only.
+// The op that deletes this account. A teammate's Claude sign-in is one of their subscriptions, and on the hosted page any
+// person's own sign-in is removed that way: account-remove works on the Mac only. The owner's Claude sign-ins have their own op.
+const removeOp = (a: Account) => personal(a) && (isHeldSignin(a) || hostedTransport) ? "subscription-remove"
+  : isUsageSignin(a) || isHeldSignin(a) ? "usage-signin-remove" : "account-remove";
+// One account in Teammates (each person's accounts). Usage is per window and never summed; pool is about its holder's jobs.
 export function AccountRow({ item, view, pending, mutate, now = Date.now() }: {
   item: Account; view: Team; pending: string | null; mutate: SectionProps["mutate"]; now?: number;
 }) {
@@ -211,10 +216,10 @@ export function AccountRow({ item, view, pending, mutate, now = Date.now() }: {
   return <li className="resourceRow" aria-busy={pending === item.id}>
     <div className="resourceMain">
       <strong>{item.label}</strong>
-      <small>{displayName(item.holder, view.viewer)} · {sourceLabel(item.source)}</small>
+      <small>{displayName(item.holder, view.viewer)} · {accountSource(item)}</small>
       {accountUsage(item, now).map((line, i) => <small key={i}>{line}</small>)}
       {item.source !== "env" && <small>{checkedText(item.checkedAt, now)}</small>}
-      <small>{poolText(item)}</small>
+      <small>{poolText(item)}{item.shared ? " · " + SHARED : ""}</small>
     </div>
     <div className="resourceState">
       <Badge variant={item.state === "connected" ? "secondary" : "outline"}>{item.state === "connected" ? "Connected" : "Unavailable"}</Badge>
@@ -225,11 +230,12 @@ export function AccountRow({ item, view, pending, mutate, now = Date.now() }: {
       {/* No success notice: "Saving…" while pending and the refreshed row are the feedback (#1274). */}
       {item.canRefresh && <Button variant="outline" size="sm" disabled={pending !== null}
         onClick={() => void mutate(item.id, { op: "account-refresh", id: item.id }, "")}>
-        <RefreshCw/> Refresh</Button>}
+        <Icon name="retry"/> Refresh</Button>}
       {item.canDisconnect && <ConfirmButton disabled={pending !== null} title={"Disconnect " + item.label + "?"} action="Disconnect"
-        description="The sign-in is deleted from the host and your jobs stop using it. Connect it again later with a new code."
-        onConfirm={() => void mutate(item.id, { op: "account-remove", id: item.id, confirm: item.id }, "Disconnected " + item.label + ".")}>
-        <Trash2/> Disconnect</ConfirmButton>}
+        description={item.source === "claude-signin" ? deleteText(item)
+          : "The sign-in is deleted from the host and your jobs stop using it. Connect it again later with a new code."}
+        onConfirm={() => void mutate(item.id, { op: removeOp(item), id: item.id, confirm: item.id }, "Disconnected " + item.label + ".")}>
+        <Icon name="remove"/> Disconnect</ConfirmButton>}
       {keep && <small>{keep}</small>}
     </div>}
   </li>;
@@ -249,7 +255,7 @@ const SPAN_USAGE = "col-span-full @min-[40rem]:col-span-2 @min-[40rem]:col-start
 // percentage; with one, the bar shows the measurement and the reset line says the limit was reached (#1294).
 // A window with no number (#1867 r8) says the host's word where the bar would be, and keeps its reset on the reset line
 // like every other window, so resets stay in one column: Limited, Near limit or OK only from the host, else Usage not reported.
-const LIMIT = <span className="inline-flex items-center gap-1 font-medium text-destructive"><CircleAlert aria-hidden="true" className="size-3.5 shrink-0"/>Limited</span>;
+const LIMIT = <span className="inline-flex items-center gap-1 font-medium text-destructive"><Icon name="limited" className="size-3.5 shrink-0"/>Limited</span>;
 const unmeasuredTone: Record<Unmeasured, string> = { limited: "", warning: "font-medium text-foreground", ok: "text-foreground", missing: "text-muted-foreground" };
 export function WindowRow({ window: w, label, now }: { window: Window; label: string; now: number }) {
   const left = remaining(w), reset = resetLabel(w.resetsAt, now);
@@ -290,7 +296,7 @@ function Status({ a }: { a: Account }) {
 export function AccountDetails({ a, now }: { a: Account; now: number }) {
   const keep = a.canDelete ? "" : keepReason(a), run = runObserved(a);
   const rows: [string, string][] = [
-    ["Source", sourceLabel(a.source)],
+    ["Source", accountSource(a)],
     ...(a.source === "env" ? [] : [[run ? "Last reported" : "Last checked", a.checkedAt !== null ? ago(a.checkedAt, now) : "Never"] as [string, string]]),
     ...(a.lastCheck ? [["Latest check", lastCheckText(a.lastCheck, now, isUsageSignin(a))] as [string, string]] : []),
     ["Jobs", poolText(a)],
@@ -303,16 +309,64 @@ export function AccountDetails({ a, now }: { a: Account; now: number }) {
   </dl>;
 }
 
+// ---- Sharing with the team (task 455). The host sends canShare to an account's holder only, so nobody else gets the switch.
+export const SHARED = "Shared with the team";
+function ShareSwitch({ a, view, pending, mutate, onFailure, showUses }: {
+  a: Account; view: Team; pending: string | null; mutate: SectionProps["mutate"]; onFailure: (text: string) => void; showUses: () => void;
+}) {
+  const id = useId(), on = a.shared === true;
+  // Not disabled while a change is saved: the switch keeps focus, and a second press does nothing.
+  const change = (shared: boolean) => {
+    if (pending !== null) return;
+    onFailure("");
+    mutate(a.id, { op: "account-share", id: a.id, shared }, "", { quiet: true }).catch((e: Error) => onFailure(e.message));
+  };
+  return <div className="col-span-full flex items-start gap-2" data-share="">
+    <Switch id={id} size="sm" className="mt-0.5" checked={on} disabled={!on && !a.canShare} aria-busy={pending === a.id || undefined}
+      aria-describedby={id + "-text"} onCheckedChange={change}/>
+    <div className="min-w-0 text-xs text-muted-foreground">
+      <Label htmlFor={id} className="text-xs text-foreground">Share with the team<span className="sr-only">: {a.label}</span></Label>
+      <p id={id + "-text"}>{on || a.canShare ? "Teammates' work uses up this account's limits." : a.shareRefusal === "organization"
+        ? "An organization manages this ChatGPT plan, so the account can't be shared." : "Codex keeps this login in the Keychain, so it can't be shared."}
+        {on && view.capacity !== "team" && (view.viewer.role === "owner" ? " Nobody can use it until you set Capacity to Team in Teammates."
+          : " Nobody can use it until the owner sets Capacity to Team.")}</p>
+      {on && <Button variant="link" size="xs" className="h-auto px-0" onClick={showUses}>Who used it<span className="sr-only">: {a.label}</span></Button>}
+    </div>
+  </div>;
+}
+// Who else ran turns on the account, and when. It stays readable after sharing is turned off.
+function AccountUses({ a, view, project, now }: { a: Account; view: Team; project: string; now: number }) {
+  const named = useAgentName();
+  const { data, error } = usePoll<AccountUse[]>({ op: "account-uses", project, factory: view.factory, id: a.id }, 15000);
+  const id = useId();
+  if (!a.shared && !data?.length) return null;
+  return <div className="mt-2 grid gap-1 rounded-md bg-muted px-3 py-2 text-xs" data-uses="">
+    <h3 id={id} className="font-medium">Used by teammates</h3>
+    {error ? <p role="alert" className="text-destructive">{error}</p> : !data ? <p role="status">Loading…</p>
+      : !data.length ? <p className="text-muted-foreground">Nobody has used it yet.</p>
+      : <ul aria-labelledby={id} className="grid max-h-60 gap-0.5 overflow-y-auto">
+        {data.map((u, i) => <li key={i} className="flex justify-between gap-3">
+          <span className="min-w-0 truncate">{displayName(u.person, view.viewer)} · {named(u.agent)}</span>
+          <time dateTime={new Date(u.at).toISOString()} title={new Date(u.at).toLocaleString()} className="shrink-0 text-muted-foreground">{ago(u.at, now)}</time>
+        </li>)}
+      </ul>}
+  </div>;
+}
+
 // #2442: a Claude sign-in the owner added on this Mac only to read plan usage.
 export const isUsageSignin = (a: Account) => a.source === "usage-signin";
 // Task 38: a Claude sign-in LM keeps on the Mac (Sign in with Claude). Agents use it. Sign in again keeps its id.
 export const isHeldSignin = (a: Account) => a.source === "claude-signin";
 // Task 343 (owner): every account can be deleted here, where the host says this viewer may (canDelete). It says so on the
 // Mac only; the relay would refuse it, so hosted Settings never offers it.
-const deletable = (a: Account) => a.canDelete === true && !hostedTransport;
-// What the row's More menu offers: Details, Sign in again on a held sign-in where the viewer can sign in, and Delete.
+// A teammate's own Claude sign-in is theirs to turn off or delete from anywhere (task 453).
+const ownSignin = (a: Account) => isHeldSignin(a) && personal(a) && a.mine && a.canDisconnect;
+const deletable = (a: Account) => ownSignin(a) || (a.canDelete === true && !hostedTransport);
+// What the row's More menu offers: Details, Sign in again on a held sign-in where the viewer can sign in, Turn off or on
+// for the viewer's own sign-in, and Delete.
 export const moreItems = (a: Account, open: boolean, again = false) => [open ? "Hide details" : "Details",
-  ...(isHeldSignin(a) && again ? ["Sign in again…"] : []), ...(deletable(a) ? ["Delete…"] : [])];
+  ...(isHeldSignin(a) && again ? ["Sign in again…"] : []), ...(ownSignin(a) ? [a.reason === "disabled" ? "Turn on" : "Turn off"] : []),
+  ...(deletable(a) ? ["Delete…"] : [])];
 
 // The row's More menu and its Delete confirmation. Nothing is sent before the person confirms. After a Delete the row is
 // gone, so focus goes to its group's heading; Cancel, or a Delete the host refused, leaves focus on More.
@@ -326,16 +380,18 @@ function RowMenu({ a, open, setOpen, details, more, pending, mutate, focusGroup,
   const remove = () => {
     confirmed.current = true;
     onFailure("");
-    // A Claude sign-in has its own host op; every other account is deleted by its id.
-    mutate(a.id, { op: isUsageSignin(a) || isHeldSignin(a) ? "usage-signin-remove" : "account-remove", id: a.id, confirm: a.id },
-      "Deleted " + a.label + ".", { quiet: true })
+    mutate(a.id, { op: removeOp(a), id: a.id, confirm: a.id }, "Deleted " + a.label + ".", { quiet: true })
       // The dialog may still be closing: its focus then goes to More too, not to the group.
       .catch((e: Error) => { confirmed.current = false; onFailure(e.message); more.current?.focus(); });
+  };
+  const turn = (enabled: boolean) => {
+    onFailure("");
+    mutate(a.id, { op: "subscription-toggle", id: a.id, enabled }, "", { quiet: true }).catch((e: Error) => onFailure(e.message));
   };
   return <>
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button ref={more} variant="ghost" size="icon-sm" aria-label={"More for " + a.label} title="More"><MoreHorizontal aria-hidden="true"/></Button>
+        <Button ref={more} variant="ghost" size="icon-sm" aria-label={"More for " + a.label} title="More"><Icon name="more"/></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-auto min-w-36" onCloseAutoFocus={event => {
         const to = next.current;
@@ -346,8 +402,10 @@ function RowMenu({ a, open, setOpen, details, more, pending, mutate, focusGroup,
       }}>
         {moreItems(a, open, !!again).map(item => item === "Delete…"
           ? <DropdownMenuItem key={item} variant="destructive" disabled={pending !== null}
-            onSelect={() => { next.current = "confirm"; setConfirm(true); }}><Trash2 aria-hidden="true"/> {item}</DropdownMenuItem>
+            onSelect={() => { next.current = "confirm"; setConfirm(true); }}><Icon name="remove"/> {item}</DropdownMenuItem>
           : item === "Sign in again…" ? <DropdownMenuItem key={item} disabled={pending !== null} onSelect={() => again?.()}>{item}</DropdownMenuItem>
+          : item === "Turn off" || item === "Turn on" ? <DropdownMenuItem key={item} disabled={pending !== null}
+            onSelect={() => turn(item === "Turn on")}>{item}</DropdownMenuItem>
           : <DropdownMenuItem key={item} onSelect={() => { if (!open) next.current = "details"; setOpen(!open); }}>{item}</DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -371,8 +429,8 @@ function RowMenu({ a, open, setOpen, details, more, pending, mutate, focusGroup,
 }
 
 export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled = false, restart = () => {}, opened = null,
-  focus = false, onFocused, signInAgain }: {
-  a: Account; view: Team; pending: string | null; mutate: SectionProps["mutate"]; now: number; focusGroup: () => void;
+  focus = false, onFocused, signInAgain, project = "" }: {
+  a: Account; view: Team; project?: string; pending: string | null; mutate: SectionProps["mutate"]; now: number; focusGroup: () => void;
   stalled?: boolean; restart?: () => void; opened?: number | null;
   // Task 38: opens Sign in with Claude for this held sign-in. Absent where the viewer can't sign in.
   signInAgain?: (a: Account) => void;
@@ -384,8 +442,9 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
   const more = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const self = useRef<HTMLLIElement>(null);
-  const signin = isUsageSignin(a), held = isHeldSignin(a);
-  const again = held && signInAgain ? () => signInAgain(a) : undefined;
+  const signin = isUsageSignin(a), held = isHeldSignin(a), shareable = a.mine && a.canShare !== undefined;
+  // Only the holder signs in again: nobody else can start a teammate's sign-in (task 453).
+  const again = held && a.mine && signInAgain ? () => signInAgain(a) : undefined;
   // A usage sign-in this Mac can't read (#2442 r27) never offers Refresh, whatever else the row says.
   const refreshable = a.canRefresh && !(signin && a.usage === "unsupported");
   useEffect(() => { if (focus && self.current) { self.current.focus(); onFocused?.(); } }, [focus]);
@@ -438,16 +497,16 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
             <span aria-live="polite" className="text-xs text-muted-foreground empty:hidden">{u.note}</span>
             {u.windows.length > 0 && action}
           </div>
-          {holder && <div className="truncate text-xs text-muted-foreground">{holder}</div>}
+          {holder && <div className="truncate text-xs text-muted-foreground">{holder}{a.shared ? " · " + SHARED : ""}</div>}
           {(signin || held) && a.account && <div className="truncate text-xs text-muted-foreground" data-signed-in="">
             {[a.account.email, a.account.plan].filter(Boolean).join(" · ")}</div>}
           {u.statement && <p className="text-xs text-muted-foreground" data-statement="">{u.statement}</p>}
           {failure && <p role="alert" className="mt-1 flex items-start gap-1 text-xs text-destructive" data-failure="">
-            <CircleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0"/><span>{failure}</span></p>}
+            <Icon name="warning" className="mt-px size-3.5 shrink-0"/><span>{failure}</span></p>}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {refreshable ? <Button ref={refreshButton} variant="ghost" size="icon-sm" aria-label={"Check usage for " + a.label} title="Check usage"
-            aria-disabled={busy || undefined} className="aria-disabled:opacity-50" onClick={check}><RefreshCw aria-hidden="true"/></Button>
+            aria-disabled={busy || undefined} className="aria-disabled:opacity-50" onClick={check}><Icon name="retry"/></Button>
             : <span aria-hidden="true" className="size-7"/>}
           <RowMenu a={a} open={open} setOpen={setOpen} details={details} more={more} pending={pending} mutate={mutate}
             focusGroup={focusGroup} onFailure={setFailure} {...(again ? { again } : {})}/>
@@ -456,8 +515,11 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
       {u.windows.map((w, i) => <WindowRow key={windowKey(w, i)} window={w} label={labels[i]} now={now}/>)}
       {!u.windows.length && <p className={SPAN_USAGE + " flex flex-wrap items-baseline gap-x-2 text-sm text-muted-foreground"}>
         <span aria-live="polite">{u.empty}</span>{action}</p>}
+      {shareable && (a.shared || a.state === "connected") && <ShareSwitch a={a} view={view} pending={pending} mutate={mutate} onFailure={setFailure}
+        showUses={() => { setOpen(true); requestAnimationFrame(() => details.current?.focus()); }}/>}
       <CollapsibleContent className="col-span-full">
-        <div ref={details} tabIndex={-1} aria-label={"Details for " + a.label} className="outline-none"><AccountDetails a={a} now={now}/></div>
+        <div ref={details} tabIndex={-1} aria-label={"Details for " + a.label} className="outline-none"><AccountDetails a={a} now={now}/>
+          {shareable && <AccountUses a={a} view={view} project={project} now={now}/>}</div>
       </CollapsibleContent>
     </li>
   </Collapsible>;
@@ -493,8 +555,8 @@ function AddClaudeAccount({ add }: { add: NonNullable<CanAdd["claude"]> }) {
   </Dialog>;
 }
 
-function ProviderGroup({ provider, rows, view, action, pending, mutate, now, stalled, restart, opened, signInAgain, focusId = null, onFocused }: {
-  provider: string; rows: Account[]; view: Team; action: ReactNode; pending: string | null; mutate: SectionProps["mutate"];
+function ProviderGroup({ provider, rows, view, project, action, pending, mutate, now, stalled, restart, opened, signInAgain, focusId = null, onFocused }: {
+  provider: string; rows: Account[]; view: Team; project: string; action: ReactNode; pending: string | null; mutate: SectionProps["mutate"];
   now: number; stalled: boolean; restart: () => void; opened: number | null; signInAgain?: (a: Account) => void;
   // Task 38: the Claude sign-in that just finished takes focus once, when its row first shows.
   focusId?: string | null; onFocused?: () => void;
@@ -503,7 +565,9 @@ function ProviderGroup({ provider, rows, view, action, pending, mutate, now, sta
   const title = providerLabel(provider), id = "accounts-" + provider;
   // Once per group, and only when it applies: why Claude rows may have no figures.
   const runNote = provider === "claude" && rows.some(a => usageStatement(a) === "not_reported");
-  const empty = provider === "claude" && !view.canAdd.claude ? "No Claude Code accounts you can see. The Factory owner adds them on the host."
+  const empty = view.sharedEngines?.includes(provider) ? "No " + title + " accounts of your own. Your messages run on one that is shared with the team."
+    : provider === "claude" && view.canAdd.claudeSignin ? "No Claude Code accounts yet. Sign in with Claude to run your messages on your own plan."
+    : provider === "claude" && !view.canAdd.claude ? "No Claude Code accounts you can see. The Factory owner adds them on the host."
     : provider === "codex" && view.canAdd.codex ? "No Codex accounts yet. Connect one to run your jobs on your ChatGPT plan."
     : "No " + title + " accounts yet.";
   return <section aria-labelledby={id}>
@@ -519,7 +583,7 @@ function ProviderGroup({ provider, rows, view, action, pending, mutate, now, sta
       </CardHeader>
       <CardContent>
         {rows.length ? <ul aria-label={title + " accounts"} className={GROUP_GRID + " divide-y"}>
-          {rows.map(a => <AccountItem key={a.id} a={a} view={view} pending={pending} mutate={mutate} now={now} opened={opened}
+          {rows.map(a => <AccountItem key={a.id} a={a} view={view} project={project} pending={pending} mutate={mutate} now={now} opened={opened}
             stalled={stalled} restart={restart} focusGroup={() => header.current?.focus()} {...(signInAgain ? { signInAgain } : {})}
             focus={a.id === focusId} {...(onFocused ? { onFocused } : {})}/>)}
         </ul> : <p role="status" className="py-3 text-sm text-muted-foreground">{empty}</p>}
@@ -544,7 +608,7 @@ export function NotUsedRow({ item, now, pending, mutate, focusGroup }: {
         {item.usage === "unsupported" && <div className="text-xs text-muted-foreground">Usage isn't reported for this sign-in</div>}
         {item.hint && <div className="text-xs text-muted-foreground">{item.hint}</div>}
         {failure && <p role="alert" className="mt-1 flex items-start gap-1 text-xs text-destructive" data-failure="">
-          <CircleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0"/><span>{failure}</span></p>}
+          <Icon name="warning" className="mt-px size-3.5 shrink-0"/><span>{failure}</span></p>}
       </div>
       <Badge variant="outline">{envBadge(item)}</Badge>
       <RowMenu a={item} open={open} setOpen={setOpen} details={details} more={more} pending={pending} mutate={mutate}
@@ -710,7 +774,7 @@ export function useAccountsOpen(project: string, factory: string, view: Team, re
 }
 
 const providerOrder = ["claude", "codex"];
-const guidance = <p className="text-xs text-muted-foreground">Each account runs only its holder's jobs. Accounts aren't shared with teammates.</p>;
+const guidance = <p className="text-xs text-muted-foreground">Each account runs its holder's jobs. Other people's work runs on it only while its holder shares it.</p>;
 
 // opened: when this entry's open went out, for fresh vs last-known notes; null until it lands (and always when hosted).
 // Passing it overrides the hook's value (server-rendered tests, which run no effects).
@@ -724,32 +788,32 @@ export default function Accounts({ view, factory, pending, mutate, refresh, proj
   const opened = given !== undefined ? given : live;
   const at = now ?? Date.now();
   const connect = view.canAdd.codex ? <Button variant="outline" size="sm" disabled={pending !== null}
-    onClick={() => { setAdded(""); setConnecting(true); }}><Plus aria-hidden="true"/> Connect<span className="sr-only"> a Codex account</span></Button> : null;
+    onClick={() => { setAdded(""); setConnecting(true); }}><Icon name="add"/> Connect<span className="sr-only"> a Codex account</span></Button> : null;
   const dialog = connecting && <DeviceLogin project={project} factory={factory} close={() => setConnecting(false)}
     done={label => { setAdded(label); refresh(); }}/>;
-  // Task 38: the one Sign in with Claude. Owner only, where the host offers it (canAdd.usageSignin, presence only); a start
-  // that answers 404 hides it for the rest of this view. `again` signs a held sign-in in again under its id.
+  // Task 38: the one Sign in with Claude. For the owner, where the host offers it (canAdd.usageSignin, presence only), and
+  // for a teammate's own Claude (canAdd.claudeSignin, task 453), after a notice they confirm. A start that answers 404
+  // hides it for the rest of this view. `again` signs a held sign-in in again under its id.
   const [claudeSignin, setClaudeSignin] = useState<null | { again?: { id: string; label: string } }>(null);
   const [signinGone, setSigninGone] = useState(false);
   const [focusId, setFocusId] = useState<string | null>(null);
   const signInButton = useRef<HTMLButtonElement>(null);
-  const canSignIn = view.viewer.role === "owner" && view.canAdd.usageSignin === true && !signinGone;
+  const teammate = view.viewer.role !== "owner";
+  const canSignIn = (teammate ? view.canAdd.claudeSignin : view.canAdd.usageSignin) === true && !signinGone;
   const signInAgain = canSignIn ? (a: Account) => { setAdded(""); setClaudeSignin({ again: { id: a.id, label: a.label } }); } : undefined;
   const claudeAction = canSignIn || view.canAdd.claude ? <div className="flex flex-wrap justify-end gap-2">
     {canSignIn && <Button ref={signInButton} size="sm" disabled={pending !== null} data-primary=""
-      onClick={() => { setAdded(""); setClaudeSignin({}); }}><Plus aria-hidden="true"/> Sign in with Claude</Button>}
+      onClick={() => { setAdded(""); setClaudeSignin({}); }}><Icon name="claudeSignIn"/> Sign in with Claude</Button>}
     {view.canAdd.claude && <AddClaudeAccount add={view.canAdd.claude}/>}
   </div> : null;
-  const signinDialog = claudeSignin && <UsageSigninDialog project={project} factory={factory} local={!hostedTransport && pageOnLoopback()}
+  const signinDialog = claudeSignin && <UsageSigninDialog project={project} factory={factory} local={!teammate && !hostedTransport && pageOnLoopback()} teammate={teammate}
     {...(claudeSignin.again ? { again: claudeSignin.again } : {})}
     close={() => setClaudeSignin(null)} unavailable={() => setSigninGone(true)}
     restoreFocus={() => signInButton.current?.focus()}
-    // Hosted, the row is listed only on the Mac, so the notice says where it is.
-    done={signin => { setClaudeSignin(null); setAdded(signin.label + (hostedTransport ? ". It's listed in Accounts on the Mac" : ""));
-      setFocusId(signin.account ?? null); refresh(); }}/>;
+    done={signin => { setClaudeSignin(null); setAdded(signin.label); setFocusId(signin.account ?? null); refresh(); }}/>;
   const done = added && <Alert role="status">
     <AlertDescription>Connected {added}.</AlertDescription>
-    <AlertAction><Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setAdded("")}><X aria-hidden="true"/></Button></AlertAction>
+    <AlertAction><Button variant="ghost" size="icon-xs" aria-label="Dismiss" title="Dismiss" onClick={() => setAdded("")}><Icon name="close"/></Button></AlertAction>
   </Alert>;
 
   // Unsupported: this host version doesn't report accounts. A reporting gap, not a sign-in problem.
@@ -757,7 +821,7 @@ export default function Accounts({ view, factory, pending, mutate, refresh, proj
     const mine = view.subscriptions.filter(s => s.mine);
     return <div className="settingsPanel">
       <section aria-labelledby="accounts-heading" className="resourceSection">
-        <div className="resourceHeading"><h2 id="accounts-heading"><UserRound/> Accounts</h2>{connect}</div>
+        <div className="resourceHeading"><h2 id="accounts-heading"><Icon name="accounts"/> Accounts</h2>{connect}</div>
         <p role="note">Account reporting isn't available from this host version yet. Your existing sign-ins and jobs are unaffected.</p>
         {done}
         {mine.length > 0 && <ul className="resourceList" aria-label="Your Codex sign-ins">
@@ -782,7 +846,7 @@ export default function Accounts({ view, factory, pending, mutate, refresh, proj
     {done}
     {!listed.length && <p role="status" className="text-sm text-muted-foreground">No accounts are connected yet.</p>}
     {providers.map(p => <Fragment key={p}>
-      <ProviderGroup provider={p} rows={accounts.filter(a => a.provider === p)} view={view}
+      <ProviderGroup provider={p} rows={accounts.filter(a => a.provider === p)} view={view} project={project}
         action={p === "claude" ? claudeAction : p === "codex" ? connect : null}
         pending={pending} mutate={mutate} now={at} stalled={stalled} restart={restart} opened={opened}
         {...(p === "claude" && signInAgain ? { signInAgain } : {})}

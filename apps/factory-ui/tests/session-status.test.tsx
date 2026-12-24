@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import Navigation from "../app/navigation";
 import { UIProvider } from "../app/ui";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { filterDirectory, sessionStatus, workerStatus } from "../lib/activity";
@@ -138,7 +138,7 @@ await test("an agent's own session is never listed under Sessions while its work
   assert.deepEqual(filterDirectory(data, AGENT.slice(-8)).sessions, []);
 });
 
-await test("the owner's directory has every agent or fails whole, and a member gets no directory at all", async () => {
+await test("the owner's directory has every agent or fails whole, and so does a teammate's, read with their own bearer", async () => {
   reply = { sessions: [session(AGENT, true)], agents: { stopping: true } as never };
   assert.equal((await ask()).status, 503, "a stopping host's directory is an error, not sessions without workers");
   const failing = (async (url: string, init: RequestInit) => {
@@ -147,13 +147,13 @@ await test("the owner's directory has every agent or fails whole, and a member g
     return Response.json({ error: "unavailable" }, { status: 500 });
   }) as never;
   assert.notEqual((await ask(failing)).status, 200, "a failed /agents read fails the directory");
-  // A member sign-in never lists Sessions: its directory is refused before the host is asked.
+  // A teammate's directory (task 317) comes from the same two routes and never with the owner's token.
   const store = new Sessions();
   const member = store.create({ project: alpha!.id, base: host.base, token: "member_session_fixture_token", principal: "user:fixture", factories: ["software-factory"] });
-  let asked = 0;
-  const counting = (async (url: string, init: RequestInit) => { asked++; return (transport as unknown as typeof fetch)(url, init); }) as never;
-  assert.equal((await ask(counting, "lxf_member=" + member.id, store)).status, 403);
-  assert.equal(asked, 0, "the host was asked for a member");
+  const bearers = new Set<string | null>();
+  const counting = (async (url: string, init: RequestInit) => { bearers.add(new Headers(init.headers).get("authorization")); return (transport as unknown as typeof fetch)(url, init); }) as never;
+  assert.equal((await ask(counting, "lxf_member=" + member.id, store)).status, 503, "the stopping host fails a teammate's directory too");
+  assert.deepEqual([...bearers], ["Bearer member_session_fixture_token"]);
 });
 
 await test("empty-workers edge: a session with an agent's id shows only its own row, never that agent's activity", () => {

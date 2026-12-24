@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Principal } from "../types";
@@ -38,7 +38,7 @@ export const hasLocalSandbox = process.platform === "darwin" && existsSync(launc
 const profile = String.raw`(version 1)
 (deny default)
 (allow process-fork process-exec)
-(allow signal (target self))
+(allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow mach-lookup
   (global-name "com.apple.system.logger")
@@ -106,6 +106,13 @@ const protections = String.raw`
 (deny file-read* (with errno ENOENT) (regex (param "CONFIG")))
 `;
 
+// Work that a teammate started reads the whole project. Folders such as .claude and .secondaxis start programs for whoever
+// works in the project next, so it changes them only in linked worktrees, where Git has to check them out.
+const sharedProtections = String.raw`
+(deny file-write* (require-all (regex (param "SETUP")) (require-not (regex (param "SETUP_OF_WORK")))))
+(deny file-write* (regex (param "GIT_SETTINGS")))
+` + protections.replace(/^.*"PRIVATE".*\n/m, "");
+
 function escapePath(path: string): string {
   return path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -117,17 +124,17 @@ function pathFilter(root: string, pattern: string): string {
   ).join("(.*/)?") + "(/|$)";
 }
 
+// Seatbelt may match paths case-insensitively. An uppercase wildcard
+// would allow unrelated filenames, so list Git's operation files.
+const state = "HEAD|ORIG_HEAD|FETCH_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|REBASE_HEAD|AUTO_MERGE|" +
+    "COMMIT_EDITMSG|SQUASH_MSG|MERGE_HEAD|MERGE_MODE|MERGE_MSG|MERGE_RR|MERGE_AUTOSTASH|" +
+    "BISECT_START|BISECT_LOG|BISECT_NAMES|BISECT_TERMS|BISECT_EXPECTED_REV|BISECT_ANCESTORS_OK|BISECT_RUN";
 /** Git updates directories, lock files and operation state by atomic rename.
  * Authorize the storage layout, independent of shell quoting or which tool
  * invoked Git. In a linked checkout the primary index and HEAD are separate. */
 export function gitWriteFilter({ common, admin }: GitLayout): string {
   const shared = "(objects|refs|logs/refs|reftable|rr-cache)(/|$)|logs$|" +
     "(packed-refs|shallow|gc[.]log|info/refs)([.]lock)?$";
-  // Seatbelt may match paths case-insensitively. An uppercase wildcard
-  // would allow unrelated filenames, so list Git's operation files.
-  const state = "HEAD|ORIG_HEAD|FETCH_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|REBASE_HEAD|AUTO_MERGE|" +
-    "COMMIT_EDITMSG|SQUASH_MSG|MERGE_HEAD|MERGE_MODE|MERGE_MSG|MERGE_RR|MERGE_AUTOSTASH|" +
-    "BISECT_START|BISECT_LOG|BISECT_NAMES|BISECT_TERMS|BISECT_EXPECTED_REV|BISECT_ANCESTORS_OK|BISECT_RUN";
   const local = "(logs|refs|rebase-apply|rebase-merge|sequencer)(/|$)|" +
     "(" + state + "|index|next-index-[0-9]+|sharedindex[.][a-f0-9]+)([.]lock)?$";
   const registrations = common === admin ? "|worktrees(/|$)" : "";
@@ -140,7 +147,26 @@ interface WorktreeAccess {
   restrictions: (root: string) => PathRestriction[];
   awsProfile?: (requester?: Principal) => boolean;
   worktreeState?: (requester?: Principal) => boolean;
-  git?: (command: string, requester?: Principal) => { remote: boolean } | undefined;
+  /** `repo`: Git uses exactly this repository, whatever a file in the command's folder says. */
+  git?: (command: string, requester?: Principal) => { remote: boolean; repo?: GitLayout } | undefined;
+  /** Ports of this computer where LM answers people: its pages, its hosts and its relay. Read at each launch.
+   *  No shell may connect to them, or an agent could ask the owner's page to approve its own step (task 504). */
+  closedPorts?: () => number[];
+  /** Work that a teammate started (task 858). It gets the whole project, with the files that Git ignores, and nothing
+   *  else of the owner's. Git's settings and hooks stay closed for writing, also to a direct Git command. */
+  shared?: boolean;
+}
+
+/** Git settings that carry a login, such as an address with a token in it. */
+const LOGIN = /:\/\/(?!git@)[^/\s@]+@|extraheader|password|token/i;
+function holdsLogin(repo: GitLayout) {
+  try { return LOGIN.test(readFileSync(join(repo.common, "config"), "utf8")); } catch { return true; }
+}
+/** More settings for one Git command, on top of those that the environment already has. */
+function gitSettings(env: Record<string, string>, more: [string, string][]): Record<string, string> {
+  const from = Number(env.GIT_CONFIG_COUNT ?? 0);
+  return { ...env, ...Object.fromEntries(more.flatMap(([key, value], i) => [["GIT_CONFIG_KEY_" + (from + i), key], ["GIT_CONFIG_VALUE_" + (from + i), value]])),
+    GIT_CONFIG_COUNT: String(from + more.length) };
 }
 
 /** Host CA settings the owner configured, passed only when they point at
@@ -179,9 +205,12 @@ export function localSandbox(
         throw new Error("Select a project directory to run sandboxed commands");
       const repo = gitLayout(cwd);
       const writable = mode === "workspace-write";
-      const git = writable ? worktrees?.git?.(command, requester) : undefined;
+      const shared = !!worktrees?.shared;
+      const direct = writable ? worktrees?.git?.(command, requester) : undefined;
+      // What a direct Git command may write beyond any other command.
+      const git = shared ? undefined : direct;
       const admins = repo && writable ? registeredAdmins(repo) : [];
-      const siblings = repo && writable && worktrees && requester?.kind === "user" && requester.id === worktrees.owner
+      const siblings = repo && writable && worktrees && (shared || (requester?.kind === "user" && requester.id === worktrees.owner))
         ? linkedCheckouts(repo, admins) : [];
       const bun = realpathSync(process.execPath);
       // Scope name protections to descendants. A stream can itself live in
@@ -192,20 +221,33 @@ export function localSandbox(
       // A factory Git invocation needs the repository's config, new .git
       // marker files and existing in-workspace worktree indexes. Keep the
       // normal restrictions for every other command and external checkout.
-      const privateConfig = git ? "" : "config([.]worktree)?([.]lock)?|";
+      const readsConfig = !!git || (shared && !!repo && (direct?.remote === true || !holdsLogin(repo)));
+      const privateConfig = readsConfig ? "" : "config([.]worktree)?([.]lock)?|";
+      const setup = "secondaxis|sah|loxomi|claude|codex|ssh|aws|gnupg|npmrc|netrc)(/|$)";
       const params = [
         "-D", "ROOT=" + cwd, "-D", "BUN=" + bun,
         "-D", "GIT=" + metadata + "(/|$)",
-        "-D", "CONFIG=" + (git ? "^$" : metadata + "/(worktrees/[^/]+/)?config([.]worktree)?$"),
+        "-D", "CONFIG=" + (readsConfig ? "^$" : metadata + "/(worktrees/[^/]+/)?config([.]worktree)?$"),
         "-D", "GIT_PRIVATE=" + metadata +
           "/(worktrees/[^/]+/|modules/.*/)?(" + privateConfig + "hooks|credentials|objects/info/alternates)(/|$)",
-        "-D", "PRIVATE=" + prefix +
-          "(env([.][^/]*)?|secondaxis|sah|loxomi|claude|codex|ssh|aws|gnupg|npmrc|netrc)(/|$)",
+        "-D", "PRIVATE=" + prefix + "(env([.][^/]*)?|" + setup,
       ];
       let rules = profile;
+      if (shared) {
+        // bun drops its whole environment if it can't list the folders above its own. That shows their names, no contents.
+        for (let above = dirname(cwd), i = 0; above !== sep; above = dirname(above), i++) {
+          params.push("-D", "ABOVE" + i + "=" + above);
+          rules += '(allow file-read-data (literal (param "ABOVE' + i + '")))\n';
+        }
+        params.push("-D", "SETUP=" + prefix + "(" + setup, "-D", "SETUP_OF_WORK=^" + escapePath(cwd) + "/[.]worktrees/[^/]+/(.*/)?[.](" + setup,
+          "-D", "GIT_SETTINGS=" + metadata + "/(worktrees/[^/]+/|modules/.*/)?config([.]worktree)?([.]lock)?$");
+      }
       const ca = online ? trustedCaPaths(home) : {};
       if (online) {
         rules += developmentNetwork;
+        // "*" and not "localhost": one rule for every way to write this computer's address.
+        const closed = [...new Set(worktrees?.closedPorts?.() ?? [])].filter(port => Number.isInteger(port) && port > 0 && port < 65536);
+        if (closed.length) rules += "(deny network-outbound " + closed.map(port => `(remote ip "*:${port}")`).join(" ") + ")\n";
         for (const [i, path] of Object.values(ca).entries()) {
           params.push("-D", "CA" + i + "=" + path);
           rules += '(allow file-read* (subpath (param "CA' + i + '")))\n';
@@ -227,15 +269,16 @@ export function localSandbox(
         // A build or test script can invoke Git too. Registered checkouts
         // beneath this workspace need the same index and HEAD access as the
         // primary one. Keep config and remote transport tied to direct Git.
-        const state = !git && repo.common === repo.admin && worktrees?.worktreeState?.(requester);
-        if (state) {
+        const linked = !git && repo.common === repo.admin && worktrees?.worktreeState?.(requester);
+        if (linked) {
           // Git creates a plain .git pointer in a new checkout. Grant creation
           // by location, independent of how a shell invokes Git. Existing
           // pointers remain protected against writes by arbitrary scripts.
           params.push("-D", "MARKER=^" + escapePath(cwd) + "/[.]worktrees/[^/]+/[.]git$");
-          rules += '(allow file-write-create (regex (param "MARKER")))\n';
+          // Work that a teammate started gets no wider rule for direct Git, so it removes a checkout's pointer with this one.
+          rules += "(allow file-write-create " + (shared ? "file-write-unlink " : "") + '(regex (param "MARKER")))\n';
         }
-        const local = git || state ? new Set(linkedCheckouts(repo, admins).filter(path => path.startsWith(cwd + sep))
+        const local = git || linked ? new Set(linkedCheckouts(repo, admins).filter(path => path.startsWith(cwd + sep))
           .map(path => gitLayout(path)?.admin)) : undefined;
         for (const [i, admin] of admins.entries()) {
           if (local?.has(admin)) continue;
@@ -250,7 +293,7 @@ export function localSandbox(
       rules += '(deny file-write* (literal (param "ROOT")))\n';
       if (writable && !restrictions.some(({ path }) => resolve(cwd, path) === cwd))
         rules += '(allow file-write-data (literal (param "ROOT")))\n';
-      rules += protections;
+      rules += shared ? sharedProtections : protections;
       let limit = 0;
       for (const base of roots) {
         const limits = base === cwd ? restrictions : worktrees!.restrictions(base);
@@ -267,14 +310,22 @@ export function localSandbox(
       // Use an existing SSH agent for Git transport. Never expose the
       // developer's SSH keys, SSH config or socket to ordinary shell calls.
       const transport: Record<string, string> = {};
+      let identity = repo && writable ? cachedIdentity?.env ?? {} : {};
+      // Git's settings are closed, so a new branch can't be set to follow another one. Git would fail over that, and a
+      // plain push goes to the branch of the same name.
+      if (shared && repo && writable) identity = gitSettings(identity, [["branch.autoSetupMerge", "false"], ["push.default", "current"]]);
       const socket = process.env.SSH_AUTH_SOCK;
       const known = join(home, ".ssh", "known_hosts");
-      if (online && git?.remote && socket && existsSync(socket) && existsSync(known) && !known.includes("'")) {
+      if (online && direct?.remote && socket && existsSync(socket) && existsSync(known) && !known.includes("'")) {
         const agentPath = join(realpathSync(dirname(socket)), basename(socket));
         params.push("-D", "AGENT=" + agentPath, "-D", "KNOWN=" + known);
         rules += '(allow network-outbound (literal (param "AGENT")))\n(allow file-read* (literal (param "KNOWN")))\n';
         transport.SSH_AUTH_SOCK = agentPath;
         transport.GIT_SSH_COMMAND = "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='" + known + "'";
+        // While a teammate's work has the owner's agent, Git runs no program from the project.
+        if (shared) identity = gitSettings(identity, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ["credential.helper", ""],
+          ["fetch.recurseSubmodules", "false"], ["push.recurseSubmodules", "no"]]);
+        if (direct.repo) Object.assign(transport, { GIT_DIR: direct.repo.admin, GIT_COMMON_DIR: direct.repo.common });
       }
       const aws = online && worktrees?.awsProfile?.(requester);
       if (aws) {
@@ -297,13 +348,13 @@ export function localSandbox(
         // Build from scratch. In particular, do not pass provider credentials,
         // agent sockets, shell startup hooks, or the developer's real HOME.
         env: {
-          HOME: temp, TMPDIR: temp, LANG: "en_US.UTF-8",
+          HOME: temp, TMPDIR: temp, LANG: "en_US.UTF-8", LOXOMI_AGENT: "1",
           ...(aws ? { AWS_PAGER: "", AWS_CLI_AUTO_PROMPT: "off" } : {}),
           PATH: [dirname(bun), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
           GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0",
-          ...(git ? { GIT_TERMINAL_PROMPT: "0", GIT_TEMPLATE_DIR: "", ...transport } : {}),
+          ...(direct || shared ? { GIT_TERMINAL_PROMPT: "0", GIT_TEMPLATE_DIR: "", ...transport } : {}),
           ...(online ? { NODE_USE_SYSTEM_CA: "1", ...ca } : {}),
-          ...(repo && writable ? cachedIdentity?.env : {}),
+          ...identity,
         },
         dispose: () => rmSync(temp, { recursive: true, force: true }),
       };

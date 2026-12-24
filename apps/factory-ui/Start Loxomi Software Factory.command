@@ -46,6 +46,6 @@ case $? in
   *) fail "App check failed. Check the error above and use Node.js 22 LTS." ;;
 esac
 
-echo "When Next.js is ready, open http://127.0.0.1:3410/"
+echo "When Next.js is ready, run this in another Terminal window to open the page: lm web open"
 echo "Keep this window open. Press Control-C to stop the UI."
 npm run dev || fail "Dev server exited with an error. See the output above and check whether port 3410 is in use."

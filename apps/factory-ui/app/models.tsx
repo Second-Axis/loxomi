@@ -1,6 +1,6 @@
 "use client";
 
-import { Boxes } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import type { Team } from "../lib/settings";
 
@@ -13,7 +13,7 @@ export default function Models({ view }: { view: Team }) {
   const providers = [...new Set(view.models.map(m => m.provider))];
   return <div className="settingsPanel">
     <section aria-labelledby="models-heading" className="resourceSection">
-      <h2 id="models-heading"><Boxes/> Models <small>{view.models.filter(m => m.available).length} available</small></h2>
+      <h2 id="models-heading"><Icon name="models"/> Models <small>{view.models.filter(m => m.available).length} available</small></h2>
       <p>All models this Factory's host knows about. Availability depends on connected accounts and host configuration.</p>
       {!view.models.length && <p className="resourceEmpty" role="status">The host reported no models. Connect an account under Accounts, then refresh.</p>}
       {providers.map(p => <div key={p} className="resourceSection">

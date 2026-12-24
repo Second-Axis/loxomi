@@ -87,6 +87,8 @@ export class CapabilityBroker {
     requester: Principal,
     sessionId: string,
     toolCall: { tool: string; input: unknown; intent?: string },
+    /** A request that still waits for the same action. It is used again instead of a second one. */
+    waiting?: ApprovalRequest,
   ): BrokerDecision {
     const owner = this.capabilities.get(capability);
     if (!owner) return { kind: "denied", reason: `unknown capability ${capability}` };
@@ -110,6 +112,7 @@ export class CapabilityBroker {
       return { kind: "proceed", executedAs: owner, authorizedBy: grant.id };
     }
 
+    if (waiting && !waiting.resolution && waiting.capability === capability) return { kind: "pending", approval: waiting };
     const approval: ApprovalRequest = {
       id: this.ids.next(),
       sessionId,
@@ -177,12 +180,31 @@ export class CapabilityBroker {
     approval.resolution = resolution;
     this.saveApproval(approval);
     if (resolution === "denied") return null;
-    // A confirmation authorizes one execution and nothing beyond it.
-    if (approval.confirmation) return null;
+    // A confirmation authorizes one execution and nothing beyond it. A call that went on without the
+    // answer gets it for exactly its action, so "once" leaves no grant that another call could spend.
+    if (approval.confirmation || (approval.parked && grantScope === "once")) return null;
 
     approval.grantScope = grantScope;
     this.saveApproval(approval);
     return this.grant(approval.capability, approval.owner, approval.requester, grantScope, approval.sessionId);
+  }
+
+  /** Close a request that can no longer have any effect. Nobody decided it: it reads as denied by the host. */
+  close(approvalId: string, by: Principal & { kind: "system" }): void {
+    const approval = this.approvals.get(approvalId);
+    if (!approval || approval.resolution) return;
+    approval.resolvedBy = by;
+    approval.resolution = "denied";
+    this.saveApproval(approval);
+  }
+
+  /** Whether the call that made this request went on without the answer. */
+  park(approvalId: string, parked: boolean): void {
+    const approval = this.approvals.get(approvalId);
+    if (!approval || approval.resolution || !!approval.parked === parked) return;
+    if (parked) approval.parked = true;
+    else delete approval.parked;
+    this.saveApproval(approval);
   }
 
   grant(

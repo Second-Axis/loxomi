@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { FactoryRuntime, loadFactory, type Principal, type ToolCtx } from "../src";
+import { FactoryRuntime, loadFactory, type Principal, type ToolCtx, type TurnStart } from "../src";
 
 const template = join(import.meta.dir, "./fixtures/lead-team");
 const temp: string[] = [];
@@ -523,21 +523,18 @@ test("#595 history: 60 closed + 3 open → open is whole; closed pages are 50 th
   }
 });
 
-test("#595 history: a member's closed page is full despite hidden rows; factory_tasks pages status \"closed\" the same way", async () => {
+test("#595 history: a closed page is full whoever asked for the tasks; factory_tasks pages status \"closed\" the same way", async () => {
   try {
     const r = start();
     const q = r.queue;
-    // Interleaved: kabir's closed tasks and the owner's, which kabir cannot see.
-    const mine: number[] = [];
-    for (let i = 0; i < 60; i++) {
-      mine.push(...closedTasks(r, 1, kabir, () => BASE + i * 2000));
-      closedTasks(r, 1, aakash, () => BASE + i * 2000 + 1000);
-    }
-    const member = { owner: false as const, id: kabir.id, admin: false, ownerId: aakash.id };
-    const page = q.closed({ viewer: member });
-    expect(page.tasks.map((t) => t.id)).toEqual([...mine].reverse().slice(0, 50));
-    const rest = q.closed({ viewer: member, before: page.next! });
-    expect(rest.tasks.map((t) => t.id)).toEqual([...mine].reverse().slice(50));
+    // Interleaved: kabir's closed tasks and the owner's.
+    const all: number[] = [];
+    for (let i = 0; i < 60; i++)
+      all.push(...closedTasks(r, 1, kabir, () => BASE + i * 2000), ...closedTasks(r, 1, aakash, () => BASE + i * 2000 + 1000));
+    const page = q.closed({ limit: 100 });
+    expect(page.tasks.map((t) => t.id)).toEqual([...all].reverse().slice(0, 100));
+    const rest = q.closed({ limit: 100, before: page.next! });
+    expect(rest.tasks.map((t) => t.id)).toEqual([...all].reverse().slice(100));
     expect(rest.next).toBeNull();
     expect(q.closed().tasks.length).toBe(50);
     // The worker tool: status "closed" returns {tasks, next}; other statuses keep the plain list.
@@ -820,4 +817,128 @@ test("a follow-up can read a compact delta without losing new evidence or replay
   for (const value of [undefined, 0, -1, 1.5, delta.task.revision + 1]) {
     await expect(back.call("task", { task, since: value, changesOnly: true })).rejects.toThrow();
   }
+});
+
+/** A task the coordinator has flagged for the owner, with the text the card shows. */
+const ASK = "Needs you: sign in to Apple so the build can be uploaded.", TOLD = "Sign in to Apple, so that the build can go up.";
+async function flagged(r: FactoryRuntime) {
+  const lead = asAgent(r, "orchestrator"), worker = asAgent(r, "backend-lead");
+  const { task } = await lead.call("send", { to: "backend-lead", kind: "assign", text: "Upload the build", title: "Upload the build", request: crypto.randomUUID() });
+  await worker.call("update", { task, state: "accepted", text: "Starting" });
+  await lead.call("task_update", { task, needsOwner: true, note: ASK, ownerText: TOLD });
+  /** The flag, and the note written with the latest flag. */
+  const waits = () => {
+    const { task: t, activity } = r.queue.detail(task);
+    const at = activity.map((a) => a.kind).lastIndexOf("needs_owner");
+    return [t.needsOwner, activity[at]!.to, activity[at - 1]!.text];
+  };
+  expect(waits()).toEqual([true, "true", ASK]);
+  return { task: task as number, lead, worker, waits };
+}
+
+for (const status of ["blocked", "in_progress", "in_review"] as const)
+  test("a worker's change to " + status + " leaves a task that waits for the owner as it is", async () => {
+    const r = start(), { task, worker, waits } = await flagged(r);
+    // Start from another status, so the change is a real one.
+    r.queue.update({ kind: "agent", id: "backend-lead" }, task, { status: status === "in_progress" ? "blocked" : "in_progress" });
+    r.queue.update({ kind: "agent", id: "orchestrator" }, task, { needsOwner: true, note: ASK });
+    const { task: after } = await worker.call("task_update", { task, status, note: "My own later note." });
+    expect(after).toMatchObject({ status, needsOwner: true });
+    expect(waits()).toEqual([true, "true", ASK]);
+  });
+
+test("a worker's report through factory_update keeps the flag until the work is completed", async () => {
+  const r = start(), { task, worker, waits } = await flagged(r);
+  await worker.call("update", { task, state: "blocked", text: "Only the upload waits." });
+  expect([r.queue.get(task).status, ...waits()]).toEqual(["blocked", true, "true", ASK]);
+  await worker.call("update", { task, state: "accepted", text: "Going on with the rest." });
+  expect([r.queue.get(task).status, ...waits()]).toEqual(["in_progress", true, "true", ASK]);
+  await worker.call("update", { task, state: "completed", text: "Uploaded." });
+  expect(r.queue.get(task)).toMatchObject({ status: "done", needsOwner: false });
+});
+
+test("the coordinator replaces the text by flagging the task again; its plain notes and the worker's do not", async () => {
+  const r = start(), { task, lead, worker, waits } = await flagged(r);
+  await worker.call("task_update", { task, status: "blocked", note: "Waiting." });
+  await lead.call("task_update", { task, note: "Checked the build." });
+  await lead.call("task_update", { task, needsOwner: true, ownerText: TOLD });
+  expect(waits()).toEqual([true, "true", ASK]);
+  await lead.call("task_update", { task, needsOwner: true, note: "Needs you: approve the new Apple terms.", ownerText: TOLD });
+  expect(waits()).toEqual([true, "true", "Needs you: approve the new Apple terms."]);
+});
+
+for (const status of ["done", "cancelled"] as const)
+  test("a task that is " + status + " no longer waits for the owner", async () => {
+    const r = start(), { task, worker } = await flagged(r);
+    const { task: after } = await worker.call("task_update", { task, status, ...(status === "done" ? { result: "Uploaded." } : {}) });
+    expect(after).toMatchObject({ status, needsOwner: false });
+  });
+
+test("only the coordinator or the owner takes a task out of Needs you; a worker neither sets nor clears the flag", async () => {
+  const r = start(), { task, lead, worker, waits } = await flagged(r);
+  await expect(worker.call("task_update", { task, needsOwner: false })).rejects.toThrow("Only the coordinator");
+  await expect(worker.call("task_update", { task, status: "blocked", needsOwner: false, note: "No." })).rejects.toThrow("Only the coordinator");
+  expect([r.queue.get(task).status, ...waits()]).toEqual(["in_progress", true, "true", ASK]);
+  // The coordinator's own status change does not say that the owner has answered. needsOwner: false does.
+  await lead.call("task_update", { task, status: "blocked" });
+  expect(waits()).toEqual([true, "true", ASK]);
+  await lead.call("task_update", { task, status: "in_progress", needsOwner: false });
+  expect(r.queue.get(task)).toMatchObject({ status: "in_progress", needsOwner: false });
+  await expect(worker.call("task_update", { task, needsOwner: true })).rejects.toThrow("Only the coordinator");
+  // On a task without the flag, a worker that sends false changes nothing and is not refused.
+  expect((await worker.call("task_update", { task, status: "in_review", needsOwner: false })).task).toMatchObject({ status: "in_review", needsOwner: false });
+  // Closing the task clears it, whatever else the worker sends.
+  await lead.call("task_update", { task, needsOwner: true, note: ASK, ownerText: TOLD });
+  expect((await worker.call("task_update", { task, status: "done", result: "Uploaded.", needsOwner: false })).task).toMatchObject({ status: "done", needsOwner: false });
+  // The owner who moves the task on by hand has dealt with it. A teammate's change says nothing about the owner.
+  for (const [owner, kept] of [[true, false], [false, true]] as const) {
+    const t = r.queue.create(aakash, { text: "Sign the contract", assignee: "backend-lead", source: "api" }).task.id;
+    r.queue.update({ kind: "agent", id: "orchestrator" }, t, { status: "blocked", needsOwner: true, note: ASK });
+    expect(r.queue.update(owner ? aakash : kabir, t, { status: "queued" }, { retry: true, owner }).task).toMatchObject({ status: "queued", needsOwner: kept });
+  }
+});
+
+test("self-started: the host marks an agent's own idea and everything that comes from it, and nobody can set or remove the mark (task 668)", () => {
+  const r = start();
+  const starts: Record<string, TurnStart> = {};
+  r.turnStartOf = (agent) => starts[agent];
+  const agent = (id: string): Principal => ({ kind: "agent", id });
+  const make = (by: Principal, title: string, more: object = {}) => r.queue.create(by, { text: title, title, source: "agent", ...more }).task;
+  const marked = (t: { id: number }) => r.queue.isSelfStarted(t.id);
+  const ordered = make(aakash, "Ordered", { assignee: "backend-lead" });
+
+  // Given work: a job for somebody else is delegation, one for itself is the agent's own idea.
+  starts["backend-lead"] = "work";
+  expect(marked(make(agent("backend-lead"), "Delegated", { assignee: "frontend-lead" }))).toBe(false);
+  expect(marked(make(agent("backend-lead"), "For itself", { assignee: "backend-lead" }))).toBe(true);
+  expect(marked(make(agent("backend-lead"), "Part of its work", { assignee: "backend-lead", parent: ordered.id }))).toBe(false);
+  expect(marked(make(agent("backend-lead"), "A problem", { assignee: "backend-lead", tags: ["finding"] }))).toBe(false);
+  // A person asked for it in this turn.
+  starts["backend-lead"] = "person";
+  expect(marked(make(agent("backend-lead"), "Asked for", { assignee: "backend-lead" }))).toBe(false);
+  // Its own turn: whoever it is for. Part of its open given work is still that work. Of another's work, or of closed work, it is not.
+  starts["backend-lead"] = "own";
+  const idea = make(agent("backend-lead"), "Idea", { assignee: "frontend-lead", tags: ["ui"] });
+  expect(idea.tags).toEqual(["ui", "self-started"]);
+  expect(marked(make(agent("backend-lead"), "Part again", { assignee: "frontend-lead", parent: ordered.id }))).toBe(false);
+  const other = make(aakash, "Other", { assignee: "frontend-lead" });
+  expect(marked(make(agent("backend-lead"), "Of another's", { parent: other.id }))).toBe(true);
+  r.queue.update(agent("backend-lead"), ordered.id, { status: "done", result: "Done." });
+  expect(marked(make(agent("backend-lead"), "Follow-up", { parent: ordered.id }))).toBe(true);
+  // A part of an idea is one too.
+  starts["frontend-lead"] = "work";
+  expect(marked(make(agent("frontend-lead"), "Part of an idea", { assignee: "backend-lead", parent: idea.id }))).toBe(true);
+  // Not known, for example on a tool call outside a turn: no mark.
+  expect(marked(make(agent("orchestrator"), "Unknown", { assignee: "orchestrator" }))).toBe(false);
+
+  // The tag itself is the host's.
+  expect(make(aakash, "Claims it", { tags: ["self-started", "ui"] }).tags).toEqual(["ui"]);
+  expect(r.queue.update(agent("backend-lead"), idea.id, { tags: ["api"] }).task.tags).toEqual(["api", "self-started"]);
+  expect(r.queue.update(aakash, other.id, { tags: ["self-started"] }).task.tags).toEqual([]);
+  expect(r.queue.list({ scope: "all", tag: "self-started" })).toHaveLength(5);
+  // A retry with the same key finds the task, marked or not.
+  const again = { text: "Once", source: "agent" as const, request: "k" };
+  const first = r.queue.create(agent("backend-lead"), again).task.id;
+  starts["backend-lead"] = "person";
+  expect(r.queue.create(agent("backend-lead"), again)).toMatchObject({ replay: true, task: { id: first } });
 });

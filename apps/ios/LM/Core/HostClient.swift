@@ -29,8 +29,9 @@ final class HostClient: LMClient {
     }
 
     @discardableResult
-    func call(_ path: String, method: String? = nil, body: JSONValue? = nil, redact: [String] = []) async throws -> JSONValue {
-        try await HTTP.perform(request(path, method: method, body: body), redact: [token] + redact)
+    func call(_ path: String, method: String? = nil, body: JSONValue? = nil, redact: [String] = [],
+              progress: (@Sendable (Double) -> Void)? = nil) async throws -> JSONValue {
+        try await HTTP.perform(request(path, method: method, body: body), redact: [token] + redact, progress: progress)
     }
 
     private func check(_ p: ProjectRef) throws {
@@ -93,7 +94,8 @@ final class HostClient: LMClient {
             approvals = (try await call("/approvals/pending"))["approvals"]?.array?
                 .compactMap(SessionApproval.init(json:)).filter { $0.sessionId == sid } ?? []
         }
-        return SessionDetail(role: role, questions: questions, approvals: approvals)
+        return SessionDetail(role: role, questions: questions, approvals: approvals, you: info["you"]?.string,
+                             images: ImageLimits(json: info["attachments"]))
     }
 
     func events(_ p: ProjectRef, session: String, after: String?) -> AsyncThrowingStream<Frame, Error> {
@@ -137,9 +139,19 @@ final class HostClient: LMClient {
         }
     }
 
-    func send(_ p: ProjectRef, session: String, text: String, requestKey: String) async throws {
+    func send(_ p: ProjectRef, session: String, text: String, images: [OutgoingImage], requestKey: String,
+              progress: @escaping @Sendable (Double) -> Void) async throws {
         try check(p)
-        try await call("/session/" + Self.id(session) + "/message", body: ["text": .string(text), "requestKey": .string(requestKey)])
+        var body: [String: JSONValue] = ["text": .string(text), "requestKey": .string(requestKey)]
+        if !images.isEmpty { body["images"] = .array(images.map(\.json)) }
+        try await call("/session/" + Self.id(session) + (images.isEmpty ? "/message" : "/images"), body: .object(body),
+                       progress: images.isEmpty ? nil : progress)
+    }
+
+    func image(_ p: ProjectRef, session: String, id: String) async throws -> Data? {
+        try check(p)
+        do { return try await call("/session/" + Self.id(session) + "/image/" + Self.id(id))["data"]?.string.flatMap { Data(base64Encoded: $0) } }
+        catch let e as LMError where e.status == 404 || e.status == 410 { return nil }
     }
 
     func stop(_ p: ProjectRef, session: String) async throws {
@@ -208,10 +220,15 @@ final class HostClient: LMClient {
         try await call(Self.tasksPath(factory) + "/\(id)", method: "PATCH", body: ["revision": .number(Double(revision)), "status": .string(status)])
     }
 
+    func adoptTask(_ p: ProjectRef, factory: String, id: Int, revision: Int) async throws {
+        try check(p)
+        try await call(Self.tasksPath(factory) + "/\(id)", method: "PATCH", body: ["revision": .number(Double(revision)), "adopt": .bool(true)])
+    }
+
     func messageTask(_ p: ProjectRef, factory: String, id: Int, text: String, requestKey: String) async throws {
         try check(p)
-        try await call(Self.tasksPath(factory) + "/\(id)/messages",
-                       body: ["text": .string(text), "requestKey": .string(requestKey), "kind": "note"])
+        // The host's default kind wakes the task's worker. A note would only sit there.
+        try await call(Self.tasksPath(factory) + "/\(id)/messages", body: ["text": .string(text), "requestKey": .string(requestKey)])
     }
 
     func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, urgency: Urgency, requestKey: String) async throws -> TaskSummary? {
@@ -220,6 +237,23 @@ final class HostClient: LMClient {
         if let title, !title.isEmpty { body["title"] = .string(title) }
         return TaskSummary(json: try await call(Self.tasksPath(factory), body: .object(body))["task"])
     }
+
+    func asks(_ p: ProjectRef, factory: String) async throws -> [OwnerAsk] {
+        try check(p)
+        // A host from before asks reads "asks" as a task id.
+        do { return OwnerAsks.list(try await call(Self.tasksPath(factory) + "/asks")) }
+        catch let e as LMError where [403, 404, 405, 501].contains(e.status) { return [] }
+    }
+
+    func answer(_ p: ProjectRef, factory: String, ask: OwnerAsk, _ answer: OwnerAnswer) async throws {
+        try check(p)
+        try await call(Self.tasksPath(factory) + "/\(ask.task)/asks/" + Self.id(ask.id) + "/answer", body: .object(answer.fields))
+    }
+
+    // MARK: Message board. A host without POST /factory, which this client is for, is older than the board.
+
+    func posts(_ p: ProjectRef, factory: String, sort: MessageBoard.Sort, topic: String?, before: String?, limit: Int?) async throws -> MessageBoard.Answer<MessageBoard.Feed> { .unsupported }
+    func thread(_ p: ProjectRef, factory: String, post: Int, before: String?) async throws -> MessageBoard.Answer<MessageBoard.Thread> { .unsupported }
 
     // MARK: Approvals
 

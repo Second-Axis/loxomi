@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import fixture from "./fixtures/queue.json";
@@ -155,7 +155,7 @@ await test("updates PATCH with the expected revision; a repeated or stale update
   assert.equal(tasks["4201"]![0]!.status, "in_review", "the stale write did not land");
   const note = await run("task-message", { ...F, id: 12, text: "Checked SSO config", requestKey: "ui_note00000001" });
   assert.equal(note.status, 200);
-  assert.deepEqual(last().body, { text: "Checked SSO config", requestKey: "ui_note00000001", kind: "note" });
+  assert.deepEqual(last().body, { text: "Checked SSO config", requestKey: "ui_note00000001" }, "a reply, not a note that wakes nobody (task 394)");
 });
 
 await test("invalid queue input is rejected before any host call", async () => {

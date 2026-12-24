@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DropdownMenu as Menu } from "radix-ui";
 import { EffortChoices, EffortMenu, EffortSource, effortFor, effortMenuModel, saveChoice, shouldWrite, type Save } from "../app/effort-menu";
 import { effortView, notAnAgent, sessionEffortView, unsupportedHost, type EffortView } from "../lib/effort";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import type { Detail, Worker } from "../lib/protocol";
 

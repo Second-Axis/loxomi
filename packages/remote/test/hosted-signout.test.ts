@@ -93,7 +93,7 @@ setDefaultTimeout(90_000);
 describe.skipIf(!REAL)("hosted owner sign-out, through the This browser row in Settings (built app.js)", () => {
   test("Settings loaded: the row heads Settings; after Sign out no stream is open, nothing is relayed for 20 s, the tab is empty, and a reload stays signed out", () => {
     const { store, r } = signOutRun(SETTINGS_OK);
-    signedOut(store, r, /Accounts\s*Models\s*Teammates/);
+    signedOut(store, r, /Accounts\s*Models\s*Agents\s*Connections\s*Teammates/);
   });
   test("Settings Blocked (team fails while the Mac is unreachable): the row still renders and Sign out still works", () => {
     const { store, r } = signOutRun({ factories: SETTINGS_OK.factories, team: { status: 503, body: { error: "Can't reach your Mac right now." } } });

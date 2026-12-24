@@ -5,11 +5,18 @@ import { ApprovalQueue, pickApproval } from "../src/approval";
 const id = "01M9QAPPROVAL0000000000001";
 const other = "01M9QAPPROVAL0000000000002";
 
-test("only an unambiguous owner decision naming this exact approval counts", () => {
+test("only a message that is nothing but a short yes or no with one ID decides an approval", () => {
   expect(ownerDecision("approve " + id, id)).toBe("approved");
-  expect(ownerDecision("Yes, go ahead with " + id + ".", id)).toBe("approved");
+  for (const yes of ["YES " + id, "Approve " + id + ".", "approve " + id + " please", "Yes " + id + " please.", "  approve\t" + id + " \n", "approve " + id.toLowerCase()])
+    expect([yes, ownerDecision(yes, id)]).toEqual([yes, "approved"]);
   expect(ownerDecision("deny " + id, id)).toBe("denied");
-  expect(ownerDecision("Reject " + id + " please", id)).toBe("denied");
+  expect(ownerDecision("No " + id + " please", id)).toBe("denied");
+  // Several lines count line by line.
+  const list = "approve " + id + "\r\n\nno " + other + ".";
+  expect([ownerDecision(list, id), ownerDecision(list, other)]).toEqual(["approved", "denied"]);
+  // One line that is anything else makes the whole message unclear, and so do two answers to one ID.
+  for (const text of ["approve " + id + "\nbut wait for me", "Decisions:\napprove " + id, "approve " + id + "\ndeny " + id])
+    expect([text, ownerDecision(text, id)]).toEqual([text, null]);
   // Missing, partial or different IDs.
   expect(ownerDecision("approve it", id)).toBeNull();
   expect(ownerDecision("approve " + id.slice(0, 10), id)).toBeNull();
@@ -22,6 +29,12 @@ test("only an unambiguous owner decision naming this exact approval counts", () 
   expect(ownerDecision("approve " + id + " and " + other, id)).toBeNull();
   expect(ownerDecision(id, id)).toBeNull();
   expect(ownerDecision("approve x", "x")).toBeNull();
+  // Refusals, conditions, questions, quotes and thinking aloud that the independent check of task 394 found read as a yes, and other sentences.
+  for (const text of ["I can't approve <ID>", "I won't approve <ID>", "I cannot allow <ID>", "don\u2019t approve <ID>", "approve <ID>, but only if the secret scan is clean",
+    "yes <ID>, once I have rotated the key", "hold off, I want to read it before I say yes to <ID>", "what happens when I approve <ID>", "should I approve <ID>?", "approve <ID>?",
+    "The worker wrote \"please approve <ID>\". Explain that to me.", "> approve <ID>", "> approve <ID>\nWho wrote this", "\"approve <ID>\"", "yes, go ahead with <ID>", "approve <ID>!",
+    "approve <ID> tomorrow", "approve: <ID>", "yes yes <ID>", "approve\n<ID>", "approve\u00a0<ID>", "\u202eapprove <ID>", "\u0430pprove <ID>", "allow <ID>", "reject <ID>", "please approve <ID>"])
+    expect([text, ownerDecision(text.replaceAll("<ID>", id), id)]).toEqual([text, null]);
 });
 
 test("previews redact credentials and terminal control text and stay bounded", () => {
@@ -35,7 +48,9 @@ test("previews redact credentials and terminal control text and stay bounded", (
   const shell = actionPreview("bash", { command: "curl -H 'Authorization: Bearer abcdefghijkl' x\u001b[2J" }); // gitleaks:allow (fake test fixture)
   expect(shell).toStartWith("curl -H 'Authorization: ");
   expect(shell).not.toContain("abcdefghijkl");
-  expect(shell).not.toContain("\u001b");
+  // Hidden characters are written out, not dropped: the owner sees that they are there.
+  expect(shell).toEndWith("x[U+001B][2J");
+  expect(actionPreview("deploy", { target: "\u202egnigats" })).toBe('{"target":"[U+202E]gnigats"}');
   expect(actionPreview("bash", { command: "echo " + "a".repeat(900) }).length).toBeLessThanOrEqual(601);
   expect(redact("GITHUB=ghp_abcdefghijklmnopqrstuvwxyz0123 password=hunter2")).toBe("GITHUB=[hidden] password=[hidden]");
 });
@@ -125,4 +140,14 @@ test("a native approval in the owner's own chat shows the host's preview on the 
   q.observe({ sessionId: "t", kind: "approval.requested", payload: { ...native, approvalId: other, capability: "policy:deploy", tool: "deploy",
     input: { preview: "looks harmless" } } });
   expect(q.current("t")?.detail).toBe("Tool arguments unavailable");
+});
+
+test("a tool approval shows direction marks and invisible characters by their code, because its command can't be refused for them", () => {
+  const swap = "copy \u2067\u2066PROD\u2069 to \u2066STAGING\u2069\u2069 #\u200b\b", shown = "copy [U+2067][U+2066]PROD[U+2069] to [U+2066]STAGING[U+2069][U+2069] #[U+200B][U+0008]";
+  expect(nativeAction("claude.Bash", { command: swap, description: "to\u2060day" }, "/w")).toEqual({ command: shown, cwd: "/w", description: "to[U+2060]day", preview: "cwd: /w\n$ " + shown });
+  expect(actionPreview("bash", { command: swap })).toBe(shown);
+  const q = new ApprovalQueue("owner"), at = { sessionId: "s" };
+  q.observe({ ...at, kind: "tool.call", payload: { callId: "c", tool: "bash", input: { command: swap } } });
+  q.observe({ ...at, kind: "approval.requested", payload: { approvalId: id, callId: "c", tool: "bash", owner: { kind: "user", id: "owner" } } });
+  expect(q.current("s")!.detail).toBe(shown);
 });

@@ -1,6 +1,7 @@
 // The in-process machines API (contract.MachinesApi). The CLI, the host's
 // remote-client ops and the connector all go through it. Live state comes from
 // each machine's link process (link.ts) over its private control socket.
+import { underAgent } from "../underAgent";
 import { closeSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Accounts, childEnv, privateDir } from "../accounts";
@@ -268,7 +269,8 @@ export class Machines implements MachinesApi {
       const path = projectPath.startsWith("~") ? await this.expandHome(record, held, projectPath) : projectPath;
       const r = await this.call<{ open: OpenProject }>(record.id, "/open", { path, ui, ...(options.localPort ? { localPort: options.localPort } : {}) }, 600_000);
       if (!r) throw failure("not_connected", record.name + " disconnected.");
-      let open = r.open;
+      // A one-time code for the machine's page is for a person. An agent that connects gets the plain address.
+      let open = underAgent() ? { ...r.open, url: r.open.url.replace(/#open=.*$/, "") } : r.open;
       if (ui === "local" && open.uiProject) {
         listRemoteProject((open.project.name || basename(open.project.path)) + " — " + record.name, record.id, open.project.path, this.root);
         open = local(open);

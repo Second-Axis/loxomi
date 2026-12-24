@@ -1,11 +1,17 @@
+import { inPrompt } from "./people";
 import type { TaskSummary } from "./queue.ts";
 
 /** What the host sees of a worker. `quiet` is how long, in ms, it has shown no
  *  sign of life: 0 while it works, is about to start or waits for a person. */
-export type Look = { quiet: number; doing: string; idle?: boolean };
+export type Look = { quiet: number; doing: string; idle?: boolean; on?: On };
+
+/** What a worker's turn sits on right now, and for how many `ms` since it began:
+ *  a command or tool that runs, or an approval or answer that the owner has to
+ *  give. `name` goes into notes, so it never holds a command line. */
+export type On = { id: string; kind: "run" | "owner"; name: string; ms: number };
 
 /** A blocked job may look held up only after its dependencies had time to move.
- *  One long silent command is normal, so quiet work alone gets longer. */
+ *  A long command is normal, so nobody hears about one before QUIET_MS. */
 const BLOCKED_MS = 3 * 60_000;
 const QUIET_MS = 10 * 60_000;
 const minutes = (ms: number) => Math.max(1, Math.round(ms / 60_000)) + " min";
@@ -14,9 +20,11 @@ const minutes = (ms: number) => Math.max(1, Math.round(ms / 60_000)) + " min";
 export type Batch = { key: string; coordinator: string; jobs: TaskSummary[] };
 
 /** The jobs in each batch that will not move until someone decides something.
- *  A job moves if its worker does, or if a job it waits for moves. Two jobs
+ *  A job moves if its worker does, or if a job it waits for moves. A worker
+ *  with a command or tool running moves, however long that takes. Two jobs
  *  waiting for each other never do. A blocked job that names nothing is taken
- *  to wait for the rest of its batch. */
+ *  to wait for the rest of its batch. One with nothing open left to wait for,
+ *  whose worker has its next turn and waits for room, is like a queued job. */
 export function stuckJobs(batches: Batch[], open: TaskSummary[], now: number, o: {
   /** Nothing counts as quiet from before this time. */
   since: number;
@@ -27,6 +35,8 @@ export function stuckJobs(batches: Batch[], open: TaskSummary[], now: number, o:
   current(worker: string): number | undefined;
   /** Who may take a job that waits in line. Null when it is not in line. */
   line(task: number): string[] | null;
+  /** The worker has a turn for this task and waits for room to start it. */
+  held(task: number): boolean;
 }): Batch[] {
   const looks = new Map<string, Look>();
   const look = (worker: string) => {
@@ -39,15 +49,20 @@ export function stuckJobs(batches: Batch[], open: TaskSummary[], now: number, o:
   const batchOf = new Map<number, Batch>();
   for (const batch of batches) for (const job of batch.jobs) batchOf.set(job.id, batch);
   const coordinating = new Set(batches.map(b => b.coordinator));
+  const ids = new Set(open.map(t => t.id));
+  const starts = (t: TaskSummary) => o.held(t.id) && !t.waitingFor?.some(id => ids.has(id));
   const movingWithin = (limit: number) => {
     const moving = new Set<number>();
+    const moves = (worker: string) => look(worker).on?.kind === "run" || look(worker).quiet < limit;
     for (const t of open) {
       const worker = t.assignee;
-      const alive = worker !== null && look(worker).quiet < limit;
-      if ((t.needsOwner && o.attended) || t.status === "paused") moving.add(t.id); // A person has it.
-      else if (t.status === "blocked") { if (alive && o.current(worker) === t.id) moving.add(t.id); }
+      const alive = worker !== null && moves(worker);
+      if (((t.needsOwner || t.needsPerson) && o.attended) || t.status === "paused") moving.add(t.id); // A person has it.
+      else if (t.status === "blocked") {
+        if (worker !== null && (alive && o.current(worker) === t.id || starts(t) && look(worker).quiet < QUIET_MS)) moving.add(t.id);
+      }
       else if (worker === null) {
-        if (o.line(t.id)?.some(name => look(name).idle || look(name).quiet < limit)) moving.add(t.id);
+        if (o.line(t.id)?.some(name => look(name).idle || moves(name))) moving.add(t.id);
       }
       // A coordinator that waits for its own jobs hears about those itself.
       else if (alive || coordinating.has(worker)) moving.add(t.id);
@@ -72,14 +87,56 @@ export function stuckJobs(batches: Batch[], open: TaskSummary[], now: number, o:
   });
 }
 
-/** The note that shows a coordinator who is waiting on what. */
-export function stuckNote(jobs: TaskSummary[], now: number, look: (worker: string) => Look) {
+/** A job that is not stuck, but whose turn has sat on one thing for long. */
+export type Wait = { batch: Batch; job: TaskSummary; on: On; long: boolean };
+
+/** What the turns behind the handed-out jobs sit on. `long` once it is worth a note. */
+export function waits(batches: Batch[], now: number, o: {
+  since: number;
+  attended: boolean;
+  look(worker: string): Look;
+  current(worker: string): number | undefined;
+}): Wait[] {
+  const jobs = batches.flatMap(batch => batch.jobs.map(job => ({ batch, job })));
+  return [...new Set(jobs.map(j => j.job.assignee))].flatMap(worker => {
+    const on = worker === null ? undefined : o.look(worker).on;
+    if (!worker || !on) return [];
+    const own = jobs.filter(j => j.job.assignee === worker);
+    const found = own.find(j => j.job.id === o.current(worker)) ?? own.find(j => j.job.status === "in_progress");
+    // Whoever flagged a job for the owner knows that it waits for them.
+    if (!found || (on.kind === "owner" && (found.job.needsOwner || found.job.needsPerson) && o.attended)) return [];
+    const awake = (ms: number) => Math.min(ms, now - o.since);
+    // A command does not run while the computer sleeps. A question stays open. A call whose worker still does
+    // other things, such as a subagent at work, is no news.
+    return [on.kind === "run" ? { ...found, on: { ...on, ms: awake(on.ms) }, long: awake(o.look(worker).quiet) >= QUIET_MS }
+      : { ...found, on, long: awake(on.ms) >= BLOCKED_MS }];
+  });
+}
+
+/** The note for one such job. It says what the job sits on, never that it is stuck. The host sees when a
+ *  command starts and ends, not what it prints, so the note says only how long it has been running. */
+export function waitNote({ batch, job, on }: Wait) {
+  const behind = batch.jobs.filter(t => t.status === "blocked" && t.waitingFor?.includes(job.id)).map(t => "#" + t.id);
+  const list = behind.length ? " " + behind.join(", ") + (behind.length === 1 ? " waits" : " wait") + " for this job." : "";
+  return on.kind === "run"
+    ? "Running " + on.name + " for " + minutes(on.ms) + "." + list + " A long run alone is no reason to stop it. Step in only if the command cannot finish by itself, for example because it needs something from another job."
+    : "Waiting for " + on.name + " for " + minutes(on.ms) + ". The job goes on after the answer." + list + " Plan other work around it.";
+}
+
+/** The note that shows a coordinator who is waiting on what.
+ *  People read it too, so `called` gives a worker's name. `open`: the tasks that are not closed. */
+export function stuckNote(jobs: TaskSummary[], now: number, look: (worker: string) => Look, open: Set<number>, called = (worker: string) => worker) {
+  const named = (ids: number[]) => ids.map(id => "#" + id).join(", ");
   const lines = jobs.slice(0, 20).map(t => {
-    const waits = t.waitingFor?.length ? " · waits for " + t.waitingFor.map(id => "#" + id).join(", ") : "";
-    const state = t.status === "blocked"
+    const on = t.waitingFor ?? [], left = on.filter(id => open.has(id));
+    const waits = left.length ? " · waits for " + named(left)
+      : on.length ? " · " + named(on) + (on.length === 1 ? " is" : " are") + " closed, so it can go on" : "";
+    const state = t.needsOwner ? "waits for the owner" + (t.blocker ? ": " + t.blocker : "")
+      : t.needsPerson ? "waits for an answer from " + inPrompt(t.needsPerson)
+      : t.status === "blocked"
       ? "blocked for " + minutes(now - Date.parse(t.updatedAt)) + (t.blocker ? ": " + t.blocker : "")
       : t.assignee === null ? "waiting in line" : t.status.replaceAll("_", " ") + ", " + look(t.assignee).doing;
-    return "#" + t.id + " " + t.title + " · " + (t.assignee ?? "no free worker") + " · " + state + waits;
+    return "#" + t.id + " " + t.title + " · " + (t.assignee === null ? "no free worker" : called(t.assignee)) + " · " + state + waits;
   });
   return [
     (jobs.length === 1 ? "This job is" : "These " + jobs.length + " jobs are") + " not moving. " +

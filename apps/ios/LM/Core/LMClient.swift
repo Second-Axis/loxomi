@@ -145,7 +145,11 @@ protocol LMClient: AnyObject, Sendable {
     func newSession(_ p: ProjectRef) async throws -> String
     func detail(_ p: ProjectRef, session: String) async throws -> SessionDetail
     func events(_ p: ProjectRef, session: String, after: String?) -> AsyncThrowingStream<Frame, Error>
-    func send(_ p: ProjectRef, session: String, text: String, requestKey: String) async throws
+    /// progress: the part of the message uploaded so far, 0 to 1.
+    func send(_ p: ProjectRef, session: String, text: String, images: [OutgoingImage], requestKey: String,
+              progress: @escaping @Sendable (Double) -> Void) async throws
+    /// A sent image's bytes, or nil when the host doesn't have it (any more).
+    func image(_ p: ProjectRef, session: String, id: String) async throws -> Data?
     func stop(_ p: ProjectRef, session: String) async throws
     func resolve(_ p: ProjectRef, session: String, approval: String, approved: Bool) async throws
     func answer(_ p: ProjectRef, session: String, question: String, answer: String) async throws
@@ -154,8 +158,19 @@ protocol LMClient: AnyObject, Sendable {
     func board(_ p: ProjectRef, factory: String, scope: String) async throws -> Board
     func task(_ p: ProjectRef, factory: String, id: Int) async throws -> TaskDetail?
     func updateTask(_ p: ProjectRef, factory: String, id: Int, revision: Int, status: String) async throws
+    /// Runs a task once for the owner, who pays for it: one the host kept because it couldn't tell whose request it was.
+    func adoptTask(_ p: ProjectRef, factory: String, id: Int, revision: Int) async throws
     func messageTask(_ p: ProjectRef, factory: String, id: Int, text: String, requestKey: String) async throws
     func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, urgency: Urgency, requestKey: String) async throws -> TaskSummary?
+    /// The questions agents have open for the owner. Empty from a host or relay that has none to give.
+    func asks(_ p: ProjectRef, factory: String) async throws -> [OwnerAsk]
+    /// The owner's answer to exactly this question. 409 ask_closed: it was answered or taken back before.
+    func answer(_ p: ProjectRef, factory: String, ask: OwnerAsk, _ answer: OwnerAnswer) async throws
+
+    /// The agents' message board, newest or best posts first. before: the feed's next, for older posts.
+    func posts(_ p: ProjectRef, factory: String, sort: MessageBoard.Sort, topic: String?, before: String?, limit: Int?) async throws -> MessageBoard.Answer<MessageBoard.Feed>
+    /// One post with its newest comments. before: the thread's next, for earlier comments.
+    func thread(_ p: ProjectRef, factory: String, post: Int, before: String?) async throws -> MessageBoard.Answer<MessageBoard.Thread>
 
     func approvals(_ p: ProjectRef) async throws -> ApprovalList
     func decide(_ p: ProjectRef, approval: String, approved: Bool) async throws -> String
@@ -199,13 +214,37 @@ enum HTTP {
         return URLSession(configuration: c, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
+    /// Uploads may take a while on a phone connection; one that stops moving fails after a minute.
+    private static let uploads: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 60
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        return URLSession(configuration: c, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    private final class Progress: NSObject, URLSessionTaskDelegate, Sendable {
+        let report: @Sendable (Double) -> Void
+        init(_ report: @escaping @Sendable (Double) -> Void) { self.report = report }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
+                        totalBytesExpectedToSend: Int64) {
+            if totalBytesExpectedToSend > 0 { report(min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend))) }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
     static func encode(_ body: JSONValue) -> Data {
-        (try? JSONEncoder().encode(body)) ?? Data("{}".utf8)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return (try? encoder.encode(body)) ?? Data("{}".utf8)
     }
 
     /// The error a non-2xx answer carries: {error, code} from the host, bridge or relay.
@@ -221,9 +260,16 @@ enum HTTP {
         return LMError(status: status, code: code, message: message)
     }
 
-    static func perform(_ request: URLRequest, redact: [String] = []) async throws -> JSONValue {
+    /// progress: reports the request body's upload.
+    static func perform(_ request: URLRequest, redact: [String] = [], progress: (@Sendable (Double) -> Void)? = nil) async throws -> JSONValue {
         let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(for: request) }
+        do {
+            if let progress, let body = request.httpBody {
+                var bare = request
+                bare.httpBody = nil
+                (data, response) = try await uploads.upload(for: bare, from: body, delegate: Progress(progress))
+            } else { (data, response) = try await session.data(for: request) }
+        }
         catch is CancellationError { throw CancellationError() }
         catch let e as URLError where e.code == .cancelled { throw CancellationError() }
         catch { throw LMError.offline }

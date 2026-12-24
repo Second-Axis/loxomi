@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -76,7 +77,7 @@ export default function CreateTask({ project, factory, workers, parent, member =
             </Select>
           </div>
         </div>
-        {notice?.error && <Alert><AlertDescription>{notice.text} Your draft is kept; submitting again won&apos;t create a duplicate.</AlertDescription></Alert>}
+        {notice?.error && <Alert><Icon name="warning"/><AlertDescription>{notice.text} Your draft is kept; submitting again won&apos;t create a duplicate.</AlertDescription></Alert>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close}>Cancel</Button>
           <Button type="submit" disabled={pending || (member && !assignee)}>{pending ? "Queuing…" : "Queue task"}</Button>

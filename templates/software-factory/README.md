@@ -60,7 +60,7 @@ Open [the Orchestrator folder](agents/orchestrator). The same layout works for a
 
 A worker inherits its manager's reference files and skills. It has its own personal instructions and conversation. Keep secrets and non-shareable files out of inherited directories.
 
-Changes to the source files are picked up on the next definition load. Prompt revisions made through the runtime apply when the next turn's instructions are composed. When the base Markdown changes under a saved revision, the owner must reconcile the two.
+Changes to the source files are picked up at the next host start. Texts you did not change follow the installed LM version, so an LM update also updates them. A text you changed stays, and LM's current version is added after it once it is newer than the one you changed. A team from your own template stays exactly as you wrote it. Prompt revisions made through the runtime apply when the next turn's instructions are composed. When the base Markdown changes under a saved revision, the owner must reconcile the two.
 
 ## Write useful instructions
 

@@ -1,7 +1,8 @@
 // The LM host supervises exactly one local service: the Factory UI (next dev on
 // 127.0.0.1:3410). LM ships the app, so every project shares one running copy,
 // which lists each project it was started from. An LM checkout runs its own
-// copy. The host is already
+// copy. An LM installed from npm has no sources of the app: it runs the built
+// app in its web/ folder with Node.js instead of next dev. The host is already
 // trusted and unsandboxed, so it runs the service itself and agents never
 // need a wider sandbox. The only input from any caller is the action.
 //
@@ -17,11 +18,15 @@ import {
   realpathSync, renameSync, rmSync, statSync, writeSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ToolDef } from "@secondaxis/core";
 import { Accounts, atomicFile, childEnv, privateDir } from "./accounts";
 import { workspaceId } from "./agentStore";
 import { redact } from "./approvalRelay";
+import { CLI } from "./commandName";
+import { KEY_HEADER, OwnerKeys, openUrl, ownerCookie } from "../../../apps/factory-ui/lib/owner-keys";
+import { ownersFolder } from "./ownerCommands";
+import { underAgent } from "./underAgent";
 
 export const WEB_HOST = "127.0.0.1";
 export const WEB_PORT = 3410;
@@ -51,6 +56,7 @@ export type WebCode =
   | "stop_failed"
   | "spawn_failed"
   | "inspect_failed"
+  | "projects_unreadable"
   | "invalid_request";
 
 export interface Readiness {
@@ -195,6 +201,9 @@ export function appDir(root: string) {
 }
 
 const LM_ROOT = resolve(import.meta.dir, "../../..");
+/** The built app of an LM installed from npm (apps/npm/build.ts). It keeps its command line, which Next would replace. */
+export const BUILT_ENTRY = "start.cjs";
+const builtApp = (home: string) => existsSync(join(home, "web", BUILT_ENTRY)) && !ownsApp(home) ? join(home, "web") : undefined;
 /** Whether this project is an LM checkout, which runs its own copy of the app. */
 export function ownsApp(root: string): boolean {
   try {
@@ -231,7 +240,15 @@ export function checkApp(dir: string):
 }
 
 export function spawnPlan(dir: string, nextBin: string, port: number, env: Record<string, string>): SpawnPlan {
-  return { argv: [nextBin, "dev", "--hostname", WEB_HOST, "--port", String(port)], cwd: dir, env, detached: true };
+  // The bridge expects WEB_PORT unless FACTORY_PORT names another, such as a test's.
+  return { argv: [nextBin, "dev", "--hostname", WEB_HOST, "--port", String(port)], cwd: dir, env: port === WEB_PORT ? env : { ...env, FACTORY_PORT: String(port) }, detached: true };
+}
+/** The built app: Node.js runs it as production, on the same address. FACTORY_PORT is the bridge's own check of it.
+ *  The app reads hosts under its HOME, so that is the home of this LM's state directory. */
+export function builtPlan(dir: string, node: string, port: number, env: Record<string, string>, state: string): SpawnPlan {
+  return { argv: [node, join(dir, BUILT_ENTRY)], cwd: dir, detached: true,
+    env: { ...env, ...(basename(state) === ".loxomi" ? { HOME: dirname(state) } : {}),
+      NODE_ENV: "production", HOSTNAME: WEB_HOST, PORT: String(port), FACTORY_PORT: String(port) } };
 }
 export const fingerprint = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
 /** `ps` shows the interpreter the shebang selected, then the argv we spawned. */
@@ -385,11 +402,30 @@ const RESTART_HINT =
 
 const projectsPath = (state: string) => join(state, "web", "projects.json");
 
-/** Put a project in the app's list, first or else after the others. Keep those whose folder and LM host registration exist. */
-export function listProject(root: string, first = false, state = new Accounts().root) {
-  let saved: unknown;
-  try { saved = JSON.parse(readFileSync(projectsPath(state), "utf8")); } catch { /* first project */ }
-  const entries = Object.entries(saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {});
+/** A saved file is there and LM can't tell what it holds, so no new project list may be written from it. */
+class UnreadableFile extends Error {
+  constructor(path: string, why: string) {
+    super("LM can't read " + path + " (" + why + "). The project list was not changed. Repair the file, or move it away to start without it. Then try again.");
+  }
+}
+/** The JSON object in a saved file. Only a file that doesn't exist is undefined. */
+function savedObject(path: string): Record<string, unknown> | undefined {
+  let text: string;
+  try { text = readFileSync(path, "utf8"); }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    throw new UnreadableFile(path, code === "EACCES" || code === "EPERM" ? "no permission" : code ?? "read error");
+  }
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { /* refused below */ }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new UnreadableFile(path, "its content is damaged");
+  return value as Record<string, unknown>;
+}
+
+/** The app's list with this project in it, first or else after the others. Keeps those whose folder and LM host registration exist. */
+function listWith(root: string, first: boolean, state: string) {
+  const entries = Object.entries(savedObject(projectsPath(state)) ?? {});
   const paths = entries.map(([, path]) => path).filter((path): path is string =>
     typeof path === "string" && isAbsolute(path) && (path === root ? !first :
       existsSync(path) && existsSync(join(state, "servers", workspaceId(path) + ".json"))));
@@ -398,26 +434,35 @@ export function listProject(root: string, first = false, state = new Accounts().
   const list: Record<string, string | RemoteEntry> = {};
   for (const path of paths) list[basename(path) in list ? path : basename(path)] = path;
   // Projects on SSH machines (task 120) stay listed while their machine is saved.
-  for (const [name, entry] of entries) if (remoteEntry(entry, state) && !(name in list)) list[name] = entry as RemoteEntry;
+  const remote = entries.filter((entry): entry is [string, RemoteEntry] => isRemote(entry[1]));
+  const machines = remote.length ? savedMachines(state) : [];
+  for (const [name, entry] of remote) if (machines.includes(entry.machine) && !(name in list)) list[name] = entry;
+  return list;
+}
+function writeList(list: Record<string, unknown>, state: string) {
   privateDir(join(privateDir(state), "web"));
   atomicFile(projectsPath(state), list);
 }
+/** Put a project in the app's list. Throws, and writes nothing, when what is saved can't be read. */
+export function listProject(root: string, first = false, state = new Accounts().root) {
+  writeList(listWith(root, first, state), state);
+}
 
 type RemoteEntry = { machine: string; path: string };
-function remoteEntry(entry: unknown, state: string): boolean {
+function isRemote(entry: unknown): entry is RemoteEntry {
   const e = entry as Partial<RemoteEntry> | null;
-  if (!e || typeof e !== "object" || typeof e.machine !== "string" || typeof e.path !== "string" || !e.path.startsWith("/")) return false;
-  try {
-    const saved = JSON.parse(readFileSync(join(state, "machines.json"), "utf8")) as { machines?: { id?: string }[] };
-    return !!saved.machines?.some((m) => m.id === e.machine);
-  } catch { return false; }
+  return !!e && typeof e === "object" && typeof e.machine === "string" && typeof e.path === "string" && e.path.startsWith("/");
+}
+function savedMachines(state: string): unknown[] {
+  const path = join(state, "machines.json"), saved = savedObject(path);
+  if (!saved) return [];
+  if (!Array.isArray(saved.machines)) throw new UnreadableFile(path, "its content is damaged");
+  return saved.machines.map((m: { id?: unknown } | null) => m?.id);
 }
 
 /** Lists a project on an SSH machine in the app (task 120): "<name> — <machine name>" -> {machine, path}. */
 export function listRemoteProject(name: string, machine: string, path: string, state = new Accounts().root) {
-  let saved: unknown;
-  try { saved = JSON.parse(readFileSync(projectsPath(state), "utf8")); } catch { /* first project */ }
-  const list: Record<string, unknown> = saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
+  const list = savedObject(projectsPath(state)) ?? {};
   for (const [k, v] of Object.entries(list)) {
     const e = v as Partial<RemoteEntry> | null;
     if (e && typeof e === "object" && e.machine === machine && e.path === path) delete list[k];
@@ -425,8 +470,7 @@ export function listRemoteProject(name: string, machine: string, path: string, s
   let key = name;
   for (let i = 2; key in list; i++) key = name + " (" + i + ")";
   list[key] = { machine, path };
-  privateDir(join(privateDir(state), "web"));
-  atomicFile(projectsPath(state), list);
+  writeList(list, state);
 }
 
 export class WebService {
@@ -434,8 +478,11 @@ export class WebService {
   readonly app: string;
   readonly project: string;
   readonly port: number;
-  /** Names the record, lock and log. Projects that share an app share them. */
+  /** Names the record, lock and log. Projects that share an app share them, and so do the versions npm installed. */
   private readonly key: string;
+  /** Runs a built app, not next dev. */
+  private readonly built: boolean;
+  private readonly what: string;
   private readonly state: string;
   private readonly inspector: Inspector;
   private readonly signalGroup: (pgid: number, signal: NodeJS.Signals) => void;
@@ -447,9 +494,13 @@ export class WebService {
   constructor(o: WebServiceOptions) {
     this.root = resolve(o.root);
     const home = ownsApp(this.root) ? this.root : resolve(o.install ?? LM_ROOT);
-    this.app = appDir(home);
+    const built = builtApp(home);
+    this.built = !!built;
+    this.what = built ? "the LM web app" : "next dev";
+    this.app = built ?? appDir(home);
     this.project = workspaceId(this.root);
-    this.key = workspaceId(home);
+    // Each npm version has its own folder beside the others (<state>/npm/<id>).
+    this.key = workspaceId(built ? dirname(home) : home);
     this.port = o.port ?? WEB_PORT;
     this.state = o.stateRoot ?? new Accounts().root;
     this.inspector = o.inspector ?? systemInspector;
@@ -465,12 +516,23 @@ export class WebService {
   /** The projects the app lists: display name to absolute path. The app reads it on every request. */
   get projectsPath() { return projectsPath(this.state); }
   private get base() { return "http://" + WEB_HOST + ":" + this.port; }
+  /** Whether this is the page of the person whose computer this is, not one a job runs in its own home folder. */
+  get owners() { return ownersFolder(this.state); }
+  /** The keys of the browsers that are the owner on this LM's page (apps/factory-ui/lib/owner-keys.ts). */
+  get keys() { return new OwnerKeys(join(this.state, "web-keys")); }
   /** The app directory as the OS reports it (symlinks resolved). */
   private get appReal() {
     if (!this.app_) {
       try { this.app_ = realpathSync(this.app); } catch { return this.app; }
     }
     return this.app_;
+  }
+
+  /** This app's folder, or for a built app the same folder of another installed version. */
+  private ours(cwd: string | undefined): boolean {
+    if (!cwd) return false;
+    if (cwd === this.appReal) return true;
+    return this.built && basename(cwd) === "web" && dirname(dirname(cwd)) === dirname(dirname(this.appReal));
   }
 
   /** The one entry point for every surface. */
@@ -486,6 +548,8 @@ export class WebService {
     }
     try {
       if (action === "status") return await this.doStatus();
+      // Starting saves the project list. One that can't be read stops this before a restart stops the page.
+      if (action !== "stop") listWith(this.root, true, this.state);
       if (action === "start") return await this.doStart("start");
       if (action === "stop") {
         const { stopped: _stopped, ...result } = await this.doStop("stop");
@@ -493,6 +557,8 @@ export class WebService {
       }
       return await this.doRestart();
     } catch (e) {
+      if (e instanceof UnreadableFile)
+        return { ...this.readOnly(action), ok: false, code: "projects_unreadable", detail: e.message };
       if (e instanceof InspectError)
         return { ok: false, action, state: "stopped", code: "inspect_failed", detail: "Could not inspect processes safely: " + e.message + ". Nothing was signalled.", changed: false };
       throw e;
@@ -518,6 +584,8 @@ export class WebService {
         return { state: "stale", detail: "Cleared an unreadable record." };
       }
       if (record.state === "stale") return { state: "stale", detail: "Record already marked stale." };
+      // Only LM_TEST_WEB_PORT makes one. This host looks at its own port and can't tell.
+      if (record.port !== this.port) return { state: "unknown", detail: "The record is for port " + record.port + "; kept." };
       let identity: Identity;
       try {
         identity = this.verify(record, this.listening());
@@ -560,15 +628,22 @@ export class WebService {
     if (snap.record) {
       listProject(this.root, true, this.state);
       const current = await this.describe(action, snap, true);
-      if (current.state === "managed-running") return { ...current, ok: true, detail: "Already running. " + current.detail };
+      if (current.state === "managed-running") return { ...current, ok: true, detail: "Already running. " + current.detail +
+        (snap.record.cwd === this.appReal ? "" : " It is from another installed version of LM. To switch to this one, run lm web restart.") };
       if (current.state === "managed-starting") return { ...current, ok: true, detail: "Already starting. " + current.detail };
       return current;
     }
     const port = this.portView(snap.listeners);
     if (port.state !== "stopped") return { ...port, ok: false, action, changed: cleared };
+    const env: Record<string, string> = { ...webEnv(), LM_PROJECTS_FILE: this.projectsPath };
+    if (this.built) {
+      const node = Bun.which("node", { PATH: env.PATH ?? "" });
+      if (!node) return { ok: false, action, state: "stopped", code: "deps_missing", detail: "Node.js is not on PATH. The web app needs Node.js 22 or later.", changed: cleared };
+      return this.launch(action, builtPlan(this.appReal, node, this.port, env, this.state));
+    }
     const app = checkApp(this.appReal);
     if (!app.ok) return { ok: false, action, state: "stopped", code: app.code, detail: app.detail, changed: cleared };
-    return this.launch(action, app.nextBin);
+    return this.launch(action, spawnPlan(this.appReal, app.nextBin, this.port, env));
   }
 
   private async doStop(action: "stop" | "restart"): Promise<WebResult & { stopped?: boolean }> {
@@ -613,16 +688,15 @@ export class WebService {
 
   // ------------------------------------------------------------ lifecycle
 
-  private async launch(action: "start" | "restart", nextBin: string): Promise<WebResult> {
+  private async launch(action: "start" | "restart", plan: SpawnPlan): Promise<WebResult> {
     listProject(this.root, true, this.state);
-    const plan = spawnPlan(this.appReal, nextBin, this.port, { ...webEnv(), LM_PROJECTS_FILE: this.projectsPath });
     const expected = plan.argv.join(" ");
     const fd = this.openLog();
     let spawned: Spawned;
     try {
       spawned = this.spawnProcess(plan, fd);
     } catch (e) {
-      return { ok: false, action, state: "stopped", code: "spawn_failed", detail: "Could not start next dev: " + (e instanceof Error ? e.message : String(e)), changed: false, log: this.logPath };
+      return { ok: false, action, state: "stopped", code: "spawn_failed", detail: "Could not start " + this.what + ": " + (e instanceof Error ? e.message : String(e)), changed: false, log: this.logPath };
     } finally {
       closeSync(fd);
     }
@@ -631,7 +705,7 @@ export class WebService {
       if (!spawned.exited()) await this.killSpawned(spawned);
       return {
         ok: false, action, state: "stopped", code: "spawn_failed", changed: true, log: this.logPath, ...this.tail(),
-        detail: info ? "next dev did not get its own process group; stopped it." : "next dev exited or could not be inspected right after start.",
+        detail: info ? this.what + " did not get its own process group; stopped it." : this.what + " exited or could not be inspected right after start.",
       };
     }
     const record: WebRecord = {
@@ -651,9 +725,9 @@ export class WebService {
       };
     };
     if (outcome.kind === "exited")
-      return fail("next dev exited before it was ready (exit code " + (spawned.exitCode() ?? "signal") + ").", outcome.readiness);
+      return fail(this.what + " exited before it was ready (exit code " + (spawned.exitCode() ?? "signal") + ").", outcome.readiness);
     if (outcome.kind === "timeout")
-      return fail("next dev did not answer 200 on " + this.base + "/ within " + Math.round(this.t.ready / 1000) + "s.", outcome.readiness);
+      return fail(this.what + " did not answer 200 on " + this.base + "/ within " + Math.round(this.t.ready / 1000) + "s.", outcome.readiness);
     const identity = this.verify(record, this.listening());
     if (identity.level !== "verified")
       return fail("The listener on port " + this.port + " is not the process this host started.", outcome.readiness);
@@ -662,7 +736,7 @@ export class WebService {
     if (outcome.kind === "degraded")
       return {
         ...managed, ok: false, action, state: "degraded", code: "bridge_unavailable", changed: true, readiness: outcome.readiness,
-        detail: "next dev answers 200 but the bridge does not (" + (outcome.readiness.bridgeCode ?? "unknown") + "). Left running; check lm agents status.",
+        detail: this.what + " answers 200 but the bridge does not (" + (outcome.readiness.bridgeCode ?? "unknown") + "). Left running; check lm agents status.",
       };
     return { ...managed, ok: true, action, state: "managed-running", changed: true, readiness: outcome.readiness, detail: "Started and ready on " + this.base + "/." };
   }
@@ -733,7 +807,7 @@ export class WebService {
     if (identity.level !== "mismatch") return true;
     // The leader exited; a worker in the same group may still hold the port.
     return this.inspector.groupAlive(record.pgid) &&
-      listeners.some((l) => l.pgid === record.pgid && l.cwd === this.appReal);
+      listeners.some((l) => l.pgid === record.pgid && l.cwd === record.cwd);
   }
 
   private async until(check: () => boolean, ms: number): Promise<boolean> {
@@ -769,11 +843,11 @@ export class WebService {
   }
 
   private owns(record: WebRecord, listeners: Listening[]) {
-    return listeners.some((l) => l.address === WEB_HOST + ":" + this.port && l.pgid === record.pgid && l.cwd === this.appReal);
+    return listeners.some((l) => l.address === WEB_HOST + ":" + this.port && l.pgid === record.pgid && l.cwd === record.cwd);
   }
 
   private verify(record: WebRecord, listeners: Listening[]): Identity {
-    if (record.port !== this.port || record.project !== this.key || record.cwd !== this.appReal)
+    if (record.port !== this.port || record.project !== this.key || !this.ours(record.cwd))
       return { level: "mismatch", reason: "record belongs to another app or port" };
     if (!this.inspector.alive(record.pid)) return { level: "mismatch", reason: "pid " + record.pid + " exited" };
     const info = this.inspector.info(record.pid);
@@ -785,14 +859,14 @@ export class WebService {
       return { level: "mismatch", reason: "pid " + record.pid + " runs a different command" };
     const cwd = this.inspector.cwd(record.pid);
     if (cwd === undefined) throw new InspectError("working directory unreadable for a live process");
-    if (cwd !== this.appReal) return { level: "mismatch", reason: "pid " + record.pid + " runs in another directory" };
+    if (cwd !== record.cwd) return { level: "mismatch", reason: "pid " + record.pid + " runs in another directory" };
     return { level: this.owns(record, listeners) ? "verified" : "process" };
   }
 
   /** What is on the port when no record of ours applies. */
   private portView(listeners: Listening[]): Omit<WebResult, "ok" | "action"> {
     if (!listeners.length) return { state: "stopped", detail: "Nothing listens on " + WEB_HOST + ":" + this.port + ".", changed: false };
-    const own = listeners.find((l) => l.cwd === this.appReal);
+    const own = listeners.find((l) => this.ours(l.cwd));
     if (own)
       return {
         state: "unmanaged-running", code: "unmanaged_running", changed: false, listener: { pid: own.pid, cwd: own.cwd! },
@@ -817,15 +891,15 @@ export class WebService {
       const others = snap.listeners.filter((l) => l.pgid !== record.pgid);
       if (others.length)
         return { ...managed, ok: false, action, state: "foreign-listener", code: "port_in_use", detail: "The managed process is alive but another process holds port " + this.port + "." };
-      return { ...managed, ok: true, action, state: "managed-starting", detail: "Managed next dev (pid " + record.pid + ") is not listening yet." };
+      return { ...managed, ok: true, action, state: "managed-starting", detail: "Managed " + this.what.replace(/^the /, "") + " (pid " + record.pid + ") is not listening yet." };
     }
-    if (!probe) return { ...managed, ok: true, action, state: "managed-running", detail: "Managed next dev (pid " + record.pid + ")." };
+    if (!probe) return { ...managed, ok: true, action, state: "managed-running", detail: "Managed " + this.what.replace(/^the /, "") + " (pid " + record.pid + ")." };
     const readiness = await this.probe();
     if (readiness.http !== 200)
-      return { ...managed, ok: true, action, state: "managed-starting", readiness, detail: "Managed next dev (pid " + record.pid + ") listens but / is not 200 yet." };
+      return { ...managed, ok: true, action, state: "managed-starting", readiness, detail: "Managed " + this.what.replace(/^the /, "") + " (pid " + record.pid + ") listens but / is not 200 yet." };
     if (readiness.bridgeCode)
       return { ...managed, ok: false, action, state: "degraded", code: "bridge_unavailable", readiness, detail: "HTTP 200 but the bridge fails (" + readiness.bridgeCode + ")." };
-    return { ...managed, ok: true, action, state: "managed-running", readiness, detail: "Managed next dev (pid " + record.pid + ") is ready." };
+    return { ...managed, ok: true, action, state: "managed-running", readiness, detail: "Managed " + this.what.replace(/^the /, "") + " (pid " + record.pid + ") is ready." };
   }
 
   /** Without the lock: never clears, never signals, never probes. */
@@ -838,7 +912,7 @@ export class WebService {
         if (level !== "mismatch")
           return {
             ok: true, action, state: level === "verified" ? "managed-running" : "managed-starting", changed: false,
-            pid: record.pid, pgid: record.pgid, startedAt: record.startedAt, detail: "Managed next dev (pid " + record.pid + ").",
+            pid: record.pid, pgid: record.pgid, startedAt: record.startedAt, detail: "Managed " + this.what.replace(/^the /, "") + " (pid " + record.pid + ").",
           };
       }
       return { ...this.portView(listeners), ok: true, action };
@@ -863,11 +937,16 @@ export class WebService {
     const http = page?.status ?? 0;
     await page?.body?.cancel().catch(() => {});
     if (http !== 200) return { http, checkedAt };
-    const bridge = (body: object) => call(this.base + "/api/factory", {
+    // The bridge answers the owner's browser only, so this check holds a key of its own for as long as it takes.
+    const keys = this.keys, key = keys.issue(this.port);
+    try { return await this.probeBridge(http, checkedAt, (body) => call(this.base + "/api/factory", {
       method: "POST",
-      headers: { origin: this.base, "x-factory": "1", "content-type": "application/json" },
+      headers: { origin: this.base, "x-factory": "1", "content-type": "application/json",
+        cookie: ownerCookie(this.port) + "=" + key.cookie, [KEY_HEADER]: key.page },
       body: JSON.stringify(body),
-    });
+    })); } finally { keys.revoke(key); }
+  }
+  private async probeBridge(http: number, checkedAt: string, bridge: (body: object) => Promise<Response | undefined>): Promise<Readiness> {
     const failure = async (res: Response | undefined) => {
       if (!res) return { bridgeCode: "bridge_unreachable" };
       const data = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
@@ -1046,6 +1125,9 @@ export interface WebCommandDeps {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   print?: (line: string) => void;
   timeoutMs?: (action: WebAction) => number;
+  /** Tests: opens the address in the default browser, and whether an LM agent is asking. */
+  open?: (url: string) => boolean;
+  agent?: () => boolean;
 }
 
 async function registeredHost(cwd: string) {
@@ -1058,7 +1140,42 @@ async function registeredHost(cwd: string) {
   }
 }
 
-/** `lm web status|start|stop|restart [--json]`. In an LM checkout it talks to the
+const systemOpen = (url: string) => {
+  // The address goes in on stdin, so it is on no command line that another program could list.
+  const run = Bun.spawnSync(["/usr/bin/osascript", "-"], { stdin: Buffer.from("open location " + JSON.stringify(url) + "\n"), stdout: "ignore", stderr: "ignore" });
+  return run.exitCode === 0;
+};
+
+/** `lm web open [--print] [--json]` and `lm web sign-out [--json]`: which browsers are the owner on this page. */
+async function browserCommand(action: "open" | "sign-out", flags: { json: boolean; print: boolean }, start: () => Promise<WebResult>, deps: WebCommandDeps, local: WebService) {
+  const say = deps.print ?? ((line: string) => console.log(line));
+  const fail = (error: string, code?: string) => {
+    say(flags.json ? JSON.stringify({ ok: false, action, error, ...(code ? { code } : {}) }) : "LM's page · " + action + " failed\n" + error);
+    return 1;
+  };
+  if (action === "sign-out") {
+    const browsers = local.keys.revokeAll();
+    say(flags.json ? JSON.stringify({ ok: true, action, browsers }) : "Signed out " + browsers + (browsers === 1 ? " browser" : " browsers") + ". Run " + CLI + " web open to open LM again.");
+    return 0;
+  }
+  // An agent must not get the owner's page, where approvals are answered. A page an agent's own job runs, with its
+  // records under another home folder, is not the owner's.
+  if ((deps.agent ?? (() => local.owners && underAgent()))())
+    return fail("Only you can open LM's page as the owner. Run " + CLI + " web open yourself, in a terminal that no LM agent started.", "agent");
+  const page = await start();
+  // This app, started by hand (npm run dev), is LM's page too.
+  if (!page.ok && page.state !== "unmanaged-running") return fail(page.detail, page.code);
+  const url = openUrl(local.port, local.keys.code(local.port));
+  if (flags.json) say(JSON.stringify({ ok: true, action, ...(flags.print ? { url } : {}) }));
+  else if (flags.print) say(url);
+  if (flags.print) return 0;
+  if (!(deps.open ?? (process.platform === "darwin" ? systemOpen : () => false))(url))
+    return fail("No browser could be opened. Run " + CLI + " web open --print for an address to open yourself. It works once, for two minutes.", "no_browser");
+  if (!flags.json) say("Opened LM in your browser. It stays signed in there.");
+  return 0;
+}
+
+/** `lm web status|start|stop|restart|open|sign-out [--json]`. In an LM checkout it talks to the
  *  running host's /web route. Any other project shares LM's app, which this
  *  command runs itself under the shared lock, so an older host that looks for
  *  the app inside the project never answers for it.
@@ -1067,11 +1184,26 @@ async function registeredHost(cwd: string) {
  *  or while it is still working (a client timeout), nothing runs locally.
  *  Returns the exit code. */
 export async function webCommand(args: string[], cwd = process.cwd(), deps: WebCommandDeps = {}): Promise<number> {
-  const json = args.includes("--json");
-  const words = args.filter((a) => a !== "--json");
-  const action = (words[0] ?? "status") as WebAction;
-  if (words.length > 1 || !(WEB_ACTIONS as readonly string[]).includes(action))
-    throw new Error("Usage: lm web status|start|stop|restart [--json]");
+  const json = args.includes("--json"), printed = args.includes("--print");
+  const words = args.filter((a) => a !== "--json" && a !== "--print");
+  const asked = words[0] ?? "status";
+  if (words.length > 1 || ![...WEB_ACTIONS, "open", "sign-out"].includes(asked) || (printed && asked !== "open"))
+    throw new Error("Usage: lm web status|start|stop|restart|sign-out [--json], or lm web open [--print] [--json]");
+  // LM_TEST_WEB_PORT is for the npm package's install test, which must not meet the web app of this Mac's own LM.
+  const port = Number(process.env.LM_TEST_WEB_PORT);
+  const local = deps.local ?? (() => new WebService({ root: cwd, ...(Number.isInteger(port) && port > 1023 && port < 65536 ? { port } : {}) }));
+  if (asked === "open" || asked === "sign-out") {
+    // Starting goes the usual way, through the host when there is one, and says nothing by itself.
+    let result: WebResult | undefined;
+    return browserCommand(asked, { json, print: printed }, async () => {
+      await webCommand(["start", "--json"], cwd, { ...deps, print: (line) => {
+        const r = JSON.parse(line) as WebResult & { error?: string };
+        result = r.detail === undefined ? { ...r, detail: r.error ?? "The page did not start." } : r;
+      } });
+      return result!;
+    }, deps, local());
+  }
+  const action = asked as WebAction;
   const print = deps.print ?? ((line: string) => console.log(line));
   const failed = (detail: string, extra: Record<string, unknown> = {}) => {
     print(json ? JSON.stringify({ ok: false, action, error: detail, ...extra }) : "Factory UI · " + action + " failed\n" + detail);
@@ -1107,7 +1239,8 @@ export async function webCommand(args: string[], cwd = process.cwd(), deps: WebC
       result = body;
     }
   }
-  result ??= await (deps.local ?? (() => new WebService({ root: cwd })))().run(action);
-  print(json ? JSON.stringify(result) : describeLine(result));
+  result ??= await local().run(action);
+  print(json ? JSON.stringify(result) : describeLine(result) +
+    (result.ok && (action === "start" || action === "restart") ? "\nRun " + CLI + " web open to open it in your browser." : ""));
   return result.ok ? 0 : 1;
 }

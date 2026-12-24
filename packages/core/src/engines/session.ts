@@ -15,6 +15,19 @@ export class InitiatorRefused extends Error {
   readonly code = "initiator_refused" as const;
 }
 
+/** Thrown when a turn ended twice without any model output, the second time in
+ *  a fresh native session. Nothing was done for the message. The host records
+ *  `code` on turn.completed, so the message never counts as handled. */
+export class NoModelOutput extends Error {
+  readonly code = "no_output" as const;
+}
+
+/** A native CLI action as the CLI sent it. The host compares it and applies its rules to it. It is never stored or shown. */
+export interface NativeExact {
+  input: Record<string, unknown>;
+  cwd: string;
+}
+
 export interface SessionRequest {
   /** Present only for an owner-authorized native coding turn. The CLI owns
    * execution and asks for a decision only when its own policy requires it. */
@@ -24,13 +37,19 @@ export interface SessionRequest {
     off?: boolean;
     /** This agent checks things and reports. The CLI's own file editing tools stay off. */
     noEdits?: boolean;
-    confirm(tool: string, input: unknown): Promise<boolean>;
-    /** step: a few words on what the call does. Never a command, a full path or file content. */
-    trace(callId: string, tool: string, phase: "started" | "completed" | "failed", step?: string): void;
+    /** input: what the owner sees. call.exact: the action itself, only to recognize it again.
+     *  call.waiting: the answer is false because the owner has not answered yet, with what to tell the agent. */
+    confirm(tool: string, input: unknown, call?: { exact: NativeExact; waiting(note: string): void }): Promise<boolean>;
+    /** step: a few words on what the call does. Never a command, a full path or file content.
+     *  command: the short name of a shell command, such as "bun test". Never an argument. */
+    trace(callId: string, tool: string, phase: "started" | "completed" | "failed", step?: string, command?: string): void;
     /** #178: an absolute directory a finished CLI tool call worked in (see workdirOf), for the branch the
      *  conversation header shows. Host-side only: never shown to the model. */
     workdir?(dir: string): void;
   };
+  /** Someone other than the owner started this work, also when the owner has a word on it and it runs on their account.
+   *  The engine then starts its CLI apart from the owner's own setup (Attempt.apart). */
+  apart?: true;
   ledger: LedgerLike;
   sessionId: string;
   agent: Principal;
@@ -46,9 +65,9 @@ export interface SessionRequest {
   call: (request: ToolCallReq, signal?: AbortSignal) => Promise<string>;
   /** Input that joined the running turn. A Queue wake arrives as its typed
    *  reference, so an engine can keep it off the user-role channel. */
-  steering: () => Array<string | { text: string; wake: true; id: string }>;
+  steering: () => Array<string | { text: string; wake: true; id: string } | { text: string; board: true } | { text: string; agent: true }>;
   /** Peek at a batch without consuming it. Commit only on a provider acknowledgement. */
-  previewSteering?: () => { text: string; accept(): void; /** Every joined input is a host Queue wake. */ wake?: true } | undefined;
+  previewSteering?: () => { text: string; /** See Attempt.prelude. */ prelude?: number; accept(): void; /** See SteerHooks.offered. */ offer?(receipt: string): void; /** The host wrote every joined input: Queue wakes and board news. */ wake?: true } | undefined;
   /** Notify a live adapter of new input. Returning from this hook never acknowledges it. */
   onSteering?: (notify: () => void) => () => void;
   signal: AbortSignal;
@@ -80,6 +99,11 @@ export interface Account {
   name: string;
   tags: string[];
   local?: boolean;
+  /** Whose account this is ("user:<id>"), when a pool serves more than one person. Every turn records it. */
+  holder?: string;
+  /** The holder shares it, and this work is someone else's (docs/factory-team.md, "Sharing an account"). It gives the turn
+   *  the model and nothing else: no CLI tools, and the adapter starts it apart from everything the holder set up. */
+  lent?: true;
 }
 export type Limits = {
   used: number;
@@ -102,13 +126,26 @@ export type Meter = TurnResult["usage"] & { context: number; window: number };
 export type Outcome = "end" | "limit" | "context" | "auth" | "resume" | "aborted";
 export interface Attempt {
   /** Present only when the CLI's own tools are on for this turn. */
-  nativeTools?: Omit<NonNullable<SessionRequest["nativeTools"]>, "off"> & { benchmark?: boolean };
+  nativeTools?: Omit<NonNullable<SessionRequest["nativeTools"]>, "off"> & {
+    benchmark?: boolean;
+    /** The agent whose turn this is, the same in all its turns. Its shells may stop what they started before. */
+    job?: string;
+  };
   account: Account;
-  /** Who this attempt is billed to. Adapters re-check holder-only accounts against it at launch. */
+  /** A teammate's work, or work nobody is known to have started. The CLI must reach nothing of the owner's: not their
+   *  settings, instructions, skills, memory, hooks or apps, nor a file that the prompt only names. */
+  apart?: true;
+  /** Whose work this is. Adapters re-check at launch that this person may use the account. */
   initiator?: UserPrincipal;
+  /** The turn this attempt belongs to, for the record a holder sees of who used a shared account. */
+  turn?: { id: string; agent: string };
   cwd: string;
   prompt: string;
-  /** The prompt is a host Queue wake reference, not anyone's words. Adapters
+  /** How many characters at the start of `prompt` are not the words of the person who wrote the message: history, board
+   *  news, a wake, another agent's message. They can quote anyone, so an adapter must keep its CLI from acting on them,
+   *  such as by reading a file they name with @. */
+  prelude?: number;
+  /** The prompt is a host Queue wake reference or an agent's scheduled wake-up, not a person's words. Adapters
    *  send it through the provider's least user-like supported channel. */
   wake?: boolean;
   /** The adapter reports how a wake prompt went out: "synthetic" (marked as
@@ -127,6 +164,8 @@ export interface Attempt {
   effort?: string;
   images?: ImageAttachment[];
   model?: (model: string, state: "selected" | "rejected") => void;
+  /** The native session this turn runs in, as soon as it is known. A host that is killed can say no more. */
+  nativeSession?: (id: string) => void;
   /** What the adapter actually sent for effort. null with a reason when the
    *  selected model does not offer the requested level and nothing was sent. */
   effortResult?: (requested: string, sent: string | null, reason?: string) => void;

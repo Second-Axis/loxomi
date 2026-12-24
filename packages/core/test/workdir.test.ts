@@ -12,6 +12,7 @@ import { FakeProvider } from "../src/agent/provider";
 import { coreTools } from "../src/agent/tools";
 import { LocalWorkspace, WorkspaceManager } from "../src/agent/workspace";
 import { AutoEngine } from "../src/engines/auto";
+import { speaking } from "./speaking";
 import { cdTarget, workdirOf } from "../src/agent/workdir";
 import type { Adapter, Attempt } from "../src/engines/session";
 import type { Principal } from "../src/types";
@@ -80,7 +81,7 @@ test("a native CLI's reported directories are recorded once per move, latest fir
     provider: new AutoEngine({
       owner: user.id, cwd: "/repo", route: { preferred: "claude" },
       pool: { accounts: async () => [{ name: "personal", provider: "claude", tags: [] }], limits: () => undefined, record() {} },
-      adapters: { claude: adapter, codex: adapter },
+      adapters: { claude: speaking(adapter), codex: speaking(adapter) },
     }),
     nativeTools: () => true,
     workspaces: new WorkspaceManager("none", async () => { throw Error("unexpected LM execution"); }),

@@ -9,7 +9,7 @@ import { relayConfig } from "../src/config";
 import { Connector } from "../src/connector";
 import { MemoryEnrollments } from "../src/enrollment";
 import { googleVerifier } from "../src/google";
-import { makeLog } from "../src/redact";
+import { makeLog, redactText } from "../src/redact";
 import { Relay } from "../src/relay";
 import { MAX_BODY, type ToRelay } from "../src/wire";
 import { CLIENT_ID, DOMAIN, OWNER_TOKEN, fakeHost, issuer } from "./fixtures";
@@ -106,8 +106,8 @@ describe("identity and Google session", () => {
     expect((await call(A)).json).toEqual({ email: A, workspaces: [{ id: W1, name: "Loxomi", online: true }, { id: W2, name: "Offline", online: false }] });
   });
   test("A (admin) and B (user) see fac1 with the host's role", async () => {
-    expect((await call(A, op({ op: "factories" }))).json).toEqual({ factories: [{ id: "fac1", role: "admin" }] });
-    expect((await call(B, op({ op: "factories" }))).json).toEqual({ factories: [{ id: "fac1", role: "user" }] });
+    expect((await call(A, op({ op: "factories" }))).json).toMatchObject({ factories: [{ id: "fac1", role: "admin" }] });
+    expect((await call(B, op({ op: "factories" }))).json).toMatchObject({ factories: [{ id: "fac1", role: "user" }] });
     expect((await call(B, op({ op: "team", factory: "fac1" }))).json.viewer).toEqual({ principal: u(B), role: "user" });
   });
   test("every request needs a live Google session: an expired token is 401 and the pairing survives it", async () => {
@@ -127,7 +127,7 @@ describe("identity and Google session", () => {
     const r = await call(A, op({ op: "team", factory: "fac2" }));
     expect([r.status, r.json.code]).toEqual([404, "factory_not_found"]);
     expect((await call(A, op({ op: "factories" }))).status).toBe(200);
-    expect((await call(C, op({ op: "factories" }))).json).toEqual({ factories: [{ id: "fac2", role: "admin" }] });
+    expect((await call(C, op({ op: "factories" }))).json).toMatchObject({ factories: [{ id: "fac2", role: "admin" }] });
     expect((await call(C, op({ op: "team", factory: "fac1" }))).status).toBe(404);
   });
   test("unknown or offline workspace", async () => {
@@ -144,7 +144,7 @@ describe("roles enforced by the host with the member's own bearer", () => {
     expect(r.json.member).toEqual({ principal: u(D), role: "user", status: "active" });
     expect(r.json.enrollmentToken).toBe(host.codeOf(u(D)));
     expect((await pair(D, r.json.enrollmentToken)).status).toBe(200);
-    expect((await call(D, op({ op: "factories" }))).json).toEqual({ factories: [{ id: "fac1", role: "user" }] });
+    expect((await call(D, op({ op: "factories" }))).json).toMatchObject({ factories: [{ id: "fac1", role: "user" }] });
   });
   test("capacity is owner-only, even for admin A", async () => {
     expect((await call(A, op({ op: "capacity", factory: "fac1", capacity: "pooled" }))).status).toBe(403);
@@ -194,6 +194,13 @@ describe("credentials and redaction", () => {
     expect(r.status).toBe(200);
     expect(r.text).not.toContain(TEAM_KEY);
     expect(r.text).toContain("[redacted]");
+  });
+  test("only the answer to a new connection keeps its key, and only a key of that form", () => {
+    const key = "lmk_0123456789abcdef_" + "a".repeat(43), line = (k: string) => 'x --header "Authorization: Bearer ' + k + '"', hidden = line("[redacted]");
+    expect(redactText(line(key), [], "connection-add")).toBe(line(key));
+    for (const [text, op] of [[line(key), "connections"], [line(key), undefined], [line("lma" + key.slice(3)), "connection-add"], [line(key + "a"), "connection-add"]] as const)
+      expect(redactText(text, [], op)).toBe(hidden);
+    expect(redactText(line(key), [key], "connection-add")).toBe(hidden);
   });
   test("logs carry member ids and outcomes, but no ID token, bearer, code, key or connector secret", () => {
     const all = logs.join("\n");

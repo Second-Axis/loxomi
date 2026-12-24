@@ -10,6 +10,8 @@ struct Principal: Hashable, Sendable {
     var id: String
     var name: String?
     var display: String { name ?? (id.isEmpty ? "Unknown" : id) }
+    /// With the names people know the agents by, by worker id.
+    func display(_ names: [String: String]) -> String { kind == "agent" && name == nil ? names[id] ?? display : display }
 
     init(kind: String, id: String, name: String? = nil) { self.kind = kind; self.id = id; self.name = name }
     init(json: JSONValue?) {
@@ -70,7 +72,14 @@ struct AgentJob: Hashable, Sendable {
 }
 
 struct Worker: Identifiable, Hashable, Sendable {
+    /// The agent's id. People see `title`.
     var name: String
+    /// What people call it: a general worker's lasting name, or a standing agent's own. An older host sends none.
+    var label: String?
+    /// The job a general worker has, or had last. The owner's rows only.
+    var jobTitle: String?
+    /// That job isn't closed yet.
+    var jobOpen: Bool
     var agentId: String
     var running: Bool
     var paused: Bool
@@ -82,6 +91,10 @@ struct Worker: Identifiable, Hashable, Sendable {
     var activity: AgentActivity?
     var job: AgentJob?
     var general: Bool
+    /// The viewer's own Orchestrator. An older host has one for everybody.
+    var you: Bool
+    /// The chat of a teammate who left. It can only be read, and the description says so.
+    var ended: Bool
     var id: String { agentId }
 
     init?(json: JSONValue) {
@@ -98,13 +111,24 @@ struct Worker: Identifiable, Hashable, Sendable {
         activity = AgentActivity(json: json["activity"])
         job = AgentJob(json: json["job"])
         general = json["general"]?.bool == true
+        label = json["label"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        jobTitle = json["jobTitle"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        jobOpen = json["jobOpen"]?.bool == true
+        you = json["you"]?.bool == true
+        ended = json["ended"]?.bool == true
     }
 
-    /// A general worker is listed by its job (its description), as the web console does.
-    var displayName: String { general && !description.isEmpty ? description : name }
+    /// The name people know it by, as in the web console (lib/activity.ts chatName). An older host has no names for
+    /// general workers: their job (the description) stands in.
+    var displayName: String { label ?? (general && !description.isEmpty ? description : name) }
+    /// The job, as a second, smaller text beside the name.
+    var jobLine: String? { jobTitle.map { (jobOpen ? "on: " : "last: ") + $0 } }
+    /// The name its chat has everywhere in the app.
+    var title: String { label == nil && name == "orchestrator" ? "Orchestrator" : displayName }
 
     /// The word the console shows for this agent (lib/activity.ts workerStatus).
     var status: String {
+        if ended { return "Ended" }
         if let activity {
             switch activity.state {
             case "working": return "Working"
@@ -130,11 +154,16 @@ struct Directory: Hashable, Sendable {
         sessions = (json["sessions"]?.array ?? []).compactMap(SessionRow.init(json:))
         workers = (json["workers"]?.array ?? []).compactMap(Worker.init(json:))
     }
-    var orchestrator: Worker? { workers.first { $0.name == "orchestrator" } }
+    /// The viewer's own Orchestrator.
+    var orchestrator: Worker? { workers.first(where: \.you) ?? workers.first { $0.name == "orchestrator" } }
+    var agents: [Worker] { workers.filter { $0.agentId != orchestrator?.agentId } }
     /// Sessions no agent runs (agents' own sessions are listed under Agents).
     var plainSessions: [SessionRow] {
         let agentIds = Set(workers.map(\.agentId))
         return sessions.filter { !agentIds.contains($0.sessionId) }
+    }
+    func title(ofChat session: String) -> String {
+        workers.first { $0.agentId == session }?.title ?? "Session " + session.suffix(8)
     }
 }
 
@@ -150,6 +179,8 @@ struct Entry: Identifiable, Hashable, Sendable {
     var payload: JSONValue
     var isInternal: Bool
     var requestKey: String?
+    /// The images sent with a message.user, in send order.
+    var images: [ImageRef] = []
 
     init?(json: JSONValue) {
         guard let id = json["id"]?.string, let sessionId = json["sessionId"]?.string, let kind = json["kind"]?.string else { return nil }
@@ -162,6 +193,7 @@ struct Entry: Identifiable, Hashable, Sendable {
         payload = json["payload"] ?? .null
         isInternal = json["internal"]?.bool == true
         requestKey = json["requestKey"]?.string
+        images = kind == "message.user" ? ImageRef.list(json["images"]) : []
     }
 
     init(sessionId: String, id: String, ts: String, kind: String, streamId: String? = nil, author: Principal,
@@ -231,8 +263,13 @@ struct SessionDetail: Hashable, Sendable {
     var role: String
     var questions: [Question]
     var approvals: [SessionApproval]
+    /// This connection's own principal ("user:<id>"). Nil from a host that doesn't say.
+    var you: String?
+    var images = ImageLimits()
     var canChat: Bool { role == "owner" || role == "driver" }
     var isOwner: Bool { role == "owner" }
+    /// Whether this connection's person wrote a message. Teammates write in the same chats, under their own names.
+    func wrote(_ author: Principal) -> Bool { you == nil || author.kind + ":" + author.id == you }
 }
 
 /// A Factory-wide pending approval (GET /approvals/pending?scope=factory, contract #685 rev 8).
@@ -272,6 +309,8 @@ struct PendingApproval: Identifiable, Hashable, Sendable {
     var action: String { !capability.isEmpty && capability != tool ? "\(tool) (\(capability))" : tool }
     /// What the agent wants to do, in its words when it gave them; otherwise the tool.
     var headline: String { reason ?? action }
+    /// The headline to draw: an agent's words are Markdown, a tool's name is shown exactly.
+    var heading: AttributedString { reason.map { Markdown.line($0, keepLines: true) } ?? AttributedString(action) }
 }
 
 enum ApprovalList: Hashable, Sendable {
@@ -335,10 +374,18 @@ struct TaskSummary: Identifiable, Hashable, Sendable {
     var tags: [String]
     var parent: Int?
     var children: [Int]
+    var related: [Int]
+    /// "team" or "private". Nil from an older host.
+    var visibility: String?
+    /// Who asked for it, by name. Nil when that is the viewer, or nobody did.
+    var askedBy: String?
     var updatedAt: String
     var createdAt: String
     var caps: TaskCaps?
-    var blocker: String?
+    /// The question open for the owner. Only the owner's own reads carry it.
+    var ownerAsk: OwnerAsk?
+    /// What its card and its screen say.
+    var message: TaskMessage
 
     init?(json: JSONValue?) {
         guard let json, let id = json["id"]?.int, id >= 0 else { return nil }
@@ -355,13 +402,20 @@ struct TaskSummary: Identifiable, Hashable, Sendable {
         tags = (json["tags"]?.array ?? []).compactMap(\.string)
         parent = json["parent"]?.int
         children = (json["children"]?.array ?? []).compactMap(\.int)
+        related = (json["related"]?.array ?? []).compactMap(\.int)
+        visibility = json["visibility"]?.string
+        askedBy = json["askedBy"]?.string.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) }
         updatedAt = json["updatedAt"]?.string ?? ""
         createdAt = json["createdAt"]?.string ?? ""
         caps = json["caps"].flatMap { $0.object == nil ? nil : TaskCaps(json: $0) }
-        blocker = json["blocker"]?.string.map { Plain.collapse($0) }.flatMap { $0.isEmpty ? nil : String($0.prefix(200)) }
+        ownerAsk = OwnerAsk(json: json["ownerAsk"])
+        message = TaskMessage(json: json["message"])
+            ?? .plain(status: status, needsOwner: needsOwner, owner: caps?.canEdit ?? true, at: updatedAt)
     }
 
     var isOpen: Bool { status != "done" && status != "cancelled" }
+    /// The host's mark on work that an agent started by itself.
+    var selfStarted: Bool { tags.contains("self-started") }
     var statusLabel: String { TaskStatus.label(status) }
     var updated: Date? { ISO8601.parse(updatedAt) }
 }
@@ -401,7 +455,8 @@ struct QueueWorker: Hashable, Sendable, Identifiable {
 }
 
 enum Board: Hashable, Sendable {
-    case ready(canCreate: Bool, canEdit: Bool, workers: [QueueWorker], tasks: [TaskSummary], next: String?)
+    /// names: what retired agents were called, by id.
+    case ready(canCreate: Bool, canEdit: Bool, workers: [QueueWorker], tasks: [TaskSummary], next: String?, names: [String: String] = [:])
     case unavailable(String)
 
     /// Decodes the host's board ({viewer:{...}, workers, tasks}) and the bridge's (flat, access:"ready").
@@ -418,13 +473,14 @@ enum Board: Hashable, Sendable {
         let tasks = (json["tasks"]?.array ?? []).compactMap { TaskSummary(json: $0) }
         let next = json["next"]?.string.flatMap { $0.wholeMatch(of: /[A-Za-z0-9_-]{1,256}/) != nil ? $0 : nil }
         self = .ready(canCreate: viewer["canCreate"]?.bool == true, canEdit: viewer["canEdit"]?.bool == true,
-                      workers: workers, tasks: tasks, next: next)
+                      workers: workers, tasks: tasks, next: next, names: (json["names"]?.object ?? [:]).compactMapValues(\.string))
     }
 
-    var tasks: [TaskSummary] { if case .ready(_, _, _, let t, _) = self { return t }; return [] }
-    var canEdit: Bool { if case .ready(_, let e, _, _, _) = self { return e }; return false }
-    var canCreate: Bool { if case .ready(let c, _, _, _, _) = self { return c }; return false }
-    var workers: [QueueWorker] { if case .ready(_, _, let w, _, _) = self { return w }; return [] }
+    var tasks: [TaskSummary] { if case .ready(_, _, _, let t, _, _) = self { return t }; return [] }
+    var canEdit: Bool { if case .ready(_, let e, _, _, _, _) = self { return e }; return false }
+    var canCreate: Bool { if case .ready(let c, _, _, _, _, _) = self { return c }; return false }
+    var workers: [QueueWorker] { if case .ready(_, _, let w, _, _, _) = self { return w }; return [] }
+    var names: [String: String] { if case .ready(_, _, _, _, _, let n) = self { return n }; return [:] }
 }
 
 struct TaskActivity: Identifiable, Hashable, Sendable {
@@ -435,6 +491,13 @@ struct TaskActivity: Identifiable, Hashable, Sendable {
     var text: String?
     var from: String?
     var to: String?
+    /// The host's typed code on a note, such as initiator_unattributed (lib/tasks.ts initiatorCodes).
+    var code: String?
+    /// A question for the owner: open, answered, withdrawn or closed, and what the agent does instead of a withdrawn one.
+    var state: String?
+    var answer: String?
+    /// The tool of a call that waited for approval.
+    var approval: String?
     init?(json: JSONValue) {
         guard let id = json["id"]?.int else { return nil }
         self.id = id
@@ -444,24 +507,41 @@ struct TaskActivity: Identifiable, Hashable, Sendable {
         text = json["text"]?.string
         from = json["from"]?.string
         to = json["to"]?.string
+        code = json["code"]?.string
+        state = json["state"]?.string
+        answer = json["answer"]?.string
+        approval = json["approval"]?.string
     }
     var date: Date? { ISO8601.parse(at) }
 
     /// What the actor did, in the desktop app's words (apps/factory-ui/app/tasks/detail.tsx describe).
-    var summary: String {
-        switch kind {
+    var summary: String { summary([:]) }
+    /// names: what people call the agents, by worker id.
+    func summary(_ names: [String: String]) -> String {
+        let agent = to.map { names[$0] ?? $0 }
+        return switch kind {
         case "created": "created the task"
         case "status": "changed status" + (from.map { " from " + TaskStatus.label($0) } ?? "") + (to.map { " to " + TaskStatus.label($0) } ?? "")
-        case "assigned": to.map { "assigned it to " + $0 } ?? "unassigned it"
+        case "assigned": agent.map { "assigned it to " + $0 } ?? "unassigned it"
         case "urgency": "set urgency" + (to.map { " to " + $0 } ?? "")
         case "tags": "changed tags"
         case "note": "added an update"
         case "message": "sent a message"
         case "steer": "steered the work"
         case "result": "posted the result"
-        case "delegated": "delegated" + (to.map { " to " + $0 } ?? "")
+        case "delegated": "delegated" + (agent.map { " to " + $0 } ?? "")
         case "linked": "updated links"
         case "retitled": to.map { "renamed it to “\($0)”" } ?? "renamed it"
+        case "owner_ask":
+            switch state {
+            case "answered" where approval != nil: "answered the approval"
+            case "closed" where approval != nil: "closed the approval"
+            case _ where approval != nil: "asked for approval"
+            case "answered": "answered the question"
+            case "withdrawn": "took the question back"
+            case "closed": "closed the task with the question open"
+            default: "asked the owner"
+            }
         case "needs_owner": to == "false" ? "cleared the owner flag" : "flagged it for the owner"
         default: kind.replacingOccurrences(of: "_", with: " ")
         }
@@ -513,9 +593,15 @@ enum Plain {
     static func collapse(_ s: String) -> String {
         s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
+    /// At most 240 characters. A link to a place in LM stays whole.
     static func firstSentence(_ s: String) -> String {
-        let flat = collapse(s)
-        if let m = flat.firstMatch(of: /^.+?[.!?](?=\s|$)/) { return String(String(m.output).prefix(240)) }
-        return String(flat.prefix(240))
+        let flat = collapse(s), links = PlaceLink.ranges(in: flat)
+        let end = flat.matches(of: /[.!?]["'”’)]*(?=\s|$)/).first { m in
+            m.range.lowerBound > flat.startIndex && !links.contains { $0.contains(m.range.lowerBound) }
+        }
+        let sentence = flat[..<(end?.range.upperBound ?? flat.endIndex)]
+        var cut = sentence.prefix(240).endIndex
+        if let link = links.first(where: { $0.lowerBound < cut && $0.upperBound > cut }) { cut = link.lowerBound }
+        return sentence[..<cut].trimmingCharacters(in: .whitespaces)
     }
 }

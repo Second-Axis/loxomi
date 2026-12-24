@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { connection, Failure, machineProjectId, projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 

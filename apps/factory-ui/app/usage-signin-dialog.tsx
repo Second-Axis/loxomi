@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleAlert, ExternalLink, LoaderCircle } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { useEffect, useId, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ const failures: Record<UsageSigninFailure, string> = {
   expired: "The sign-in expired after 10 minutes.",
   invalid_code: "That code isn't from this sign-in. Try again and paste the code Claude shows at the end.",
   conflict: "That's a different Claude account. Sign in as the same account, or add the other one as a new sign-in.",
+  duplicate: "That Claude account is already connected in this project.",
 };
 export const endedText = (s: UsageSignin) => s.state === "cancelled" ? "Sign-in cancelled. Nothing was added."
   : s.error ? failures[s.error] : failures.login_failed;
@@ -36,8 +37,19 @@ const CODE_HELP = "Paste the code exactly as Claude shows it: no spaces, up to 2
 const BAD_URL = "The host sent a sign-in link that isn't on claude.ai, claude.com or anthropic.com, so it isn't shown. Cancel and try again.";
 const STILL_WAITING = " Still waiting. You can cancel and start again.";
 
+// What a teammate confirms before their sign-in starts (task 453). The host refuses a start without it.
+export const NOTICE = [
+  "Your Claude login is stored on the owner's Mac, encrypted.",
+  "It's used for your own messages.",
+  "You can remove it at any time in Settings, under Accounts. That deletes it from the owner's Mac.",
+];
+
+// Whole names: packages/remote/test/hosted-ops.test.ts reads which operations the browser page can send.
+const STEPS = { start: { op: "usage-signin-start" }, status: { op: "usage-signin-status" }, code: { op: "usage-signin-code" }, cancel: { op: "usage-signin-cancel" } };
+type Step = keyof typeof STEPS;
+
 type Phase =
-  | { at: "form" } | { at: "starting" }
+  | { at: "notice" } | { at: "form" } | { at: "starting" }
   | { at: "waiting"; signin: UsageSignin; since: number }
   // failed or cancelled; text when the host no longer knows the sign-in
   | { at: "ended"; signin: UsageSignin; text?: string }
@@ -60,12 +72,16 @@ function useTabVisible() {
   return visible;
 }
 
-export function UsageSigninDialog({ project, factory, close, done, unavailable, restoreFocus, local = false, again: redo }: {
-  project: string; factory: string; close: () => void;
+export function UsageSigninDialog({ project, factory, close, done, unavailable, restoreFocus, local = false, teammate = false, study, again: redo }: {
+  project: string; close: () => void;
+  // The project's host does the sign-in. study: LM on this Mac does it, for "Bring your agents" (app/bring/start.tsx).
+  factory?: string; study?: (step: Step, params: Record<string, unknown>) => Promise<unknown>;
   // Sign in again: the Claude sign-in this replaces. Its name is kept, so there is no name field.
   again?: { id: string; label: string };
   // This page is served from the host's own machine (not hosted, on a loopback origin): a loopback return can reach it.
   local?: boolean;
+  // A teammate signing in with their own Claude (task 453): the notice comes first, also when they sign in again.
+  teammate?: boolean;
   // signed_in: the caller closes the dialog and moves focus to the new row.
   done: (signin: UsageSignin) => void;
   // This host can't run usage sign-ins (a 404, or 409 unsupported): the caller stops offering Add in this view.
@@ -73,7 +89,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
   // Where focus goes when the dialog closes without a new row.
   restoreFocus: () => void;
 }) {
-  const [phase, setPhase] = useState<Phase>({ at: "form" });
+  const [phase, setPhase] = useState<Phase>({ at: teammate ? "notice" : "form" });
   const [label, setLabel] = useState(redo?.label ?? "");
   const [labelError, setLabelError] = useState("");
   const [codeError, setCodeError] = useState("");
@@ -95,12 +111,13 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
   const closeButton = useRef<HTMLButtonElement>(null);
   const startButton = useRef<HTMLButtonElement>(null);
   const ids = useId();
-  const call = async (params: Record<string, unknown>) => {
-    const next = usageSignin(await rpc<unknown>({ ...params, project, factory }));
+  const ask = (step: Step, params: Record<string, unknown>) => study ? study(step, params) : rpc<unknown>({ ...STEPS[step], ...params, project, factory });
+  const call = async (...a: Parameters<typeof ask>) => {
+    const next = usageSignin(await ask(...a));
     if (!next) throw new Error("The host returned an unexpected result.");
     return next;
   };
-  const cancelOnHost = (id: string) => void rpc({ op: "usage-signin-cancel", id, project, factory }).catch(() => {});
+  const cancelOnHost = (id: string) => void ask("cancel", { id }).catch(() => {});
   // An error while waiting: the host's sentence, plus "Still waiting" only when the sign-in really still waits.
   const waitingError = (f: Failure) => setError(f.message + (transient(f) ? STILL_WAITING : ""));
 
@@ -119,7 +136,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
   // One progress read for the sign-in this dialog waits on.
   async function readStatus(id: string) {
     polled.current = Date.now(); setNow(polled.current);
-    try { apply(await call({ op: "usage-signin-status", id })); }
+    try { apply(await call("status", { id })); }
     catch (e) {
       if (closed.current || active.current !== id) return;
       const f = e as Failure;
@@ -177,7 +194,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
     if (!name) { setLabelError(LABEL_HELP); nameField.current?.focus(); return; }
     setLabelError(""); setError(""); setPhase({ at: "starting" });
     try {
-      const raw = await rpc<unknown>({ op: "usage-signin-start", label: name, ...(redo ? { replace: redo.id } : {}), project, factory });
+      const raw = await ask("start", { label: name, ...(redo ? { replace: redo.id } : {}), ...(teammate ? { accept: true } : {}) });
       const next = usageSignin(raw);
       if (!next) throw new Error("The host returned an unexpected result.");
       // Closed while starting: don't leave a sign-in waiting on the host.
@@ -204,7 +221,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
     // Out of the page before it goes anywhere: the field is empty from here on, whatever the host answers.
     field.value = "";
     setCodeError(""); setError(""); setSending(true);
-    try { apply(await call({ op: "usage-signin-code", id, code })); }
+    try { apply(await call("code", { id, code })); }
     catch (e) {
       if (closed.current || active.current !== id) return;
       const f = e as Failure;
@@ -223,9 +240,16 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
     const id = active.current;
     if (!id) return;
     setCancelling(true); setError("");
-    try { apply(await call({ op: "usage-signin-cancel", id })); }
+    try { apply(await call("cancel", { id })); }
     catch (e) { if (!closed.current && active.current === id) waitingError(e as Failure); }
     finally { setCancelling(false); }
+  }
+
+  // The notice is confirmed: on to the name, or straight to the sign-in when it already has one.
+  function confirmNotice() {
+    if (redo) { void start(); return; }
+    setPhase({ at: "form" });
+    requestAnimationFrame(() => nameField.current?.focus());
   }
 
   function tryAgain() {
@@ -256,9 +280,20 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
       }}>
       <DialogHeader>
         <DialogTitle>{redo ? "Sign in to " + redo.label + " again" : "Sign in with Claude"}</DialogTitle>
-        <DialogDescription>{redo ? "Sign in as the same Claude account. Agents use it again as soon as you finish."
+        <DialogDescription>{teammate ? redo ? "Sign in as the same Claude account. Your messages use it again as soon as you finish."
+          : "Use your own Claude account for the messages you send here."
+          : study ? "Use your own Claude account for this. LM keeps the sign-in on this Mac and never sends it to the team."
+          : redo ? "Sign in as the same Claude account. Agents use it again as soon as you finish."
           : "Sign in once per Claude account. Agents on the Mac and on your SSH machines use it."}</DialogDescription>
       </DialogHeader>
+
+      {phase.at === "notice" && <div className="grid gap-4" data-notice="">
+        <ul className="grid list-disc gap-2 pl-4 text-sm">{NOTICE.map(line => <li key={line}>{line}</li>)}</ul>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={dismiss}>Cancel</Button>
+          <Button type="button" onClick={confirmNotice}>I understand, continue</Button>
+        </DialogFooter>
+      </div>}
 
       {(phase.at === "form" || phase.at === "starting") && <form className="grid gap-4" noValidate onSubmit={event => {
         event.preventDefault();
@@ -270,15 +305,16 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
             aria-invalid={labelError ? true : undefined} aria-describedby={ids + (labelError ? "-name-error" : "-name-hint")}
             readOnly={phase.at === "starting"} onChange={e => { setLabel(e.target.value); setLabelError(""); }}/>
           {labelError ? <p id={ids + "-name-error"} className="flex items-start gap-1 text-xs text-destructive" data-field-error="">
-            <CircleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0"/>{labelError}</p>
-            : <p id={ids + "-name-hint"} className="text-xs text-muted-foreground">For example, Personal Max. Only you see it.</p>}
+            <Icon name="invalid" className="mt-px size-3.5 shrink-0"/>{labelError}</p>
+            : <p id={ids + "-name-hint"} className="text-xs text-muted-foreground">For example, Personal Max. {teammate
+              ? "The owner and teammates see this name, so leave out your email." : "Only you see it."}</p>}
         </div>}
-        {error && <Alert role="alert" variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+        {error && <Alert role="alert" variant="destructive"><Icon name="warning"/><AlertDescription>{error}</AlertDescription></Alert>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={dismiss}>Cancel</Button>
           <Button ref={startButton} type="submit" aria-disabled={phase.at === "starting" || undefined}
             className="aria-disabled:opacity-50">
-            {phase.at === "starting" && <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none"/>}
+            {phase.at === "starting" && <Icon name="loading" className="animate-spin motion-reduce:animate-none"/>}
             {phase.at === "starting" ? "Starting…" : "Start sign-in"}</Button>
         </DialogFooter>
       </form>}
@@ -288,9 +324,9 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
           <p>1. Sign in on Claude's page.</p>
           {primary ? <div><Button asChild size="sm">
             <a ref={link} href={primary} target="_blank" rel="noopener noreferrer" data-returns={loopback ? "here" : "code"}>
-              Open Claude sign-in<ExternalLink aria-hidden="true"/></a>
+              <Icon name="browser"/>Open Claude sign-in</a>
           </Button></div>
-            : phase.signin.badUrl ? <Alert role="alert" variant="destructive" data-bad-url=""><AlertDescription>{BAD_URL}</AlertDescription></Alert>
+            : phase.signin.badUrl ? <Alert role="alert" variant="destructive" data-bad-url=""><Icon name="warning"/><AlertDescription>{BAD_URL}</AlertDescription></Alert>
             : <p className="text-muted-foreground">Waiting for the sign-in link…</p>}
           {loopback && <p className="text-xs text-muted-foreground">When you finish, the sign-in completes here on its own.</p>}
         </div>
@@ -307,12 +343,12 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
               {sending ? "Submitting…" : "Submit"}</Button>
           </div>
           {codeError && <p id={ids + "-code-error"} className="flex items-start gap-1 text-xs text-destructive" data-field-error="">
-            <CircleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0"/>{codeError}</p>}
+            <Icon name="invalid" className="mt-px size-3.5 shrink-0"/>{codeError}</p>}
         </form>
         <p role="status" className="flex items-center gap-2 text-muted-foreground">
-          <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none"/>
+          <Icon name="loading" className="animate-spin motion-reduce:animate-none"/>
           Waiting for you to finish signing in.{left > 0 ? " Expires in " + duration(left) + "." : ""}</p>
-        {error && <Alert role="alert" variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+        {error && <Alert role="alert" variant="destructive"><Icon name="warning"/><AlertDescription>{error}</AlertDescription></Alert>}
         <DialogFooter>
           <Button ref={cancelButton} type="button" variant="outline" aria-disabled={cancelling || undefined} className="aria-disabled:opacity-50"
             onClick={() => { if (!cancelling) void cancel(); }}>{cancelling ? "Cancelling…" : "Cancel sign-in"}</Button>
@@ -321,7 +357,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
 
       {phase.at === "ended" && <div className="grid gap-4">
         <Alert role="alert" variant={phase.signin.state === "failed" ? "destructive" : "default"} data-ended={phase.signin.state}>
-          <AlertDescription>{phase.text ?? endedText(phase.signin)}</AlertDescription>
+          <Icon name={phase.signin.state === "failed" ? "failed" : "cancelled"}/><AlertDescription>{phase.text ?? endedText(phase.signin)}</AlertDescription>
         </Alert>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={dismiss}>Close</Button>
@@ -330,7 +366,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
       </div>}
 
       {phase.at === "unavailable" && <div className="grid gap-4">
-        <Alert role="alert" variant="destructive" data-unavailable=""><AlertDescription>{phase.text}</AlertDescription></Alert>
+        <Alert role="alert" variant="destructive" data-unavailable=""><Icon name="problem"/><AlertDescription>{phase.text}</AlertDescription></Alert>
         <DialogFooter><Button ref={closeButton} type="button" variant="outline" onClick={dismiss}>Close</Button></DialogFooter>
       </div>}
     </DialogContent>

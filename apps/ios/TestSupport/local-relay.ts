@@ -1,5 +1,5 @@
 // A local remote-access stack for testing the iOS app's relay path. It contacts no Google
-// service and no AWS:
+// service and no deployed relay:
 // - a fake Google issuer (packages/remote/test/fixtures.ts) signs ID tokens for owner@corp.example.com
 // - the real Relay (packages/remote/src/relay.ts) on 127.0.0.1
 // - the real Connector with LM's owner path (packages/cli/src/machines/remoteClients.ts: machines,
@@ -7,18 +7,18 @@
 //   and an owner binding for that identity
 // - a page server with config.js, as the hosted remote-access page has
 //
-//   HOME=/tmp/lm-ios-test/h1 bun apps/ios/TestSupport/local-relay.ts [--project Atlas] [--page-port 4700] [--relay-port 4701] [--unbound]
+//   HOME=/tmp/lm-ios-test/h1 bun apps/ios/TestSupport/local-relay.ts [--project Atlas] [--page-port 4700] [--relay-port 4701] [--unbound] [--relay-from <checkout>]
 //
 // Run it with the same throwaway HOME as test-host.ts, and with LM_SSH_CONFIG when it should reach
 // an SSH test machine. The owner path finds hosts the way it does in production, through
 // $HOME/.loxomi/servers/<workspace>.json and LM's machine links. --unbound
-// skips the owner binding, so the app shows the owner-access request instead.
+// skips the owner binding, so the app shows the owner-access request instead. --relay-from runs the relay of another
+// checkout of LM, such as the released one, with this checkout's connector.
 // It writes $HOME/lm-local-relay.json: { page, relay, workspace, idToken }.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
-import { Relay } from "../../../packages/remote/src/relay.ts";
 import { Connector } from "../../../packages/remote/src/connector.ts";
 import { googleVerifier, type Identity } from "../../../packages/remote/src/google.ts";
 import { approveOwner, ownerState, requestOwner } from "../../../packages/remote/src/owner.ts";
@@ -34,6 +34,8 @@ if (!process.env.HOME || ["/Users/", "/home/"].map((d) => resolve(d + userInfo()
   console.error("Set HOME to the test host's throwaway HOME. This relay never runs in your real home.");
   process.exit(2);
 }
+const { Relay } = await import(join(resolve(arg("relay-from", join(import.meta.dir, "../../.."))!), "packages/remote/src/relay.ts")) as
+  typeof import("../../../packages/remote/src/relay.ts");
 const project = arg("project", "Atlas")!;
 const pagePort = Number(arg("page-port", "4700"));
 const relayPort = Number(arg("relay-port", "4701"));

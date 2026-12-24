@@ -13,7 +13,7 @@ const tag = (markup: string, pattern: RegExp) => (markup.match(pattern)?.[0] ?? 
 const field = (markup: string) => tag(markup, /<input[^>]*name="code"[^>]*>/);
 const toggle = (markup: string) => tag(markup, /<button[^>]*aria-controls="[^"]*"[^>]*>/);
 const submit = (markup: string) => tag(markup, /<button[^>]*type="submit"[^>]*>[^<]*/);
-const radio = (markup: string, label: string) => tag(markup, new RegExp('<[^>]*role="radio"[^>]*>' + label + "<"));
+const radio = (markup: string, label: string) => tag(markup, new RegExp('<[^>]*role="radio"[^>]*>(?:<svg (?:(?!</svg>).)*</svg>)?' + label + "<"));
 const project = { id: "w1", name: "Alpha" };
 
 {
@@ -55,7 +55,7 @@ const project = { id: "w1", name: "Alpha" };
   const message = "That code wasn't accepted. It may have been used or replaced by a newer one. Ask an admin for a new sign-in code.";
   const refused = render(<SignInForm project={project} problem={message}/>);
   assert.equal(refused.match(/role="alert"/g)?.length, 1);
-  assert.match(refused, /<div data-slot="alert" role="alert"[^>]*><div data-slot="alert-description"[^>]*>That code wasn&#x27;t accepted\./);
+  assert.match(refused, /<div data-slot="alert" role="alert"[^>]*><svg [^>]*lucide-lm-warning icon-bad.*?<\/svg><div data-slot="alert-description"[^>]*>That code wasn&#x27;t accepted\./);
   assert.match(tag(refused, /<div data-slot="alert"[^>]*>/), /role="alert"/);
   assert.match(refused, /data-slot="alert" role="alert" class="[^"]*text-destructive/, "the refusal uses the destructive alert");
   assert.doesNotMatch(submit(refused), /disabled/);
@@ -79,7 +79,7 @@ const project = { id: "w1", name: "Alpha" };
 
   // MemberApp opens the session's own workspace; one this browser can't list leaves it on the first.
   const elsewhere = render(<MemberApp session={{ mode: "member", principal: "user:riya@example.com", project: "w9" }} projects={projects} refresh={() => {}}/>);
-  assert.match(elsewhere, /<div data-slot="alert" role="alert"[^>]*><div data-slot="alert-description"[^>]*>You(&#x27;|')re signed in for another workspace\./);
+  assert.match(elsewhere, /<div data-slot="alert" role="alert"[^>]*><svg [^>]*lucide-lm-person-alert.*?<\/svg><div data-slot="alert-description"[^>]*>You(&#x27;|')re signed in for another workspace\./);
   assert.doesNotMatch(elsewhere, /Enrollment code|aria-label="Member view"/);
   const signedOut = render(<MemberApp session={{ mode: "signed-out", reason: "Your sign-in expired." }} projects={projects} refresh={() => {}}/>);
   assert.match(signedOut, /<h1>Member sign-in<\/h1>/);

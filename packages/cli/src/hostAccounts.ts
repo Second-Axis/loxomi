@@ -35,8 +35,9 @@ import { createHash } from "node:crypto";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { candidates, type Account, type Routing } from "@secondaxis/core";
-import { AccountError, label, type Accounts } from "./accounts";
+import { AccountError, CODEX_LOCAL, label, type Accounts } from "./accounts";
 import { usageVersionOk, type ClaudeUsageReader, type ClaudeUsageResult } from "./claudeUsage";
+import { codexLogin, type LoginRef } from "./sharing";
 import { codexHome } from "./subscriptions";
 import type { LoginClient, Probe, UsageWindow } from "./teamCredentials";
 
@@ -124,10 +125,16 @@ export interface HostAccounts {
   currentLogin?(login: HostLogin): HostLogin;
   /** False once an account was deleted, by any host on this Mac, whatever an earlier list() said. */
   has?(key: string): boolean;
+  /** The login behind an account, hashed, so that sharing it (task 455) ends when another login takes its name. For Codex,
+   *  also its login file. Undefined when the account can't be lent. */
+  loginOf?(key: string): LoginRef | undefined;
+  /** The setup token of a Claude account, to ask about its organization before it is shared. Never leaves this process. */
+  token?(key: string): Promise<string | undefined>;
   /** The owner's Delete (task 343), by key: an account's own, or envKey() for a variable. Throws AccountError. */
   remove?(key: string): Promise<void>;
-  /** Keys of every account this host's agents can run on now, Claude sign-ins included. Quota does not count. */
-  runnable?(): string[];
+  /** Keys of every account this host's agents can run on now, Claude sign-ins included, and of those in `more`
+   *  (the Codex accounts the owner connected in Settings). Quota does not count. */
+  runnable?(more?: readonly Account[]): string[];
 }
 
 /** Usage older than this is marked `stale` in the projection. A plain team read (an older
@@ -411,6 +418,18 @@ export class HostAccountsSource implements HostAccounts {
     return !this.listed.has(key) || this.store.has(key.slice(key.indexOf(":") + 1));
   }
 
+  async token(key: string) {
+    return key.startsWith("claude:") ? this.store.token(key.slice("claude:".length)).catch(() => undefined) : undefined;
+  }
+  loginOf(key: string): LoginRef | undefined {
+    const name = key.slice(key.indexOf(":") + 1);
+    if (!this.store.has(name)) return;
+    if (key.startsWith("codex:")) {
+      return codexLogin(join(codexHome(this.store, { provider: "codex", name, tags: [], ...(name === CODEX_LOCAL ? { local: true } : {}) }), "auth.json"));
+    }
+    try { return { id: createHash("sha256").update(readFileSync(this.store.file(name, ".enc"))).digest("hex") }; } catch { return; }
+  }
+
   async remove(key: string) {
     const name = key.slice(key.indexOf(":") + 1);
     if (key.startsWith("env:")) {
@@ -424,11 +443,12 @@ export class HostAccountsSource implements HostAccounts {
   }
 
   /** What list() last found and nobody deleted since, with the accounts added since and the Claude sign-ins as they are now. */
-  runnable(): string[] {
+  runnable(more: readonly Account[] = []): string[] {
     const found = [
       ...[...this.known].filter(([key]) => this.has(key) && !this.missing.has(key)).map(([, a]) => a),
       ...this.store.list().filter((a) => !this.known.has(a.provider + ":" + a.name)),
       ...this.store.signins.accounts(),
+      ...more,
     ];
     const unmeasured = { accounts: async () => found, limits: () => undefined, record() {} };
     return candidates(found, unmeasured, this.opts.route ?? { preferred: "claude" }).map((a) => a.provider + ":" + a.name);

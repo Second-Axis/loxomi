@@ -52,7 +52,7 @@ try {
   await connected(win);
   pass("open: the app attaches to the project's running host instead of starting another");
 
-  const box = win.getByPlaceholder(/Message orchestrator/);
+  const box = win.getByPlaceholder(/Message Orchestrator/);
   await box.fill("Please publish the docs site to staging.");
   await box.press("Enter");
   const panel = win.locator("section.approvals");
@@ -72,7 +72,7 @@ try {
   let last: unknown;
   await until("the host to have nothing waiting", async () => {
     const list = await win.evaluate(async () => {
-      const res = await fetch("/api/factory", { method: "POST", headers: { "content-type": "application/json", "x-factory": "1" },
+      const res = await fetch("/api/factory", { method: "POST", headers: { "content-type": "application/json", "x-factory": "1", "x-factory-key": localStorage.getItem("lxf_key") ?? "" },
         body: JSON.stringify({ op: "approvals", project: new URLSearchParams(location.search).get("project") }) });
       return res.json() as Promise<{ status?: string; approvals?: unknown[] }>;
     });

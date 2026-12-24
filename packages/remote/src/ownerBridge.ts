@@ -1,12 +1,12 @@
 // Runs one owner request through the local console's own typed dispatch
-// (apps/factory-ui lib/bridge.ts `bridge()`), in this process. The request
-// carries no cookie, so the bridge treats it as the owner, exactly as the
-// owner-authenticated :3410 console does. The owner bearer is read from lm's
+// (apps/factory-ui lib/bridge.ts `relayedOwner()`), in this process. The console's
+// own HTTP entry takes only a browser with the owner's key (task 504) and never
+// this function. The owner bearer is read from lm's
 // private registration per request by the bridge's own lookup and is never
 // returned: the bridge redacts it from every reply and stream frame.
 
 import { join } from "node:path";
-import { ownerOp } from "./policy";
+import { memberChatOp, ownerOp } from "./policy";
 
 export type Socket = { close(): void; onmessage: ((e: { data: unknown }) => void) | null; onerror: (() => void) | null; onclose: (() => void) | null };
 export type Connect = (url: string, authorization: string) => Socket;
@@ -15,6 +15,10 @@ type Host = { base: string; token: string };
 type BridgeFn = (req: Request, connect: Connect, lookup?: (p: Project) => Promise<Host>, list?: () => Project[],
   transport?: (url: string, init: RequestInit) => Promise<Response>) => Promise<Response>;
 export interface OwnerDispatch { (body: Record<string, unknown>, workspace: string, signal: AbortSignal): Promise<Response> }
+
+/** One chat op for a paired member, on that member's own bearer. */
+export interface MemberDispatch { (body: Record<string, unknown>, host: Host, signal: AbortSignal): Promise<Response> }
+type MemberFn = (body: Record<string, unknown>, own: Host, signal: AbortSignal, connect: Connect, transport?: typeof fetch) => Promise<Response>;
 
 /** The checkout's UI lib directory. The connector runs from this repository. */
 export const uiLib = (root = join(import.meta.dir, "..", "..", "..")) => join(root, "apps", "factory-ui", "lib");
@@ -45,20 +49,34 @@ export function ownerRequest(body: Record<string, unknown>, workspace: string, s
 }
 
 /**
+ * A paired member's agent chats, through the bridge's own member path (lib/bridge.ts memberRequest). The bearer is the
+ * member's: the owner's registration is never read here, so nothing on this path can act as the owner.
+ */
+export function memberDispatch(o: { lib?: string; connect?: Connect; transport?: typeof fetch } = {}): MemberDispatch {
+  const lib = o.lib ?? uiLib();
+  let loaded: Promise<MemberFn> | undefined;
+  return async (body, host, signal) => {
+    if (!memberChatOp(body.op)) return Response.json({ error: "Only the owner can do that." }, { status: 403 });
+    loaded ??= import(join(lib, "bridge.ts")).then(b => b.memberRequest as MemberFn);
+    return (await loaded)(body, host, signal, o.connect ?? bunConnect, o.transport ?? fetch);
+  };
+}
+
+/**
  * lookup: tests pass a fake host. Production uses the bridge's own `connection()`
  * (~/.loxomi/servers/<workspace>.json, 0600, owner-only), loaded from the same module tree.
  */
 export function ownerDispatch(o: { lib?: string; lookup?: (workspace: string) => Promise<Host>; connect?: Connect; transport?: typeof fetch } = {}): OwnerDispatch {
   const lib = o.lib ?? uiLib();
-  let loaded: Promise<{ bridge: BridgeFn; connection: (p: Project) => Promise<Host> }> | undefined;
+  let loaded: Promise<{ relayedOwner: BridgeFn; connection: (p: Project) => Promise<Host> }> | undefined;
   const load = () => loaded ??= Promise.all([import(join(lib, "bridge.ts")), import(join(lib, "projects.ts"))])
-    .then(([b, p]) => ({ bridge: b.bridge as BridgeFn, connection: p.connection as (p: Project) => Promise<Host> }));
+    .then(([b, p]) => ({ relayedOwner: b.relayedOwner as BridgeFn, connection: p.connection as (p: Project) => Promise<Host> }));
   return async (body, workspace, signal) => {
     // Its own allowlist too, so a regression in the connector's gate still can't reach local-only ops.
     if (!ownerOp(body.op)) return Response.json({ error: "That action isn't available remotely." }, { status: 403 });
-    const { bridge, connection } = await load();
+    const { relayedOwner, connection } = await load();
     const project: Project = { id: workspace, name: "remote", path: "" };
-    return bridge(ownerRequest(body, workspace, signal), o.connect ?? bunConnect, o.lookup ? () => o.lookup!(workspace) : connection, () => [project],
+    return relayedOwner(ownerRequest(body, workspace, signal), o.connect ?? bunConnect, o.lookup ? () => o.lookup!(workspace) : connection, () => [project],
       o.transport ?? fetch);
   };
 }

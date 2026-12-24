@@ -71,7 +71,7 @@ An error with `fix: "replace-host-key"` shows `error.hostKey` (old and new finge
 
 **Projects in this Mac's web app (`--ui local` and `none`).** A web project list entry `{"machine": "<id>", "path": "<remote path>"}` (contract `RemoteProjectEntry`) has the id `remoteProjectId(machine, path)` = sha256 of `"lm-machine\n" + machine + "\n" + path`. The browser gets the id, the name and the machine, never the path. The web app reaches that project's host through the machine's link (`POST /host` on `~/.loxomi/machines/run/<id>.sock`). The link starts the host if needed and returns a loopback forward plus the owner token, which stays in memory. Every host request for such a project is marked `x-loxomi-remote: 1`, as it was for a forwarded remote UI. Ops that only make sense on this Mac (remote access, removing a usage sign-in) are refused for it. `lm web` drops entries whose machine was removed.
 
-**Forwarded remote UI (`--ui remote`, before task 120).** The URL is a local proxy on `127.0.0.1:<port>` that forwards to the remote web UI over SSH. It presents the remote UI with the `Host` and `Origin` it expects, and it only accepts requests whose own `Host` and `Origin` match its port, so the remote UI's same-origin check keeps its meaning. The remote UI needs no `FACTORY_PORT` setting. The port stays the same across reconnects.
+**Forwarded remote UI (`--ui remote`, before task 120).** The URL is a local proxy on `127.0.0.1:<port>` that forwards to the remote web UI over SSH. It presents the remote UI with the `Host` and `Origin` it expects, and it only accepts requests whose own `Host` and `Origin` match its port, so the remote UI's same-origin check keeps its meaning. The address that `lm machines connect` prints signs one browser in, once, within two minutes. The proxy passes on only that page's own owner cookie, never this Mac's. The remote UI needs no `FACTORY_PORT` setting. The port stays the same across reconnects.
 
 ## What setup does
 
@@ -80,7 +80,7 @@ An error with `fix: "replace-host-key"` shows `error.hostKey` (old and new finge
 | Step | What it does |
 | --- | --- |
 | `install-bun` | Only when Bun is missing or older than 1.2: this Mac's Bun version for the machine's system, copied over SSH (gzip-compressed when the machine has gzip) into `~/.loxomi/bun/bin/bun`. This Mac takes the build from Bun's GitHub release, checks it against the release's `SHASUMS256.txt` and caches it in `~/.loxomi/cache/bun/<version>/<target>`. A Mac remote of the same CPU gets this Mac's own binary. The machine needs no curl, unzip or internet for this step. No sudo. |
-| `copy-lm` | `git archive` of this Mac's LM commit, streamed over SSH and unpacked into `~/.loxomi/lm/<commit>`. |
+| `copy-lm` | `git archive` of this Mac's LM commit, streamed over SSH and unpacked into `~/.loxomi/lm/<commit>`. LM.app's built-in LM sends the same commit's sources from the archive inside the app (`lm-source.tar`), so it needs no Git. |
 | `install-deps` | `bun install --frozen-lockfile` there. It first checks that the npm registry answers (`BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` or registry.npmjs.org, 15 s), and fails with `no_internet` if not. |
 | `install-ui-deps` | Only with `--ui remote`: `npm ci` in its `apps/factory-ui`, for the forwarded web UI. |
 | `select` | Points `~/.loxomi/lm/current` at that commit and writes the `~/.loxomi/lm/bin/lm` launcher. |
@@ -129,7 +129,7 @@ When a request targets a project on an SSH machine whose LM host is not running,
 
 `target` passes through the relay that is deployed now, because the relay only checks `op` and `project`. The four new op names need the relay's op allowlist (`packages/remote/src/policy.ts`). Until the relay runs that version, it answers them with 403 "That action isn't available remotely." The direct path works without any relay change.
 
-To deploy (an owner step, not done by this change): build the relay bundle from `packages/remote/src/relay-main.ts` at this commit (`bun build packages/remote/src/relay-main.ts --target=bun --outfile relay.js`), install it on the relay host the way the current one was installed (`packages/remote/scripts/relay-userdata.mjs` writes it to `/opt/loxomi-relay/relay.js`), and run `systemctl restart loxomi-relay`. The only relay change is those four names in `OWNER_OPS`. The connector on this Mac comes with LM itself and needs no separate step.
+To update a deployed relay, build it again with `bun packages/remote/scripts/build-relay.ts`, replace `relay.js` on the relay host and restart the relay ([REMOTE-HOSTING.md](REMOTE-HOSTING.md)). The only relay change is those four names in `OWNER_OPS`. The connector on this Mac comes with LM itself and needs no separate step.
 
 ## Credentials for remote agents (LinkHook)
 

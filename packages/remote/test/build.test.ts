@@ -1,4 +1,4 @@
-// The Amplify artifact, built locally with the same script amplify.yml runs.
+// The hosted page, built with the script any deployment uses (build-web.mjs).
 // The full-UI cases need a factory UI source root that includes Settings
 // (frontend task 11). Put its path in packages/remote/.test-ui-root (git-ignored).
 // The tree is only read. Without that file those cases are skipped, and the
@@ -12,7 +12,7 @@ const root = join(import.meta.dir, "..", "..", "..");
 const script = join(root, "packages/remote/scripts/build-web.mjs");
 const PUBLIC = { REMOTE_RELAY_URL: "https://relay.corp.example.com", REMOTE_GOOGLE_CLIENT_ID: "1234-test.apps.googleusercontent.com", REMOTE_WORKSPACE_DOMAIN: "corp.example.com" };
 const NODE: string = Bun.which("node") ?? ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"].find(p => existsSync(p))
-  ?? (() => { throw new Error("node is required to test the Amplify build script"); })();
+  ?? (() => { throw new Error("node is required to test the page build"); })();
 const uiFile = join(import.meta.dir, "..", ".test-ui-root");
 const UI = existsSync(uiFile) ? readFileSync(uiFile, "utf8").trim() : "";
 
@@ -27,12 +27,6 @@ function build(env: Record<string, string | undefined>) {
 const read = (dir: string) => readdirSync(dir).filter(f => !f.endsWith(".png")).map(f => readFileSync(join(dir, f), "utf8")).join("\n");
 
 describe("hosted build", () => {
-  test("amplify.yml runs build-web.mjs, publishes packages/remote/dist, and never builds the Next server", () => {
-    const yml = readFileSync(join(root, "amplify.yml"), "utf8");
-    expect(yml).toContain("node packages/remote/scripts/build-web.mjs");
-    expect(yml).toContain("baseDirectory: packages/remote/dist");
-    expect(yml).not.toMatch(/next (build|start)|npm run (build|start)|WEB_COMPUTE/);
-  });
   test("fails closed when the UI source root has no Settings (synthetic pre-task-11 fixture)", () => {
     const fake = scratch("ui-");
     mkdirSync(join(fake, "app"), { recursive: true });
@@ -91,7 +85,7 @@ describe("hosted build", () => {
     // Utilities the board's components use, resolved to the board's --ui-* tokens.
     expect(css).toContain(".bg-card{background-color:var(--ui-card)}");
     expect(css).toMatch(/\.line-clamp-1[,{]/);
-    expect(css).toContain(".min-\\[769px\\]\\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}");
+    expect(css).toContain(".min-\\[769px\\]\\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}");
     // #1160: member Settings → Accounts (app/accounts.tsx, @source in board.css): each row spans the group grid as a subgrid.
     expect(css).toContain(".grid-cols-subgrid{grid-template-columns:subgrid}");
     expect(css).toContain(".col-span-full{grid-column:1/-1}");
@@ -152,7 +146,7 @@ describe("hosted build", () => {
     const ws = build({ REMOTE_PUBLIC_CONFIG: valuesFile({ ...LOCAL, relayUrl: "https://relay.corp.example.com" }), REMOTE_UI_ROOT: ui });
     expect([ws.code, ws.stderr]).toEqual([1, expect.stringContaining("relayUrl must be a wss:// URL")]);
     const half = build({ REMOTE_PUBLIC_CONFIG: valuesFile({ ...LOCAL, googleClientId: "" }), REMOTE_UI_ROOT: ui });
-    expect([half.code, half.stderr]).toEqual([1, expect.stringContaining("googleClientId and workspaceDomain are required")]);
+    expect([half.code, half.stderr]).toEqual([1, expect.stringContaining("googleClientId and workspaceDomain (or ownerEmail, without a Google Workspace domain) are required")]);
     // Environment values still win over any file.
     const env = build({ ...PUBLIC, REMOTE_RELAY_URL: undefined, REMOTE_PUBLIC_CONFIG: valuesFile(LOCAL), REMOTE_UI_ROOT: ui });
     expect([env.code, env.stderr]).toEqual([1, expect.stringContaining("required")]);
@@ -163,6 +157,68 @@ describe("hosted build", () => {
     expect([fromFile.code, fromFile.stderr]).toEqual([0, ""]);
     expect(fromFile.stdout).toContain("(values from ");
     for (const f of ["config.js", "index.html", "app.js"]) expect(readFileSync(join(fromFile.out, f))).toEqual(readFileSync(join(fromEnv.out, f)));
+  });
+  // Task 332: sign-in without a Google Workspace domain, and the page served by the relay itself.
+  test("REMOTE_SIGN_IN is only \"invited\", and never together with a domain", () => {
+    const ui = UI || "apps/factory-ui";
+    const both = build({ ...PUBLIC, REMOTE_SIGN_IN: "invited", REMOTE_UI_ROOT: ui });
+    expect([both.code, both.stderr]).toEqual([1, expect.stringContaining("not both")]);
+    const other = build({ ...PUBLIC, REMOTE_SIGN_IN: "anyone", REMOTE_UI_ROOT: ui });
+    expect([other.code, other.stderr]).toEqual([1, expect.stringContaining('REMOTE_SIGN_IN must be "invited"')]);
+  });
+  test.skipIf(!BOARD_UI)("without a domain, on the relay's own origin: config.js has none, connect-src is 'self', and app.js is the same bundle", () => {
+    const { REMOTE_WORKSPACE_DOMAIN: _, ...rest } = PUBLIC;
+    const invited = build({ ...rest, REMOTE_SIGN_IN: "invited", REMOTE_SAME_ORIGIN: "1", REMOTE_UI_ROOT: BOARD_UI });
+    expect([invited.code, invited.stderr]).toEqual([0, ""]);
+    expect(readFileSync(join(invited.out, "config.js"), "utf8")).toBe(`window.LOXOMI_REMOTE = Object.freeze(${JSON.stringify({ relayUrl: PUBLIC.REMOTE_RELAY_URL, clientId: PUBLIC.REMOTE_GOOGLE_CLIENT_ID, domain: "" })});\n`);
+    expect(readFileSync(join(invited.out, "index.html"), "utf8")).toContain("connect-src 'self' https://accounts.google.com/gsi/;");
+    const { workspaceDomain: __, ...values } = LOCAL;
+    const file = build({ REMOTE_PUBLIC_CONFIG: valuesFile({ ...values, ownerEmail: "owner@example.com" }), REMOTE_UI_ROOT: BOARD_UI });
+    expect([file.code, file.stderr]).toEqual([0, ""]);
+    for (const f of ["config.js", "app.js"]) expect(readFileSync(join(file.out, f))).toEqual(readFileSync(join(invited.out, f)));
+    // The owner's address is not in the public page.
+    expect(read(file.out)).not.toContain("owner@example.com");
+  });
+  // Task 993: LM.app's own Google client. Google can't keep a desktop app's secret confidential; the web client's must never get here.
+  const MAC = { REMOTE_GOOGLE_NATIVE_CLIENT_ID: "1234-mac.apps.googleusercontent.com", REMOTE_GOOGLE_NATIVE_CLIENT_SECRET: ["GOCSPX", "fixture", "0123456789abcdef"].join("-") }; // gitleaks:allow (fake test fixture)
+  test("a wrong Mac client fails before bundling, and no message holds its secret", () => {
+    const ui = UI || "apps/factory-ui", secret = MAC.REMOTE_GOOGLE_NATIVE_CLIENT_SECRET;
+    const cases: [Record<string, string | undefined>, string][] = [
+      [{ ...PUBLIC, ...MAC, REMOTE_GOOGLE_NATIVE_CLIENT_ID: PUBLIC.REMOTE_GOOGLE_CLIENT_ID }, "a Google client of its own"],
+      [{ ...PUBLIC, ...MAC, REMOTE_GOOGLE_NATIVE_CLIENT_ID: undefined }, "needs its client ID"],
+      [{ ...PUBLIC, ...MAC, REMOTE_GOOGLE_NATIVE_CLIENT_ID: "nope" }, "must be a Google OAuth client id"],
+      [{ ...PUBLIC, ...MAC, REMOTE_GOOGLE_NATIVE_CLIENT_SECRET: secret + '")' }, "is malformed"],
+      [{ ...MAC }, "go with REMOTE_GOOGLE_CLIENT_ID"],
+      [{ REMOTE_PUBLIC_CONFIG: valuesFile({ ...LOCAL, nativeClientId: LOCAL.googleClientId, nativeClientSecret: secret }) }, "a Google client of its own"],
+    ];
+    for (const [env, want] of cases) {
+      const r = build({ ...env, REMOTE_UI_ROOT: ui });
+      expect([r.code, r.stderr]).toEqual([1, expect.stringContaining(want)]);
+      expect(r.stdout + r.stderr).not.toContain(secret);
+    }
+  });
+  test.skipIf(!BOARD_UI)("config.js names the Mac app's client, from the environment or the values file; every other file is the same as without it", () => {
+    const secret = MAC.REMOTE_GOOGLE_NATIVE_CLIENT_SECRET, plain = build({ ...PUBLIC, REMOTE_UI_ROOT: BOARD_UI });
+    const env = build({ ...PUBLIC, ...MAC, REMOTE_UI_ROOT: BOARD_UI });
+    expect([env.code, env.stderr]).toEqual([0, ""]);
+    expect(readFileSync(join(env.out, "config.js"), "utf8")).toBe(`window.LOXOMI_REMOTE = Object.freeze(${JSON.stringify({ relayUrl: PUBLIC.REMOTE_RELAY_URL, clientId: PUBLIC.REMOTE_GOOGLE_CLIENT_ID,
+      domain: PUBLIC.REMOTE_WORKSPACE_DOMAIN, nativeClientId: MAC.REMOTE_GOOGLE_NATIVE_CLIENT_ID, nativeClientSecret: secret })});\n`);
+    const file = build({ REMOTE_PUBLIC_CONFIG: valuesFile({ ...LOCAL, nativeClientId: MAC.REMOTE_GOOGLE_NATIVE_CLIENT_ID, nativeClientSecret: secret, pageUrl: "https://lm.example.test" }), REMOTE_UI_ROOT: BOARD_UI });
+    expect([file.code, file.stderr]).toEqual([0, ""]);
+    for (const f of readdirSync(plain.out)) {
+      expect([f, readFileSync(join(file.out, f)).equals(readFileSync(join(env.out, f)))]).toEqual([f, true]);
+      expect([f, readFileSync(join(env.out, f)).equals(readFileSync(join(plain.out, f)))]).toEqual([f, f !== "config.js"]);
+    }
+    expect(env.stdout + file.stdout).not.toContain(secret);
+    const idOnly = build({ ...PUBLIC, REMOTE_GOOGLE_NATIVE_CLIENT_ID: MAC.REMOTE_GOOGLE_NATIVE_CLIENT_ID, REMOTE_UI_ROOT: BOARD_UI });
+    expect([idOnly.code, readFileSync(join(idOnly.out, "config.js"), "utf8").includes("nativeClientSecret")]).toEqual([0, false]);
+  });
+  test.skipIf(!BOARD_UI)("the leak scan exempts that one field only: the same secret in app.js, or another secret in config.js, stops the build", () => {
+    // A string that app.js really holds stands in for a secret that leaked into it.
+    const inApp = build({ ...PUBLIC, ...MAC, REMOTE_GOOGLE_NATIVE_CLIENT_SECRET: "registerModelContextProvider", REMOTE_UI_ROOT: BOARD_UI });
+    expect([inApp.code, inApp.stderr]).toEqual([1, expect.stringContaining("app.js contains the value of a secret-named build variable")]);
+    const other = build({ ...PUBLIC, ...MAC, SOME_API_TOKEN: MAC.REMOTE_GOOGLE_NATIVE_CLIENT_ID, REMOTE_UI_ROOT: BOARD_UI });
+    expect([other.code, other.stderr]).toEqual([1, expect.stringContaining("config.js contains the value of a secret-named build variable")]);
   });
   test.skipIf(!BOARD_UI)("no values anywhere: builds the not-configured page and says so", () => {
     const placeholder = valuesFile(readFileSync(join(root, "packages/remote/remote.public.json"), "utf8"));

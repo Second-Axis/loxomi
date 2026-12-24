@@ -14,9 +14,10 @@ import {
   addedText, admit, base64Size, checkingFilesText, encodeAny, encodeFile, formatBytes, HELD, imagesOnly, imagesOnlyText,
   limitsFor, pasted, plan, previews, sanitizeName,
 } from "../app/composer-files";
-import { attachedFiles, bridge, capability } from "../lib/bridge";
+import { attachedFiles, capability } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
-import { fileList, type AttachmentCapability } from "../lib/protocol";
+import { fileList, imageList, imagesNeedText, type AttachmentCapability } from "../lib/protocol";
 import { awaitingText, expiredText, failureState, filesUnsupportedText, PendingQueue, storageFullText, uncertainText, type Ack, type Listed, type Pending } from "../lib/pending";
 import type { Entry } from "../lib/protocol";
 
@@ -36,8 +37,8 @@ const kinds = (r: ReturnType<typeof plan>) => r.items.map(i => [i.file.name, i.k
 
 await test("fixtures: byte-for-byte copies of the host's packages/core/test/fixtures/file-attachments.json and queue-awaiting-attachment.json", () => {
   // Pinned to those producer files' bytes, so a checkout without packages/ still catches drift. file-attachments.json
-  // gained "fileOnly": true with #2091; queue-awaiting-attachment.json is unchanged since #1602.
-  assert.equal(sha("./fixtures/file-attachments.json"), "cac40e95deb787387c5d7244c89a417e17468e336f4215f9fea5a0fd4bda6b65");
+  // gained "fileOnly": true with #2091 and "imageOnly": true with task 532; queue-awaiting-attachment.json is unchanged since #1602.
+  assert.equal(sha("./fixtures/file-attachments.json"), "8856a3dc60d8af7af5ff123123c5f4cb5997f2783c056857a23f93f120898bc4");
   assert.equal(sha("./fixtures/queue-awaiting-attachment.json"), "515167612828f0c8bc202544e4818befae821e478cc89eb5e9da6e2945bf6e45");
   // Where this checkout also carries the host (dev), the copies equal it.
   for (const name of ["file-attachments.json", "queue-awaiting-attachment.json"]) {
@@ -233,6 +234,26 @@ await test("bridge: the fixture's normal and difficult requests reach the host e
   const images = [{ mediaType: "image/png", data: PNG.toString("base64") }];
   assert.equal((await call("send", { text: "both", images, files: fixture.requests.normal.files, requestKey: "k_m" })).status, 200);
   assert.deepEqual(sends().map(c => [c.path, c.body]), [["/session/s/images", { text: "both", images, files: fixture.requests.normal.files, requestKey: "k_m" }]]);
+});
+
+await test("task 532: images alone go only to a host that takes them; a stored image is read through detail, and only an image", async () => {
+  const image = { mediaType: "image/png", data: PNG.toString("base64") }, id = "att_" + "A".repeat(24);
+  hostCalls.length = 0;
+  assert.equal((await call("send", { text: "", images: [image], requestKey: "io" })).status, 200);
+  assert.deepEqual(hostCalls.at(-1), { path: "/session/s/images", body: { text: "", images: [image], requestKey: "io" } });
+  const refused = await call("send", { session: "old", text: "", images: [image] });
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), { error: imagesNeedText, code: "text_required" });
+  hostAnswer = path => path === "/session/s/image/" + id ? Response.json({ ...image, path: "/private/x" }) : undefined;
+  assert.deepEqual(await (await call("detail", { image: id })).json(), image, "the type and bytes, nothing else");
+  assert.equal((await call("detail", { image: "../approvals/pending" })).status, 400);
+  hostAnswer = path => path.includes("/image/") ? Response.json({ mediaType: "text/html", data: "PGI+" }) : undefined;
+  assert.equal((await call("detail", { image: id })).status, 502);
+  hostAnswer = path => path.includes("/image/") ? Response.json({ error: "gone", code: "image_expired" }, { status: 410 }) : undefined;
+  assert.equal((await call("detail", { image: id })).status, 410);
+  hostAnswer = () => undefined;
+  assert.deepEqual(imageList([{ id, mediaType: "image/png", size: 3, path: "/x" }, { id: "../x", mediaType: "image/jpeg", size: 4 }, { mediaType: "text/html", size: 1 }]),
+    [{ id, mediaType: "image/png", size: 3 }, { mediaType: "image/jpeg", size: 4 }]);
 });
 
 await test("bridge: limits, base64 integrity and clean names are checked before the host; no type check; nothing echoed", async () => {

@@ -14,7 +14,7 @@ const g = globalThis as Record<string, unknown>;
 // The hosted transport (packages/remote/hosted/client.ts) imports the UI as "@factory-ui/...",
 // which bundle-hosted.ts resolves to apps/factory-ui. The same modules, for this process.
 const UI = resolve(import.meta.dir, "..");
-for (const name of ["settings", "tasks"]) {
+for (const name of ["settings", "tasks", "team/member"]) {
   const real = await import(join(UI, "lib", name + ".ts"));
   mock.module("@factory-ui/lib/" + name, () => real);
 }
@@ -24,7 +24,7 @@ const T = await import("../lib/tasks");
 const { renameTask, renameAvailable, resetRenameAvailability } = await import("../app/tasks/actions");
 const { useClosed } = await import("../app/tasks/use-queue");
 const detailModule = await import("../app/tasks/detail");
-const { RenameTitle, DetailHeader, default: Detail } = detailModule;
+const { RenameTitle, DetailBody, default: Detail } = detailModule;
 const hosted = await import(resolve(UI, "../../packages/remote/hosted/client.ts"));
 const { default: Board, HistoryList, PagedHistory } = await import("../app/tasks/board");
 g.window ??= { addEventListener() {}, removeEventListener() {} };
@@ -68,7 +68,7 @@ const rejects = async (work:Promise<unknown>, status:number, pattern?:RegExp) =>
   });
 };
 
-await test("fixture: titleSource, blocker and linked fields decode; an older host's list has neither", () => {
+await test("fixture: titleSource, message and linked fields decode; an older host's list has neither", () => {
   const tree = T.decodeBoard(feed.tree);
   assert.equal(tree.access, "ready");
   if (tree.access !== "ready") return;
@@ -76,13 +76,12 @@ await test("fixture: titleSource, blocker and linked fields decode; an older hos
   assert.equal(tree.tasks.find(t => t.id === 1)!.titleSource, "explicit");
   assert.equal(tree.tasks.find(t => t.id === 1)!.title, "Billing export ships");
   const blocked = T.decodeTask(feed.blocked)!;
-  assert.equal(T.hostBlocker(blocked), "Waiting on the owner's decision about production credentials.");
-  assert.equal(T.hostBlocker(tree.tasks[0]!), "", "blocker null: the host says there is none");
+  assert.deepEqual(blocked.message, feed.blocked.message, "the host's message reaches the page as it is");
+  assert.deepEqual(T.decodeTask(clone(blocked)), blocked, "also through the bridge, which decodes it first");
   const old = T.decodeBoard({ ...feed.tree, tasks:feed.tree.tasks.map(legacy) });
   assert.ok(old.access === "ready" && !T.isFeed(old.tasks), "no titleSource: an older host");
-  assert.equal(T.hostBlocker(T.decodeTask(legacy(feed.blocked))!), undefined, "no field: fall back to the activity");
   const linked = T.decodeDetail(feed.memberView.detail)!.activity.find(a => a.kind === "linked")!;
-  assert.equal(linked.parent, null);
+  assert.equal(linked.parent, 1, "a teammate sees the owner's job that theirs is part of");
   assert.deepEqual(linked.related, [3]);
 });
 
@@ -487,7 +486,7 @@ async function header(props:Raw, task:Raw) {
   const d = mount(Detail, { project:"Alpha", factory:FACTORY, id:2, known:[], workers:[], board:{ canEdit:true }, depth:1, origin:2,
     open() {}, back() {}, close() {}, gone() {}, refreshBoard() {}, ...props } as never);
   await settle();
-  const h = find(d.out, e => e.type === DetailHeader)[0]!;
+  const h = find(d.out, e => e.type === DetailBody)[0]!;
   const rename = h.props.rename as El | undefined;
   d.unmount();
   return rename?.type === RenameTitle;
@@ -530,7 +529,7 @@ await test("hosted, older connector: closed paging falls back to scope=all once,
   const hook = mount(hostedClosed, { feed:true });
   await settle();
   let h = hook.out as ReturnType<typeof useClosed>;
-  assert.ok(!h.paged && h.error === "" && h.tasks.length === 52);
+  assert.ok(!h.paged && h.error === "" && h.tasks.length === 53);
   h.refresh(); await settle();
   h = hook.out as ReturnType<typeof useClosed>;
   assert.deepEqual(hostedSent.map(p => String(p.scope)), ["closed", "all", "all"]);

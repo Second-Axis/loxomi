@@ -1,0 +1,4 @@
+ZDOTDIR=$LOXOMI_ZDOTDIR
+[[ -r $ZDOTDIR/.zlogin ]] && . "$ZDOTDIR/.zlogin"
+ZDOTDIR=$LOXOMI_GUARD
+. "$LOXOMI_GUARD/shell.sh"

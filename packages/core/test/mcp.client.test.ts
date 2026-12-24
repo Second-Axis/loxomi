@@ -2,6 +2,8 @@
 // @secondaxis/mcp-mocks, spawned over stdio exactly as a user-configured
 // server would be. No fakes below the ToolDef layer.
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mountMcpServers, type MountedMcp } from "../src/mcp/mount";
 
@@ -36,6 +38,22 @@ describe("mcp connector", () => {
     const list = m.tools.find((t) => t.spec.name === "mcp__jira__list_issues")!;
     const out = await list.run({}, ctxStub);
     expect(out).toContain("LOX-1");
+  });
+
+  test("a server gets the environment without LM's own keys and tokens", async () => {
+    const names = ["SECONDAXIS_API_KEY", "SECONDAXIS_GATEWAY_TOKEN", "SAH_EXA_API_KEY"], dir = mkdtempSync(join(tmpdir(), "mcp-env-")), out = join(dir, "env");
+    for (const name of [...names, "MCP_TEST_TOKEN"]) process.env[name] = "invented";
+    try {
+      const m = await mount({ jira: { command: "/bin/sh", args: ["-c", 'env > "$OUT"; exec "$BUN" "$0"', JIRA], env: { OUT: out, BUN: process.execPath, SAH_TOKEN: "from its own settings" } } });
+      expect(m.failures).toEqual([]);
+      const got = readFileSync(out, "utf8");
+      for (const name of names) expect(got).not.toContain(name);
+      expect(got).toContain("MCP_TEST_TOKEN=invented");
+      expect(got).toContain("SAH_TOKEN=from its own settings");
+    } finally {
+      for (const name of [...names, "MCP_TEST_TOKEN"]) delete process.env[name];
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("state mutates across calls within one mount", async () => {

@@ -25,13 +25,21 @@ function routes(runtime: FactoryRuntime) {
   const host: TaskHost = {
     factory: runtime.definition.id,
     owner: owner.id,
-    queue: runtime.queue,
+    queue: runtime.queue, board: runtime.board,
+    names: () => ({}),
     workers: () => [...runtime.definition.agents.values()].map((a) => ({ id: a.id, name: a.name, running: false, paused: false, queuedJobs: 0 })),
     active: () => false,
+    // As roles.ts names them.
+    askedBy: (task, reader) => ((who) => who === null || who === reader ? undefined : who === owner.id ? "the owner" : runtime.nameOfPerson(who))(runtime.queue.personOf(task)),
+    message: (task, viewer) => runtime.ownerMessage(task, owner.id, viewer),
+    replyTo: (task) => runtime.replyTo(task),
+    person: (id) => runtime.nameOfPerson(id),
     memberCapacity: () => true,
     inboxRoom: () => true,
     deliver() {},
     wake() {},
+    answered() {},
+    decide: () => {},
     unattributed: () => ({ tasks: 0, jobs: 0, monitors: 0 }),
   };
   const api = taskQueueApi(host, (p) => (p.kind === "user" && p.id === owner.id ? "owner" : p.kind === "user" && p.id === member.id ? "user" : null));
@@ -115,19 +123,19 @@ async function produce() {
     out.blocked = (await http(owner, "GET", "/tasks/" + blocked)).task;
     r.close();
   }
-  // 4. A member's view: own tasks only, caps, and links to hidden tasks dropped.
+  // 4. A member's view: the whole Queue with every link, and caps on what they asked for only.
   {
     const r = new FactoryRuntime(loadFactory(template), ":memory:");
     const tick = clock();
     const http = routes(r);
     tick();
-    const hidden = (await http(owner, "POST", "/tasks", { request: "Owner-only planning", assignee: "orchestrator", requestKey: "m0" })).task.id;
+    const plan = (await http(owner, "POST", "/tasks", { request: "Owner-only planning", assignee: "orchestrator", requestKey: "m0" })).task.id;
     tick();
     const mine = (await http(member, "POST", "/tasks", { request: "Kabir: export my team's invoices", assignee: "backend-lead", requestKey: "m1" })).task.id;
     tick();
     const other = (await http(member, "POST", "/tasks", { request: "Kabir: fix the invoice date format", assignee: "frontend-lead", requestKey: "m2" })).task.id;
     tick();
-    await http(owner, "PATCH", "/tasks/" + mine, { revision: 1, parent: hidden, related: [other] });
+    await http(owner, "PATCH", "/tasks/" + mine, { revision: 1, parent: plan, related: [other] });
     out.memberView = { list: await http(member, "GET", "/tasks?scope=open"), detail: await http(member, "GET", "/tasks/" + mine),
       ownerSees: (await http(owner, "GET", "/tasks/" + mine)).task };
     r.close();
@@ -148,7 +156,7 @@ test("#595 feed fixtures for the Queue board are exactly what the routes produce
   expect([f.explicitTitle.task.title, f.explicitTitle.task.titleSource]).toEqual(["Board header fits at 360px", "explicit"]);
   expect(f.explicitTitle.activity.filter((a: any) => a.kind === "retitled").map((a: any) => [a.from, a.to])).toEqual([["Header fits on phones", "Board header fits at 360px"]]);
   expect(f.blocked.blocker).toBe("Waiting on the owner's decision about production credentials.");
-  expect(f.memberView.detail.task.parent).toBeNull();
-  expect(f.memberView.ownerSees.parent).not.toBeNull();
-  expect(f.memberView.list.tasks).toHaveLength(2);
+  expect(f.memberView.detail.task.parent).toBe(f.memberView.ownerSees.parent);
+  expect(f.memberView.list.tasks.map((t: any) => [t.title, t.caps.canCancel, t.caps.canComment])).toEqual(expect.arrayContaining([
+    ["Owner-only planning", false, false], ["Kabir: export my team's invoices", true, true]]));
 });

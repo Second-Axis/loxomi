@@ -2,9 +2,10 @@
 // Bundles the hosted UI: packages/remote/hosted/main.tsx plus the factory UI itself (the full
 // app for the owner, MemberHome for members), read from a UI source root that is only read.
 //   bun bundle-hosted.ts <uiRoot> <outDir>
-// Rewrites three imports and refuses everything else that would pull in the loopback app:
+// Rewrites four imports and refuses everything else that would pull in the loopback app:
 //   .../lib/transport   -> packages/remote/hosted/transport.ts  (relay transport; lib/client is shared)
 //   .../app/remote-access -> packages/remote/hosted/remote-access-null.tsx  (Mac-only screen)
+//   .../app/bring/bring-agents, entry -> packages/remote/hosted/bring-null.tsx  (LM.app only)
 //   next/image          -> packages/remote/hosted/next-image.tsx
 //   @factory-ui/...     -> <uiRoot>/...
 //   lib/bridge, lib/projects, lib/session, lib/events, lib/remote-local, next/* (other), node:* -> build error
@@ -32,12 +33,14 @@ const forbidden = /(?:^|\/)lib\/(?:bridge|projects|session|events|remote-local)(
 const transport = /(?:^|\/)lib\/transport(?:\.ts)?$/;
 // Local-only screens: replaced by a null component (remote access is set up on the Mac only).
 const localOnly = /(?:^|\/)app\/remote-access(?:\.tsx)?$/;
+// The study of a teammate's past sessions: only in LM.app on their own computer.
+const teammateOnly = /(?:^|\/)app\/bring\/(?:bring-agents|entry)(?:\.tsx)?$/;
 
 // Narrow filters only. A catch-all onResolve (even one that returns undefined) makes Bun 1.3 lose
 // `export *` re-exports in packages such as @assistant-ui/react, so the full app would ship with
 // undefined hooks (the chat timeline). Relative specs are intercepted only when they could name
 // lib/transport or a loopback module.
-const loopbackish = /(?:^|\/)(?:transport|bridge|projects|session|events|remote-local|remote-access)(?:\.tsx?)?$/;
+const loopbackish = /(?:^|\/)(?:transport|bridge|projects|session|events|remote-local|remote-access|bring\/bring-agents|bring\/entry)(?:\.tsx?)?$/;
 const plugin: BunPlugin = {
   name: "loxomi-hosted",
   setup(build) {
@@ -47,6 +50,7 @@ const plugin: BunPlugin = {
       if (!hit) throw new Error(`hosted build: ${args.path} not found in the UI source root`);
       if (transport.test(hit)) return { path: join(hosted, "transport.ts") };
       if (localOnly.test(hit)) return { path: join(hosted, "remote-access-null.tsx") };
+      if (teammateOnly.test(hit)) return { path: join(hosted, "bring-null.tsx") };
       if (forbidden.test(hit)) throw new Error(`hosted build refuses loopback module ${hit}`);
       return { path: hit };
     });
@@ -60,6 +64,7 @@ const plugin: BunPlugin = {
       const target = resolve(args.importer ? dirname(args.importer) : hosted, args.path);
       if (inside(target, ui) && transport.test(target)) return { path: join(hosted, "transport.ts") };
       if (inside(target, ui) && localOnly.test(target)) return { path: join(hosted, "remote-access-null.tsx") };
+      if (inside(target, ui) && teammateOnly.test(target)) return { path: join(hosted, "bring-null.tsx") };
       if (inside(target, ui) && forbidden.test(target)) throw new Error(`hosted build refuses loopback module ${target}`);
       return undefined;
     });
@@ -97,9 +102,9 @@ if (shipped.includes("/api/factory")) {
   console.error("bundle-hosted: app.js references the loopback route /api/factory; lib/transport was not replaced.");
   process.exit(1);
 }
-const leaked = ["remote-owner", "remote-connector", "Turn on remote access for this Mac", "remote-local"].filter(m => shipped.includes(m));
+const leaked = ["remote-owner", "remote-connector", "Turn on remote access for this Mac", "remote-local", "study-look"].filter(m => shipped.includes(m));
 if (leaked.length) {
-  console.error("bundle-hosted: app.js contains local-only remote access code: " + leaked.join(", "));
+  console.error("bundle-hosted: app.js contains code that belongs only on the Mac: " + leaked.join(", "));
   process.exit(1);
 }
 // The Queue board's Tailwind CSS (#584). The hosted entry doesn't go through layout.tsx

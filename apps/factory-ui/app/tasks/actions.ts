@@ -3,6 +3,7 @@
 import {
   cleanTitle, decodeTask, renameError, renameUnavailable, renameUnsupported, titleProblem, type Conflict, type Gone, type TaskSummary,
 } from "../../lib/tasks";
+import type { Ask } from "../../lib/asks";
 import { newKey, type Change } from "./use-queue";
 
 export type Patch = Record<string, unknown>;
@@ -68,10 +69,13 @@ export async function renameTask(call:Call, id:number, revision:number, title:st
 export type Draft = { text:string; key:string };
 export const newDraft = ():Draft => ({ text:"", key:newKey() });
 export const editDraft = (_:Draft, text:string):Draft => ({ text, key:newKey() });
-export async function sendReply(change:Change, id:number, draft:Draft):Promise<Draft> {
-  const done = await change({ op:"task-message", id, text:draft.text, requestKey:draft.key });
+// With a question open on the task, the owner's reply answers exactly that one (task 394).
+export async function sendReply(change:Change, id:number, draft:Draft, ask?:Ask):Promise<Draft> {
+  // Only Approve or Deny answers a tool call that waits. Words are an ordinary reply to its worker.
+  const done = await change(ask && !ask.approval ? { op:"task-answer", id, ask:ask.id, text:draft.text }
+    : { op:"task-message", id, text:draft.text, requestKey:draft.key });
   return done ? newDraft() : draft;
 }
 
 export const fieldNames:Record<string, string> = { status:"status", assignee:"assignee", urgency:"urgency",
-  needsOwner:"owner flag", visibility:"sharing", title:"title" };
+  needsOwner:"owner flag", visibility:"who can reply", title:"title" };

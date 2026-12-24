@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import fixture from "./fixtures/file-attachments.json";
 import PendingList from "../app/pending-list";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { failureState, PendingQueue, uncertainText } from "../lib/pending";
 import { agentTextLimit, agentTextLimitText } from "../lib/protocol";

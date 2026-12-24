@@ -4,6 +4,9 @@
 
 import type { LedgerEvent, Principal } from "./types";
 import type { ImageAttachment } from "./agent/images";
+import { BOARD_NEWS, boardInput, boardNewsOf } from "./agent/board";
+import { inPrompt } from "./factory/people";
+import { TEAM_NOW, teamNowOf } from "./agent/team";
 import { QUEUE_WAKE, queueWakeOf, wakeInput } from "./agent/wake";
 import { withFilesManifest } from "./agent/files";
 
@@ -31,7 +34,7 @@ export interface ProjectionOpts {
 }
 
 function authorLabel(p: Principal): string {
-  if (p.kind === "user") return p.name ?? p.id;
+  if (p.kind === "user") return inPrompt(p.name ?? p.id);
   if (p.kind === "agent" && p.agentId) return `agent ${p.id} (${p.agentId})`;
   if (p.kind === "agent") return p.onBehalfOf ? `agent(for ${p.onBehalfOf})` : "agent";
   return `system:${p.id}`;
@@ -90,6 +93,17 @@ export function contextProjection(branch: LedgerEvent[], opts: ProjectionOpts = 
         if (wake) out.push({ role: "system", text: wakeInput(wake) });
         break;
       }
+      case BOARD_NEWS: {
+        // Other agents' words are labelled data, never system context.
+        const news = boardNewsOf(evt);
+        if (news) out.push({ role: "user", text: boardInput(news) });
+        break;
+      }
+      case TEAM_NOW: {
+        const team = teamNowOf(evt);
+        if (team) out.push({ role: "user", text: team });
+        break;
+      }
       case "message.agent":
         out.push({ role: "assistant", text: String(evt.payload) });
         break;
@@ -143,7 +157,7 @@ export function contextProjection(branch: LedgerEvent[], opts: ProjectionOpts = 
         const who = authorLabel(evt.author);
         out.push({
           role: "system",
-          text: `[${who} joined the session${p?.role ? ` as ${p.role}` : ""} — they are present now and can be addressed directly, e.g. ask_user(of: "${evt.author.kind === "user" ? evt.author.id : who}")]`,
+          text: `[${who} joined the session${p?.role ? ` as ${p.role}` : ""} — they are present now and can be addressed directly, e.g. ask_user(of: "${evt.author.kind === "user" ? inPrompt(evt.author.id) : who}")]`,
         });
         break;
       }

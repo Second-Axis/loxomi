@@ -29,7 +29,6 @@ import {
   LocalWorkspace,
   loopDetectionMiddleware,
   MemoryStore,
-  mountMcpServers,
   mergePolicy,
   providerJudge,
   readSkillBody,
@@ -40,6 +39,7 @@ import {
   skillTool,
   webSearchTool,
   WorkspaceManager,
+  type Account,
   type Contract,
   parseEffort,
   isEffortChoice,
@@ -55,10 +55,10 @@ import {
   type ToolDef,
 } from "@secondaxis/core";
 import { HarnessServer, SEND_WINDOW_MS } from "@secondaxis/server";
-import { GatewayClient, GatewayServer, IdentityRegistry, mountToolDefs, mountViaGateway } from "@secondaxis/gateway";
+import { GatewayClient, GatewayServer, IdentityRegistry, mountToolDefs } from "@secondaxis/gateway";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { compactAtFor, makeProvider, type ProviderConfig } from "@secondaxis/providers";
 import { multiplayerMemoryWiring, projectOf } from "./memoryWiring";
 import { chatBranch } from "./gitBranch";
@@ -66,24 +66,37 @@ import { appendProjectContract, contractsFor, dataDir, env, exaApiKey, gatewayRe
 import * as dashboard from "./dashboard";
 import { CLI, SHARED_CLI } from "./commandName";
 import { agentsCommand, listAgents } from "./agentCommand";
-import { Roles, localSession, agentSessions, PARALLEL_WORKERS } from "./roles";
+import { printWhole } from "./printWhole";
+import type { NextTurn, Usage } from "./dreaming";
+import { Roles, localSession, agentSessions } from "./roles";
+import { Room } from "./room";
 import { workerAccess, workspaceId } from "./agentStore";
 import { Accounts, accountsCommand } from "./accounts";
 import { TeamStore, codexClient, teamSettingsApi } from "./teamCredentials";
+import { remotesOf } from "../../../apps/factory-ui/lib/team/checkout";
+import { mountConfiguredMcp } from "./mcpMounts";
+import { ownerOnlyTools } from "./teamChat";
 import { HostAccountsSource } from "./hostAccounts";
-import { startRefresher } from "./claudeSignin/store";
+import { endRefreshes, startRefresher } from "./claudeSignin/store";
 import { ClaudeLogins } from "./claudeSignin/login";
 import { UsageSignins } from "./usageSignins";
 import { usageSigninReader } from "./usageSigninRead";
 import { keepClaudeCodeCurrent, updateClaudeCode } from "./claudeUpdate";
 import { runnableAccounts, Subscriptions } from "./subscriptions";
 import { factoryRoutes, queueRole, taskQueueApi } from "./taskQueueApi";
-import { legacyConfig, native, localPermissions, refreshModels, selection } from "./engines";
+import { contributionsApi } from "./contributionsApi";
+import { legacyConfig, native, nativeTurns, localPermissions, planUsage, refreshModels, selection } from "./engines";
 import { loadCatalog } from "./modelCatalog";
 import { WebService } from "./webService";
+import type { Outside } from "./outside/outside";
+import { McpSignIn } from "./outside/signIn";
+import { writeStarter } from "./outside/stdio";
+import { place } from "./outside/ways";
 import { hostStatsReader } from "./hostStats";
 import { RemoteConnector } from "./remoteConnector";
 import { loadDeveloperPolicy } from "./policyImport";
+import { refuseAgent } from "./ownerCommands";
+import { AGENT_MARK } from "./underAgent";
 import * as input from "./input";
 import * as ui from "./ui";
 import * as attach from "./attach";
@@ -295,6 +308,20 @@ function renderEvent(evt: LedgerEvent, opts: { echoUser?: boolean; me?: string; 
         ui.c.yellow,
       );
     }
+    case "ext.owner.ask": {
+      const p = evt.payload as { id?: string; task?: number; kind?: string; action?: string; worker?: string; name?: string; answers?: string[]; again?: string };
+      const id = ui.safeText(String(p.id));
+      const lines = [`@${ui.safeText(String(p.name ?? p.worker))} asks about task ${Number(p.task)}: ${ui.safeText(String(p.action))}`,
+        ...(p.again ? [ui.safeText(p.again)] : []),
+        p.kind === "question" ? `Answers: ${(p.answers ?? []).map((a) => ui.safeText(a)).join(", ")}. Choose one on the task`
+          : `Approve or deny it on the task, or send only "approve ${id}" or "deny ${id}" in the coordinator's chat`];
+      return lines.map((line) => ui.metaLine(ui.symbols.approval, line, ui.c.yellow)).join("\n");
+    }
+    case "ext.owner.ask.closed": {
+      const p = evt.payload as { task?: number; state?: string; answer?: { answer?: string } };
+      return ui.metaLine(ui.symbols.ok, `the question on task ${Number(p.task)} is ${p.state === "answered"
+        ? `answered: ${ui.truncate(ui.safeText(String(p.answer?.answer)), 80)}` : ui.safeText(String(p.state))}`, ui.c.yellow);
+    }
     case "ext.approval.relayed": {
       const p = evt.payload as { tool?: string; intent?: string; owner?: { id?: string } };
       if (opts.me !== undefined && p.owner?.id === opts.me && canDock() && process.stdin.isTTY && opts.hasCard) return null;
@@ -305,10 +332,11 @@ function renderEvent(evt: LedgerEvent, opts: { echoUser?: boolean; me?: string; 
       );
     }
     case "ext.approval.relay.resolved": {
-      const p = evt.payload as { resolution?: string; stale?: boolean; relay?: { worker?: unknown } };
+      const p = evt.payload as { resolution?: string; stale?: boolean; relay?: { worker?: unknown; name?: unknown } };
+      const worker = ui.safeText(String(p.relay?.name ?? p.relay?.worker ?? "worker"));
       return ui.metaLine(ui.symbols.ok, p.stale
-        ? `worker approval for @${ui.safeText(String(p.relay?.worker ?? "worker"))} is no longer waiting`
-        : `worker approval ${ui.safeText(String(p.resolution))} for @${ui.safeText(String(p.relay?.worker ?? "worker"))}`, ui.c.yellow);
+        ? `worker approval for @${worker} is no longer waiting`
+        : `worker approval ${ui.safeText(String(p.resolution))} for @${worker}`, ui.c.yellow);
     }
     case "approval.resolved": {
       const p = evt.payload as { resolution: string };
@@ -369,11 +397,13 @@ async function loadSkillSet(workspaceDir: string) {
   // Create the global dir so it is discoverable — an empty ~/.secondaxis/skills
   // tells a new user where skills go; a missing one tells them nothing.
   mkdirSync(paths.global, { recursive: true });
-  const skills = await loadSkills([paths.global, paths.project, join(workspaceDir, ".sah", "skills")]);
+  const committed = [paths.project, join(workspaceDir, ".sah", "skills")];
+  const [skills, project] = await Promise.all([loadSkills([paths.global, ...committed]), loadSkills(committed)]);
   return {
     skills,
     block: skillsBlock(skills, paths),
-    tools: [skillTool(skills), skillSaveTool(paths)],
+    projectBlock: skillsBlock(project),
+    tools: [skillTool(skills, project), skillSaveTool(paths)],
   };
 }
 
@@ -382,33 +412,6 @@ async function loadSkillSet(workspaceDir: string) {
 function optionalTools(): ToolDef[] {
   const key = exaApiKey();
   return key ? [webSearchTool({ apiKey: key })] : [];
-}
-
-/**
- * Mount the configured MCP servers and register each one's capability with
- * the broker, owned by the mounting user. That ownership is what makes a
- * shared session safe: a guest's call on a mounted tool routes an approval to
- * the person whose integration it is.
- */
-async function mountConfiguredMcp(
-  workspaceDir: string,
-  broker: CapabilityBroker,
-  owner: Principal,
-): Promise<ToolDef[]> {
-  const specs = mcpServerSpecs(workspaceDir);
-  if (Object.keys(specs).length === 0) return [];
-  // With a gateway configured, connections live there — warm, pooled, shared
-  // across sessions — and this process holds only thin proxies.
-  const gw = gatewayRef(workspaceDir);
-  const mounted = gw
-    ? await mountViaGateway(new GatewayClient(gw.url, gw.token), specs, owner.id)
-    : await mountMcpServers(specs);
-  for (const cap of mounted.capabilities) broker.registerCapability(cap, owner);
-  for (const f of mounted.failures) {
-    console.error(ui.metaLine(ui.symbols.error, `mcp '${f.server}' failed to mount: ${f.error}`, ui.c.yellow));
-  }
-  process.on("exit", () => mounted.close());
-  return mounted.tools;
 }
 
 /** `secondaxis gateway` — run the integration gateway: the long-lived plane
@@ -454,7 +457,7 @@ function personalContracts(): Contract[] {
   }
 }
 
-/** A member's profile contracts, namespaced so aakash's "human-voice" and
+/** A member's profile contracts, namespaced so alice's "human-voice" and
  *  kabir's "human-voice" coexist in one session book, each attributed. */
 function profileContractsOf(registry: IdentityRegistry, userId: string): Contract[] {
   const profile = registry.profileOf(userId);
@@ -952,11 +955,15 @@ interface ServerWiring {
   /** Rendered project rules for API providers (AgentLoop projectRules). */
   projectRules?: string;
   systemBlocks: string[];
+  /** Instead of systemBlocks, on work that a teammate started. */
+  othersBlocks?: string[];
   tools: ToolDef[];
   port: number;
   hostname: string;
   /** Org-server mode: verify joiners against the identity plane. */
   identity?: IdentityVerifier;
+  /** Member sign-ins that outlive a host restart (TeamStore.grants). */
+  grants?: ReturnType<TeamStore["grants"]>;
   /** Org-server mode: pull a new member's profile into their sessions. */
   onMemberAdded?: (sessionId: string, principal: Principal, role: string) => void;
   /** Org-server mode: a per-session contract book (roster members' personal
@@ -979,6 +986,10 @@ interface ServerWiring {
   effort?: Effort | "ultra";
   /** Factory team settings and capacity for the loaded Factory. */
   team?: TeamStore;
+  /** Tools only an owner-initiated turn gets (teamChat.ownerOnlyTools). */
+  ownerOnlyTools?: (name: string) => boolean;
+  /** Agents outside LM (outside/): the host's /mcp addresses. */
+  outside?: Outside;
   /** The host-supervised Factory UI: the owner's /web route and the Factory agents' factory_web tool. */
   web?: WebService;
 }
@@ -996,18 +1007,21 @@ function buildServer(w: ServerWiring): HarnessServer {
     ledger,
     broker,
     ...(w.identity ? { identity: w.identity } : {}),
-    ...(w.team ? { factories: factoryRoutes(teamSettingsApi(w.team), (() => {
-      const host = w.roles?.taskHost();
-      const team = w.team;
-      return host ? taskQueueApi(host, queueRole(host, team)) : undefined;
-    })()) } : {}),
+    ...(w.grants ? { grants: w.grants } : {}),
+    ...(w.team ? { factories: ((team) => {
+      const host = w.roles?.taskHost(), brings = w.roles?.bringHost(), role = host && queueRole(host, team);
+      return factoryRoutes(teamSettingsApi(team), role && taskQueueApi(host, role), role && brings && contributionsApi(brings, role));
+    })(w.team) } : {}),
     ...(w.team ? { factoryId: w.team.factory } : {}),
     ...(w.onMemberAdded ? { onMemberAdded: w.onMemberAdded } : {}),
     ...(providerConfig ? {} : { ownerTurnsOnly: true }),
     ...(w.roles ? { agents: w.roles } : {}),
+    ...(w.team ? w.team.hooks() : {}),
     ...(w.web ? { web: (req: Request) => w.web!.route(req) } : {}),
     ...(w.web ? { factory: async (req: Request) => (await import("./machines/remoteClients")).factoryRoute(workspaceId(workspaceDir))(req) } : {}),
+    ...(w.outside ? { outside: (req, path, who) => w.outside!.routes.route(req, path, who) } : {}),
     hostStats: hostStatsReader(),
+    onStopping: () => void endRefreshes(),
     makeLoop: (sessionId, l, b, awaitApproval, roster, loopOpts) => {
       const root = loopOpts?.workspaceDir ?? w.sessionWorkspaceDir?.(sessionId) ?? workspaceDir;
       const role = w.roles?.forSession(sessionId, root);
@@ -1025,10 +1039,16 @@ function buildServer(w: ServerWiring): HarnessServer {
         ledger: l,
         provider: providerConfig ? makeProvider(providerConfig)
           : native(userName, root, role?.name, role?.accepts, role ? () => role.model ?? "auto" : "auto", role ? w.team?.capacity() : undefined),
-        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy } : {}),
+        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, ...(role.board ? { board: role.board } : {}), ...(role.team ? { team: role.team } : {}),
+          ...(role.approvals ? { approvals: role.approvals } : {}), allowNative: role.allowNative } : {}),
+        // A teammate's turn, and agent work delegated from it, never gets the owner's own integrations.
+        ...(w.ownerOnlyTools ? { ownerOnlyTools: w.ownerOnlyTools } : {}),
+        // It gets the teammate's own MCP servers instead.
+        ...(role && w.team ? { initiatorTools: (who, signal) => w.team!.mcps.tools(who, signal, broker) } : {}),
+        // Its CLI starts apart from the owner's own setup, also on the owner's word about it (task 551).
+        ...(role ? { othersWork: role.othersWork } : {}),
         ...(w.nativeTools && role?.coding && !role.readOnly ? {
-          nativeTools: (who: Principal) => who.kind === "user" ||
-            (who.kind === "agent" && (role.delegatedRequest(who) !== undefined || !!role.factoryPeer?.(who))),
+          nativeTools: nativeTurns(role, userName),
           ...(role.watches ? { nativeNoEdits: true } : {}),
         } : {}),
         tools: [
@@ -1051,6 +1071,7 @@ function buildServer(w: ServerWiring): HarnessServer {
             ask: (r, signal) => server.askQuestion(sessionId, r, signal, loopOpts?.streamId),
             roster,
             chatOnly: !!role?.factoryTools,
+            ...(role?.factoryTools ? { outside: (question: string, author: Principal) => w.roles!.askOutside(sessionId, author, question) } : {}),
           })]),
           ...(loopOpts?.extraTools ?? []),
         ],
@@ -1064,7 +1085,8 @@ function buildServer(w: ServerWiring): HarnessServer {
         sessionId,
         agent: { kind: "agent", id: role?.name ?? "main" },
         ...(w.projectRules ? { projectRules: w.projectRules } : {}),
-        systemBlocks: [...systemBlocks, scratchpadBlock(hasLocalSandbox ? undefined : scratchDir(sessionId)), ...(loopOpts?.extraSystem ?? [])],
+        ...((after: string[]) => ({ systemBlocks: [...systemBlocks, ...after], ...(w.othersBlocks ? { othersBlocks: [...w.othersBlocks, ...after] } : {}) }))(
+          [scratchpadBlock(hasLocalSandbox ? undefined : scratchDir(sessionId)), ...(loopOpts?.extraSystem ?? [])]),
         middleware: [loopDetectionMiddleware()],
         memory: { ...multiplayerMemoryWiring(memory, userName, w.memoryOrg ?? "local", w.roles && projectOf(workspaceDir)), roster },
         ...(w.unattended ? {} : { onApprovalNeeded: awaitApproval }),
@@ -1117,14 +1139,16 @@ function buildServer(w: ServerWiring): HarnessServer {
 }
 
 async function cmdServe(): Promise<void> {
+  // A host that an agent restarted is the owner's again. Each shell that it gives an agent is marked anew.
+  delete process.env[AGENT_MARK];
   const agents = process.argv.includes("--agents");
   const benchmark = process.argv.includes("--benchmark");
   // Coding agents are Claude Code and Codex with their own tools. LM only coordinates.
   // --native-tools was the opt-in for this and is still accepted.
   const nativeTools = agents;
   const limitArg = process.argv.indexOf("--parallel-workers");
-  const parallelWorkers = limitArg < 0 ? PARALLEL_WORKERS : Number(process.argv[limitArg + 1]);
-  if (!Number.isSafeInteger(parallelWorkers) || parallelWorkers < 1) throw new Error("Invalid parallel worker count");
+  const parallelWorkers = limitArg < 0 ? undefined : Number(process.argv[limitArg + 1]);
+  if (parallelWorkers !== undefined && (!Number.isSafeInteger(parallelWorkers) || parallelWorkers < 1)) throw new Error("Invalid parallel worker count");
   if (benchmark && (!agents || !hasLocalSandbox)) throw new Error("--benchmark requires --agents and the local OS sandbox.");
   const defaults = process.argv.filter(arg => arg === "--default-access").length;
   if (defaults && (!agents || defaults > 1))
@@ -1140,7 +1164,7 @@ async function cmdServe(): Promise<void> {
   if (!providerConfig && !benchmark) void refreshModels();
   const memory = benchmark ? new MemoryStore(":memory:", { embedder: new HashEmbedder(), subjects: DEFAULT_SUBJECTS }) : openUserMemory();
   const instructions = loadInstructions(workspaceDir);
-  const skillSet = benchmark ? { skills: [], tools: [], block: "" } : await loadSkillSet(workspaceDir);
+  const skillSet = benchmark ? { skills: [], tools: [], block: "", projectBlock: "" } : await loadSkillSet(workspaceDir);
   const projectRules = instructionsBlock(instructions);
   const systemBlocks = [skillSet.block].filter((b) => b.length > 0);
   const broker = new CapabilityBroker(providerConfig || benchmark ? {} : { persistPath: join(dataDir(), "broker.db") });
@@ -1158,14 +1182,19 @@ async function cmdServe(): Promise<void> {
   if (benchmark) mkdirSync(ledgerRoot, { recursive: true, mode: 0o700 });
   const ledger = new Ledger(join(ledgerRoot, "sessions.db"));
   const effort = effortSetting();
+  // Codex accounts the owner connected in Settings, from the Factory's team store once it is open below.
+  let connected = (): Account[] => [];
   const roles = agents ? new Roles(ledger, workspaceDir, undefined, undefined, {
-    defaultAccess, policy: developerPolicy, nativeTools, parallelWorkers, unattended: benchmark,
+    defaultAccess, policy: developerPolicy, nativeTools, unattended: benchmark,
+    // Every host of this user notes its starts in one file, so two of them don't fill the same free room.
+    ...(parallelWorkers !== undefined ? { parallelWorkers } : { room: new Room({ shared: join(new Accounts().root, "room.db") }) }),
     // Preserve the original benchmark intake for comparable replays.
     ownerIntake: benchmark ? "tasks" : "chat",
     // A new Factory works out by itself which standing agents the project needs.
     setup: !benchmark,
     // Its setup task waits for an account this host can run, and a team made before any account takes their models.
-    ...(benchmark ? {} : { accounts: () => { const store = new Accounts(); return runnableAccounts(store, selection(process.argv.slice(2), store).route); } }),
+    ...(benchmark ? {} : { accounts: () => { const store = new Accounts(); return runnableAccounts(store, selection(process.argv.slice(2), store).route, true, connected()); },
+      usage: (next: NextTurn): Promise<Usage | undefined> => planUsage({ kind: "user", id: userName }, next, team?.capacity()) }),
   }) : undefined;
   if (roles && (hostname !== "127.0.0.1" || providerConfig)) throw new Error("Use --agents with local subscription mode.");
   // A loaded Factory gets team settings. Enrolled members authenticate with
@@ -1179,9 +1208,10 @@ async function cmdServe(): Promise<void> {
         .map((id) => ({ provider, id }))),
     jobs: (agent, author, text) => roles!.memberJob(agent, author, text),
     agents: () => roles!.factoryAgents(),
+    remotes: () => remotesOf(workspaceDir),
     // The owner's existing accounts with supported usage, and the owner's Delete (task 343). No usage reader
     // for Claude Code's own sign-in (#2189): that row is not live and nothing is spawned for it.
-    host: new HostAccountsSource(accounts, new Subscriptions(accounts), codexClient(accounts.codexBinary),
+    host: new HostAccountsSource(accounts, new Subscriptions(accounts), codexClient(accounts.codexBinary, (codex) => [codex]),
       { route: selection(process.argv.slice(2), accounts).route }),
     // The local owner's usage sign-ins (#2137): extra Claude sign-ins, each in its own config dir under
     // ~/.loxomi/claude-usage, read only for plan usage. Never agent capacity or routing.
@@ -1189,20 +1219,33 @@ async function cmdServe(): Promise<void> {
     // Task 38: the one "Sign in with Claude" in Settings. Each login is LM's own, kept and refreshed on this Mac;
     // agents here and on SSH machines get only its access tokens.
     claudeSignins: { store: accounts.signins.store!, logins: new ClaudeLogins(accounts.signins.store!) },
+    // Task 453: a teammate's own Claude, kept in the team directory and used only for the turns they start. Offered on
+    // the owner's Mac, which is where the notice a teammate confirms says the login is kept.
+    ...(process.platform === "darwin" ? { memberClaude: {} } : {}),
   }) : undefined;
-  if (team) roles!.allowMembers((author) => team.isMember(author), () => team.settings().capacity === "team");
+  if (team) connected = () => team.subscriptionAccounts(team.owner);
+  // A teammate's chat message runs a turn on capacity "team", and on their own account or one shared with them.
+  if (team) roles!.allowMembers((author) => team.isMember(author), () => team.settings().capacity === "team",
+    (author) => team.enginesFor(author).length > 0, () => team.joinedMembers());
   // Claude sign-ins (task 38): refresh each login before half its access token's life is gone. Every
   // host on this Mac runs this; they share one lock per login, so only one of them refreshes it.
   startRefresher(accounts.signins.store!);
+  if (team?.memberClaude) startRefresher(team.memberClaude);
   // The host supervises the Factory UI. It is left running when the host stops.
   const web = roles && !benchmark ? new WebService({ root: workspaceDir }) : undefined;
+  // Agents outside LM give it work over MCP (docs/mcp-server.md).
+  const outside = benchmark ? undefined : roles?.openOutside({ place: () => place(new Accounts().root, workspaceId(workspaceDir), workspaceDir, url) });
+  // Those that run elsewhere sign in to it through the hosted page (docs/REMOTE-HOSTING.md).
+  if (outside) outside.routes.signIn = new McpSignIn({ connections: outside.connections, workspace: workspaceId(workspaceDir), project: basename(workspaceDir) }).route;
   const server = buildServer({
     ...(roles ? { roles } : {}),
+    ...(outside ? { outside } : {}),
     nativeTools,
     ...(web ? { web } : {}),
-    ...(team ? { team, identity: team.verifier() } : {}),
+    ...(team ? { team, identity: team.verifier(), grants: team.grants() } : {}),
+    ownerOnlyTools: ownerOnlyTools(mcpTools.personal),
     userName, workspaceDir, providerConfig, memory, ledger, broker, contracts,
-    projectRules, systemBlocks, tools, port, hostname,
+    projectRules, systemBlocks, othersBlocks: [skillSet.projectBlock].filter((b) => b.length > 0), tools, port, hostname,
     policy: () => policyFor(workspaceDir),
     developerPolicy,
     ...(benchmark ? { unattended: true } : {}),
@@ -1212,12 +1255,18 @@ async function cmdServe(): Promise<void> {
   // re-added member needs a fresh sign-in and nothing old runs for them.
   team?.onMemberRemoved((member) => {
     server.revokePrincipal(member);
+    outside?.connections.removePerson(member.id);
     roles?.dropMemberJobs(member);
+    roles?.memberLeft(member);
   });
+  // Each teammate gets a chat of their own with the Orchestrator.
+  team?.onMemberJoined((member) => roles?.memberJoined(member));
+  if (team) roles?.knowPeople(() => team.people((who) => server.isHere(who)), () => team.everyone());
   const started = server.start();
   const { url } = started;
   if (roles) {
-    roles.bind(server, started.port, process.argv.includes("--watch-agents"), () => process.exit(0));
+    roles.bind(server, started.port, process.argv.includes("--watch-agents"), () => void endRefreshes().then(() => process.exit(0)));
+    if (outside) try { writeStarter(new Accounts().root); } catch (e) { console.error("The starter for " + CLI + " mcp was not written: " + (e as Error).message); }
     const reconciled = web?.reconcile();
     if (reconciled && reconciled.state !== "none") console.log("Factory UI · " + reconciled.state + " · " + reconciled.detail);
     // #1770: the owner's remote connector runs with LM when connector.json enables it.
@@ -1232,7 +1281,11 @@ async function cmdServe(): Promise<void> {
       if (result.state === "updated") void refreshModels();
       return result;
     } });
-    const shutdown = () => { void (remote?.stop() ?? Promise.resolve()).then(() => server.shutdown()).then(() => process.exit(0)); };
+    // A login that is being refreshed is stored before the process ends (endRefreshes has its own limit).
+    const shutdown = () => {
+      void endRefreshes();
+      void (remote?.stop() ?? Promise.resolve()).then(() => server.shutdown()).then(() => endRefreshes()).then(() => process.exit(0));
+    };
     process.once("SIGTERM", shutdown);
     process.once("SIGINT", shutdown);
     console.log("Loxomi agents · " + [...roles.sessions.keys()].join(", "));
@@ -2619,11 +2672,20 @@ async function cmdSend() {
   const ack = await attach.sendMessage(localSession(target, process.cwd()), words.join(" "));
   console.log(target + (ack.steered ? " · steering" : ack.queued ? " · queued" : " · accepted"));
 }
-if (cmd === "--help" || cmd === "-h" || cmd === "help") console.log(dashboard.help(CLI));
+// These stay running, or hold a chat. Every other command prints and ends.
+const stays = cmd === undefined || cmd.startsWith("-") || ["chat", "serve", "attach", "gateway"].includes(cmd) ||
+  ["org serve", "machines connect", "machines daemon"].includes(cmd + " " + process.argv[3]);
+if (!stays) printWhole();
+const refused = refuseAgent(process.argv.slice(2));
+if (refused) fail(refused);
+else if (cmd === "--help" || cmd === "-h" || cmd === "help") console.log(dashboard.help(CLI));
 else if (cmd === "factory") import("./factoryInit").then(m => m.factoryCommand(process.argv.slice(3))).catch(fail);
 else if (cmd === "agents") agentsCommand(process.argv.slice(3)).catch(fail);
 else if (cmd === "machines") import("./machines/command").then(m => m.machinesCommand(process.argv.slice(3))).then(code => { process.exitCode = code; if (process.argv[3] !== "daemon") process.exit(code); }).catch(fail);
+else if (cmd === "bring") import("./bring/command").then(m => m.bringCommand(process.argv.slice(3))).then(code => { process.exitCode = code; }).catch(fail);
 else if (cmd === "web") import("./webService").then(m => m.webCommand(process.argv.slice(3))).then(code => { process.exitCode = code; }).catch(fail);
+else if (cmd === "remote") import("./remoteCommand").then(m => m.remoteCommand(process.argv.slice(3))).then(code => { process.exitCode = code; }).catch(fail);
+else if (cmd === "mcp") import("./outside/stdio").then(m => m.mcpCommand(process.argv.slice(3))).catch(fail);
 else if (cmd === "send") cmdSend().catch(fail);
 else if (cmd === "accounts") accountsCommand(process.argv.slice(3)).catch(fail);
 else if (cmd === "run") cmdRun().catch(fail);
@@ -2649,7 +2711,11 @@ else if (cmd === undefined || cmd.startsWith("-")) {
       row("factory init [DIR] | inspect [DIR [AGENT]]"),
       row(`agents start|list|create|configure|pause|resume|stop|prompt|reset   (${CLI} agents help for details)`),
       row("machines list|add|remove|check|setup|connect|projects|disconnect [--json]   SSH machines (docs/REMOTE-MACHINES.md)"),
-      row("web status|start|stop|restart [--json]   the Factory UI on 127.0.0.1:3410, for every project you start it from"),
+      row("bring", "bring your agents to a team, in LM.app (docs/factory-team.md)"),
+      row("web open [--print] [--json]   opens LM's page in your browser, signed in as you"),
+      row("mcp <connection>", "LM's MCP server for Claude Code, Codex and other agents (docs/mcp-server.md)"),
+      row("web status|start|stop|restart|sign-out [--json]   the page on 127.0.0.1:3410, for every project you start it from"),
+      row("remote local start|stop|status [--json]   remote access with the relay on this machine (docs/REMOTE-HOSTING.md)"),
       row("serve --agents [--default-access review|coding] [--local-only | --benchmark] | send ROLE MESSAGE | attach ROLE"),
       row("[-c] [<session-id>]", "durable chat (default; -c resumes)"),
       row('run -p "<prompt>"', "one-shot"),

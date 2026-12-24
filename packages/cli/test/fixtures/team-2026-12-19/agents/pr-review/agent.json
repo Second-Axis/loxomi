@@ -1,0 +1,13 @@
+{
+  "id": "pr-review",
+  "name": "PR Review Lead",
+  "role": "reviewer",
+  "reportsTo": "orchestrator",
+  "skills": [
+    "define-contract",
+    "edit-agent-instructions"
+  ],
+  "permissions": {
+    "editPrompts": "direct-reports"
+  }
+}

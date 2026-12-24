@@ -3,7 +3,8 @@
 
 export type Principal =
   | { kind: "user"; id: string; name?: string }
-  | { kind: "agent"; id: string; agentId?: string; onBehalfOf?: string }
+  /** name: what people read in place of the id, for a message from outside LM ("mcp:<connection>", task 884). */
+  | { kind: "agent"; id: string; agentId?: string; onBehalfOf?: string; name?: string }
   | { kind: "system"; id: string };
 
 export function principalKey(p: Principal): string {
@@ -93,7 +94,12 @@ export interface LedgerEvent {
   /** Files attached to a message.user (#1607): metadata only, never bytes or a
    *  path. Read them with the attachment tool. Set only by the host. */
   files?: Array<{ id: string; name: string; mediaType: string; size: number }>;
+  /** Images sent with a message.user (task 532): metadata only, in send order. The id reads one back while the host
+   *  keeps it; an image the host could not keep has none. Set only by the host. */
+  images?: ImageMeta[];
 }
+/** One sent image as history lists it: never bytes or a path. */
+export interface ImageMeta { id?: string; mediaType: string; size: number }
 
 export interface NewEvent {
   kind: EventKind;
@@ -110,6 +116,8 @@ export interface NewEvent {
   audience?: string;
   /** Host-only. See LedgerEvent.files. */
   files?: LedgerEvent["files"];
+  /** Host-only. See LedgerEvent.images. */
+  images?: LedgerEvent["images"];
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +228,8 @@ export interface ApprovalRequest {
   owner: Principal;
   requester: Principal;
   toolCall: { tool: string; input: unknown; intent?: string };
+  /** The call went on without the answer. A late yes covers exactly this action. */
+  parked?: boolean;
   resolvedBy?: Principal;
   resolution?: "approved" | "denied";
   grantScope?: GrantScope;

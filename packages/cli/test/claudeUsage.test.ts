@@ -472,7 +472,7 @@ test("this host (no reader, as main.ts wires it): nothing is started on a plain 
   expect(fixture.owner.accounts[4].canRefresh).toBe(false);
   // The production construction passes no sign-in reader.
   const main = readFileSync(join(import.meta.dir, "..", "src", "main.ts"), "utf8");
-  expect(main).toMatch(/new HostAccountsSource\(accounts, new Subscriptions\(accounts\), codexClient\(accounts\.codexBinary\),\s+\{ route: [^{}]+ \}\),/);
+  expect(main).toMatch(/new HostAccountsSource\(accounts, new Subscriptions\(accounts\), codexClient\(accounts\.codexBinary, \(codex\) => \[codex\]\),\s+\{ route: [^{}]+ \}\),/);
   expect(main).not.toMatch(/claudeUsage/);
 });
 

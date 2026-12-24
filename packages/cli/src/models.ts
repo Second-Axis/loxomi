@@ -1,4 +1,4 @@
-import type { Engine, LedgerLike, ModelOptions, ModelPlanStep, Routing, SessionEngine } from "@secondaxis/core";
+import type { Engine, LedgerLike, ModelOptions, ModelPlanStep, Principal, Routing, SessionEngine } from "@secondaxis/core";
 import { claudeName, discovered } from "./modelCatalog";
 
 // Keep the picker and the server's accepted names in sync. Never pass
@@ -81,8 +81,10 @@ export function modelName(provider: Engine, id: string) {
 // attempt, including its approval queue and failover, keeps its own engine.
 // `plan` says what Auto runs on this host: each engine it may use, in routing order, with its model.
 // `defaultModel` may be read again at each turn: a team's re-picked models apply without a restart.
+// `held` says which engines a teammate has an account for. Their turn, and agent work delegated from it, runs only on
+// that account, so an agent set to a model of another engine runs their turn on Auto. The agent's setting is unchanged.
 export function switchable(owner: string, build: (choice: ModelChoice) => SessionEngine, defaultModel: string | (() => string) = "auto",
-  plan?: () => ModelPlanStep[]): SessionEngine {
+  plan?: () => ModelPlanStep[], held?: (who: Principal) => Engine[]): SessionEngine {
   // Factory defaults are configuration. Only an explicit owner choice belongs in the ledger.
   const fallback = () => savedChoice(typeof defaultModel === "function" ? defaultModel() : defaultModel);
   fallback(); // An invalid default still fails when the session is set up.
@@ -121,7 +123,10 @@ export function switchable(owner: string, build: (choice: ModelChoice) => Sessio
     },
     run(request) {
       const choice = read(request.ledger, request.sessionId);
-      return (choice.provider ? build(choice) : automatic).run(request);
+      const who = request.author.kind === "user" ? request.author : request.initiator;
+      const engines = choice.provider && who && who.id !== owner ? held?.(who) : undefined;
+      const usable = !engines?.length || engines.includes(choice.provider!);
+      return (choice.provider && usable ? build(choice) : automatic).run(request);
     },
   };
 }

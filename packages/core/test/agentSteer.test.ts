@@ -68,7 +68,8 @@ test("steers are consumed once, in order, with the sender's agentId, and the req
   expect(t.log).toEqual([]);
   release.resolve();
   await turn;
-  expect(seen.map(s => JSON.parse(String(s)))).toEqual([
+  expect(seen.every(s => typeof s !== "string" && "agent" in s)).toBe(true); // never as the person's words
+  expect(seen.map(s => JSON.parse((s as { text: string }).text))).toEqual([
     ["agent", { name: "orchestrator", agentId: "01ORCH" }, "first"],
     ["agent", { name: "orchestrator", agentId: "01ORCH" }, "second, approved by the owner"],
   ]);

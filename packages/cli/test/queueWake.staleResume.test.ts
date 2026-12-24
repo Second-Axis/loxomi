@@ -56,7 +56,7 @@ for await (const line of console) {
     reply({ turn: { id: "turn" } });
     // The model never consults its instructions. Only the label tells it what to do.
     const at = text.indexOf(LABEL);
-    if (at < 0 || !thread.tools.includes("loxomi_factory_task")) { done(); continue; }
+    if (at < 0 || !thread.tools.includes("loxomi_factory_task")) { send({ method: "item/completed", params: { threadId: thread.id, item: { type: "agentMessage", text: "Ready." } } }); done(); continue; }
     const ref = JSON.parse(text.slice(at + LABEL.length).split("\\n")[0]);
     send({ method: "item/tool/call", id: 301, params: { threadId: thread.id, tool: "loxomi_factory_task", arguments: { task: ref.queueWake.task }, callId: "read-1" } });
   } else if (m.id === 301 && m.result) {

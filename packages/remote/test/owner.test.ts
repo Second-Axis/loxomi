@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
 import { chmodSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Connector } from "../src/connector";
+import { Connector, TEAM_APP } from "../src/connector";
 import { googleVerifier, type Identity } from "../src/google";
 import { approveOwner, checkCode, isOwner, OwnerError, ownerState, PENDING_MAX, PENDING_TTL_MS, requestOwner, revokeOwner } from "../src/owner";
 import { ownerDispatch } from "../src/ownerBridge";
@@ -108,16 +108,18 @@ describe("owner binding (owner.ts)", () => {
     for (const op of ["projects", "session", "owner-request", "sign-in", "sign-out", "remote-owner", "remote-owner-approve", "remote-owner-revoke"])
       expect([op, OWNER_OPS.has(op), ownerOp(op)]).toEqual([op, false, false]);
     expect([publicOp("session"), publicOp("owner-request"), relayOp("owner-request"), relayOp("remote-owner-approve")]).toEqual([true, true, true, false]);
-    // Every member op the console bridge also serves is an owner op. enroll is member pairing; credential-add has no console route.
-    for (const op of REMOTE_OPS) if (op !== "enroll" && op !== "credential-add") expect([op, OWNER_OPS.has(op)]).toEqual([op, true]);
-    expect(OWNER_OPS.has("credential-add")).toBe(false);
+    // Every member op the console bridge also serves is an owner op. enroll is member pairing; credential-add has no console route;
+    // mcp-*: a teammate's own MCP servers, which the host refuses to the owner (task 317).
+    // bring-agents: a teammate's agents for the owner's Factory (task 981).
+    const memberOnly = ["enroll", "credential-add", "mcp-list", "mcp-add", "mcp-remove", "bring-agents"];
+    for (const op of REMOTE_OPS) expect([op, OWNER_OPS.has(op)]).toEqual([op, !memberOnly.includes(op)]);
   });
 });
 
 describe("ownerDispatch (ownerBridge.ts)", () => {
   test("marks every in-process request x-loxomi-remote: 1 and refuses non-owner ops before the bridge is called", async () => {
     const lib = scratch("owner-lib-");
-    writeFileSync(join(lib, "bridge.ts"), `export async function bridge(req) { globalThis.__ownerStubCalls = (globalThis.__ownerStubCalls ?? 0) + 1;
+    writeFileSync(join(lib, "bridge.ts"), `export async function relayedOwner(req) { globalThis.__ownerStubCalls = (globalThis.__ownerStubCalls ?? 0) + 1;
       return Response.json({ headers: Object.fromEntries(req.headers), body: await req.json() }); }`);
     writeFileSync(join(lib, "projects.ts"), "export async function connection() { throw new Error('unused'); }");
     const g = globalThis as { __ownerStubCalls?: number };
@@ -243,11 +245,14 @@ describe("the connector's owner path", () => {
 
   test("session creates nothing; an explicit owner-request → 202 with a check code; after local approval, session is owner; another identity never is", async () => {
     const first = await ask(OWNER, { op: "session" });
-    expect([first.status, first.json()]).toEqual([200, { mode: "signed-out", reason: "enrollment_required", owner: "none" }]);
+    expect([first.status, first.json()]).toEqual([200, { mode: "signed-out", reason: "enrollment_required", owner: "none", app: TEAM_APP }]);
     expect(existsSync(join(dir, "owner-pending.json"))).toBe(false);
     const before = host.calls.length;
-    const refused = await ask(OWNER, { op: "directory" });
+    const refused = await ask(OWNER, { op: "approvals" });
     expect([refused.status, refused.json()]).toEqual([403, { error: "That action needs this Mac's owner.", code: "owner_required" }]);
+    // A teammate's op (task 317) from someone who hasn't paired: only an enrollment code opens it.
+    const unpaired = await ask(OWNER, { op: "directory" });
+    expect([unpaired.status, unpaired.json().code]).toEqual([403, "enrollment_required"]);
     expect(host.calls.length).toBe(before);
     const req = await ask(OWNER, { op: "owner-request" });
     expect([req.status, req.json()]).toEqual([202, { code: "owner_binding_pending", at: expect.any(Number), expiresAt: expect.any(Number), check: expect.stringMatching(/^\d{6}$/) }]);
@@ -257,7 +262,7 @@ describe("the connector's owner path", () => {
     const again = await ask(OWNER, { op: "owner-request" });
     expect(again.json()).toEqual(req.json());
     const waiting = await ask(OWNER, { op: "session" });
-    expect(waiting.json()).toEqual({ mode: "signed-out", reason: "enrollment_required", owner: "pending", expiresAt: listed.expiresAt });
+    expect(waiting.json()).toEqual({ mode: "signed-out", reason: "enrollment_required", owner: "pending", app: TEAM_APP, expiresAt: listed.expiresAt });
     bind();
     const owner = await ask(OWNER, { op: "session" });
     expect(owner.json()).toEqual({ mode: "owner", workspace: W1, expiresAt: expect.any(Number) });
@@ -344,7 +349,7 @@ describe("the connector's owner path", () => {
     const after = await ask(OWNER, { op: "directory" });
     expect(after.status).toBe(403);
     const session = await ask(OWNER, { op: "session" });
-    expect(session.json()).toEqual({ mode: "signed-out", reason: "enrollment_required", owner: "none" });
+    expect(session.json()).toEqual({ mode: "signed-out", reason: "enrollment_required", owner: "none", app: TEAM_APP });
   });
 
   test("relay close 4001 stops the connector with the duplicate signal; no reconnect", async () => {

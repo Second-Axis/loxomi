@@ -1,12 +1,14 @@
 // Google Sign-In ID token verification without dependencies (WebCrypto RS256).
 // Accepts a token only when every check passes:
 //   - RS256 signature by a key in Google's JWKS (kid match)
-//   - iss is accounts.google.com, aud is our OAuth client id
+//   - iss is accounts.google.com, aud is our OAuth client id, or the deployment's second one for LM.app if it set one
 //   - exp in the future, iat not in the future (60 s skew)
 //   - email_verified === true
 //   - hd claim equals the configured Workspace domain AND the email's domain
 //     equals it too (hd alone is absent for consumer accounts; email alone
 //     could be an alias on another tenant)
+// With no Workspace domain (domain: "") the last check is skipped: any verified
+// Google account passes here, and invited.ts then admits only the owner and teammates.
 
 export const GOOGLE_JWKS = "https://www.googleapis.com/oauth2/v3/certs";
 const ISSUERS = new Set(["accounts.google.com", "https://accounts.google.com"]);
@@ -14,6 +16,8 @@ const ISSUERS = new Set(["accounts.google.com", "https://accounts.google.com"]);
 /** exp: the verified token's own expiry, in epoch seconds. Custom verifiers may omit it; owner streams then end at the first check. */
 export interface Identity { email: string; sub: string; hd: string; exp?: number }
 export class AuthError extends Error {}
+/** A real Google account that nobody invited (invited.ts). Answered with 403, so the page can say why. */
+export class NotInvited extends AuthError {}
 
 type Jwk = JsonWebKey & { kid?: string };
 export type FetchJwks = () => Promise<{ keys: Jwk[] }>;
@@ -23,14 +27,18 @@ const json = (s: string) => JSON.parse(new TextDecoder().decode(b64(s)));
 
 export interface VerifierOpts {
   clientId: string;
+  /** The deployment's Google client for LM.app (type "Desktop app"). Unset: only clientId's tokens pass. Every other check is the same for both. */
+  nativeClientId?: string | undefined;
+  /** The Google Workspace domain, or "" for none. */
   domain: string;
   fetchJwks?: FetchJwks;
   now?: () => number;
 }
 
 export function googleVerifier(o: VerifierOpts) {
-  if (!o.clientId || !o.domain) throw new Error("google: clientId and domain are required");
+  if (!o.clientId || typeof o.domain !== "string") throw new Error("google: clientId and domain are required");
   const domain = o.domain.toLowerCase();
+  const accepted: unknown[] = [o.clientId, ...(o.nativeClientId ? [o.nativeClientId] : [])];
   const now = o.now ?? Date.now;
   const fetchJwks: FetchJwks = o.fetchJwks ?? (async () => {
     const r = await fetch(GOOGLE_JWKS, { redirect: "error", signal: AbortSignal.timeout(5000) });
@@ -71,14 +79,16 @@ export function googleVerifier(o: VerifierOpts) {
     const t = Math.floor(now() / 1000);
     if (!ISSUERS.has(String(claims.iss))) throw new AuthError("wrong issuer");
     const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (!aud.includes(o.clientId)) throw new AuthError("wrong audience");
+    if (!aud.some(a => accepted.includes(a))) throw new AuthError("wrong audience");
     if (typeof claims.exp !== "number" || claims.exp <= t - 60) throw new AuthError("expired");
     if (typeof claims.iat === "number" && claims.iat > t + 60) throw new AuthError("issued in the future");
     if (claims.email_verified !== true) throw new AuthError("email not verified");
     const email = String(claims.email ?? "").toLowerCase();
-    if (typeof claims.hd !== "string" || claims.hd.toLowerCase() !== domain) throw new AuthError("outside the workspace");
-    if (email.split("@")[1] !== domain || email.split("@").length !== 2) throw new AuthError("outside the workspace");
+    const hd = typeof claims.hd === "string" ? claims.hd.toLowerCase() : "";
+    if (domain && hd !== domain) throw new AuthError("outside the workspace");
+    const [name, at, ...more] = email.split("@");
+    if (!name || !at || more.length || (domain && at !== domain)) throw new AuthError(domain ? "outside the workspace" : "no email");
     if (typeof claims.sub !== "string" || !claims.sub) throw new AuthError("no subject");
-    return { email, sub: claims.sub, hd: domain, exp: claims.exp };
+    return { email, sub: claims.sub, hd, exp: claims.exp };
   };
 }

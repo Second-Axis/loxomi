@@ -33,7 +33,14 @@ export const SETTINGS_FIELDS: Record<string, string[]> = {
   "login-start": ["factory", "label"], "login-status": ["factory", "id"], "login-cancel": ["factory", "id"],
   "subscription-toggle": ["factory", "id", "enabled"], "subscription-remove": ["factory", "id", "confirm"],
   "subscription-refresh": ["factory", "id"],
+  "account-share": ["factory", "id", "shared"], "account-uses": ["factory", "id"],
   job: ["factory", "agent", "text"],
+  // The member's own remote MCP servers (task 317).
+  "mcp-list": ["factory"], "mcp-add": ["factory", "name", "url", "token", "header"], "mcp-remove": ["factory", "id", "confirm"],
+  // Task 886: a program that signs in to LM's MCP address as this member. The relay checked and filled in all but agent.
+  "connect-choices": ["client"], "connect-approve": ["client", "agent", "redirectUri", "codeChallenge"],
+  // Task 884: this person's own connections. A new key passes once, in the lines to paste that answer connection-add.
+  "connections": ["factory"], "connection-add": ["factory", "name", "via", "agent"], "connection-change": ["factory", "id", "agent"], "connection-remove": ["factory", "id", "confirm"],
   // Member Queue (backend task 214, host contract: queue-runtime task 253, docs/factory-task-queue.md).
   // The host alone decides what a member sees and may change. These are shape checks only.
   "tasks": ["factory", "scope", "status", "tag", "assignee", "before", "limit"],
@@ -42,6 +49,8 @@ export const SETTINGS_FIELDS: Record<string, string[]> = {
   // parent and related stay off the relay (#595): links are owner-only on the host.
   "task-update": ["factory", "id", "revision", "status", "urgency", "tags", "assignee", "needsOwner", "result", "note", "visibility", "title"],
   "task-message": ["factory", "id", "text", "requestKey"],
+  // The agents a teammate brings (task 981): state lists what became of them, send brings some, withdraw takes them back.
+  "bring-agents": ["factory", "action", "contribution", "id"],
 };
 export const TASK_OPS = new Set(["tasks", "task", "task-create", "task-update", "task-message"]);
 export const isSettingsOp = (op: unknown): op is string => typeof op === "string" && Object.hasOwn(SETTINGS_FIELDS, op);
@@ -86,6 +95,18 @@ export function settingsRoute(b: Body): Route {
   need(isSettingsOp(op), "Unknown operation.");
   need(Object.keys(b).every(k => k === "op" || k === "project" || SETTINGS_FIELDS[op]!.includes(k)), "Unexpected field.");
   if (op === "factories") return { method: "GET", path: "/factories" };
+  if (op === "connect-choices") return { method: "GET", path: "/mcp/sign-in" };
+  if (op === "connect-approve") return { method: "POST", path: "/mcp/sign-in", send: { client: b.client, agent: b.agent, redirectUri: b.redirectUri, codeChallenge: b.codeChallenge } };
+  if (op === "connections") return { method: "GET", path: "/mcp/connections" };
+  if (op === "connection-add") {
+    need(b.via === "key", "Choose how the client connects.");
+    return { method: "POST", path: "/mcp/connections", send: { name: str(b.name, 60), agent: str(b.agent, 128), via: "key" } };
+  }
+  if (op === "connection-change") return { method: "PATCH", path: "/mcp/connections/" + id(b.id), send: { agent: str(b.agent, 128) } };
+  if (op === "connection-remove") {
+    need(b.confirm === b.id, "Confirm the removal.");
+    return { method: "DELETE", path: "/mcp/connections/" + id(b.id) };
+  }
   const f = "/factories/" + encodeURIComponent(id(b.factory));
   switch (op) {
     case "tasks": {
@@ -157,6 +178,31 @@ export function settingsRoute(b: Body): Route {
       need(b.confirm === id(b.id), "Confirm the removal.");
       return { method: "DELETE", path: f + "/subscriptions/" + id(b.id) };
     case "subscription-refresh": return { method: "POST", path: f + "/subscriptions/" + id(b.id) + "/refresh", send: {} };
+    case "account-share":
+      need(typeof b.shared === "boolean");
+      return { method: "PATCH", path: f + "/accounts/" + id(b.id), send: { shared: b.shared } };
+    case "account-uses": return { method: "GET", path: f + "/accounts/" + id(b.id) + "/uses" };
+    case "mcp-list": return { method: "GET", path: f + "/mcp" };
+    case "mcp-add":
+      return { method: "POST", path: f + "/mcp", send: { name: str(b.name, 40), url: str(b.url, 2048),
+        ...pick(b, { token: v => str(v, 8192), header: v => str(v, 64) }) } };
+    case "mcp-remove":
+      need(b.confirm === id(b.id), "Confirm the removal.");
+      return { method: "DELETE", path: f + "/mcp/" + id(b.id) };
+    case "bring-agents": {
+      const only = (...fields: string[]) => need(["contribution", "id"].every(k => fields.includes(k) === (b[k] !== undefined)), "Unexpected field.");
+      if (b.action === "state") { only(); return { method: "GET", path: f + "/contributions" }; }
+      if (b.action === "withdraw") {
+        only("id");
+        need(Number.isSafeInteger(b.id) && (b.id as number) > 0);
+        return { method: "DELETE", path: f + "/contributions/" + b.id };
+      }
+      need(b.action === "send", "Unknown action.");
+      only("contribution");
+      // The host reads every field. This only keeps an oversized request from it.
+      need(!!b.contribution && typeof b.contribution === "object" && JSON.stringify(b.contribution).length <= 320_000, "These agents are too large together.");
+      return { method: "POST", path: f + "/contributions", send: { contribution: b.contribution } };
+    }
     case "job": {
       const agent = str(b.agent, 40);
       need(/^[a-z][a-z0-9-]*$/.test(agent), "Choose an agent.");
@@ -171,7 +217,7 @@ export function settingsRoute(b: Body): Route {
 export async function settingsDispatch(b: Body, host: MemberHost, signal: AbortSignal, transport: typeof fetch = fetch): Promise<Reply> {
   const route = settingsRoute(b);
   const base = validLoopback(host.base);
-  const secrets = [host.token, ...(typeof b.secret === "string" ? [b.secret] : [])];
+  const secrets = [host.token, ...[b.secret, b.token].flatMap(s => typeof s === "string" && s.length >= 4 ? [s] : [])];
   const r = await transport(base + route.path, {
     method: route.method,
     headers: { authorization: "Bearer " + host.token, "content-type": "application/json" },
@@ -195,11 +241,14 @@ export async function settingsDispatch(b: Body, host: MemberHost, signal: AbortS
   // Usage sign-ins (#2137) and LM's own Claude sign-ins (task 38) are the local owner's alone. Defence in
   // depth: the host sends none to a member or a relayed request, and their rows (with the account each is
   // signed in to) and the canAdd.usageSignin offer never leave through the relay even if a host did.
+  // Task 453: a teammate's own Claude sign-in is one of their subscriptions (ms_…) and passes, without an account.
   if (b.op === "team" && clean && typeof clean === "object") {
     const t = clean as { accounts?: unknown; canAdd?: unknown };
+    const member = (a: { id?: unknown }) => typeof a.id === "string" && /^ms_[0-9a-f]{16}$/.test(a.id);
     if (Array.isArray(t.accounts)) t.accounts = t.accounts.filter((a) => !(a && typeof a === "object" &&
-      ((a as { source?: unknown }).source === "usage-signin" || (a as { source?: unknown }).source === "claude-signin" ||
-        (a as { kind?: unknown }).kind === "usage_signin")));
+      ((a as { source?: unknown }).source === "usage-signin" || ((a as { source?: unknown }).source === "claude-signin" && !member(a)) ||
+        (a as { kind?: unknown }).kind === "usage_signin")))
+      .map((a) => { if (a && typeof a === "object" && (a as { source?: unknown }).source === "claude-signin") { const { account: _, ...row } = a; return row; } return a; });
     if (t.canAdd && typeof t.canAdd === "object") delete (t.canAdd as { usageSignin?: unknown }).usageSignin;
   }
   // 201 (created) vs 200 (idempotent replay of the same requestKey) is the host's to say.

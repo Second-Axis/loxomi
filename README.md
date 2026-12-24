@@ -6,32 +6,37 @@ LM (Loxomi) is a Mac app where a team of AI agents works on your projects, using
 
 **[Download for Mac](../../releases/latest)** · [Build it from source](#build-it-from-source) · [Take the tour](#a-short-tour) · [Terminal and advanced use](#terminal-and-advanced-use)
 
-For Apple silicon Macs with macOS 13 or later. You also need [Bun, Git, and Claude Code or the Codex CLI](#requirements), and a Claude or ChatGPT plan that includes one of them.
+For Apple silicon Macs with macOS 13 or later, and a Claude plan that includes Claude Code or a ChatGPT plan that includes Codex. The app has everything else built in, or helps you install it.
 
 ## Install the app
 
 1. Download the `.dmg` from the [latest release](../../releases/latest), open it and drag **LM** to **Applications**. If there is no release yet, [build the app from source](#build-it-from-source).
-2. Get LM's code. The app runs its agents from this folder:
+2. Open LM. [The first open needs one extra step](#the-first-open).
+3. If Claude Code, Codex or Git is missing, LM shows it with an **Install** button. You need Claude Code or Codex, whichever your plan includes. The button downloads and runs the official installer from Anthropic or OpenAI. For Git, it opens Apple's installer for the Command Line Tools.
 
-   ```sh
-   git clone https://github.com/Second-Axis/loxomi.git ~/LM && cd ~/LM && bun install --frozen-lockfile
-   ```
-
-3. Open LM ([the first open needs one extra step](#the-first-open)). Choose **LM › Settings…** (⌘,), then **LM checkout › Change…**, and pick the `LM` folder from step 2.
+   ![LM's home window on a new Mac: Claude Code, Codex and Git, each marked Not installed, with an Install button](docs/images/install-tools.png)
 
 ### The first open
 
 The app is signed ad hoc. It has no Apple Developer ID signature and is not notarized, so macOS blocks a downloaded copy the first time:
 
-1. Open LM from Applications and dismiss the warning.
-2. Open **System Settings › Privacy & Security**, scroll down and click **Open Anyway**.
-3. The warning comes back once. Confirm that you want to open LM. After that, it opens normally.
+1. Open LM from Applications. macOS says **“LM” Not Opened**. Click **Done**. The blue button, **Move to Trash**, deletes LM.
+2. Open **System Settings › Privacy & Security** and scroll down to **Security**. Next to **“LM” was blocked to protect your Mac**, click **Open Anyway**. macOS shows this for about an hour after step 1. If it is gone, open LM again.
+3. macOS asks **Open “LM”?** Click **Open Anyway**, again not the blue button. Then enter the name and password of an administrator of this Mac and click **OK**. After that, LM opens normally.
+
+These are the words of macOS 27. Other versions can differ a little.
 
 Do this only for a copy you downloaded from this repository's releases page. An app you build yourself opens without it.
 
+### Update the app
+
+Quit LM, download the new `.dmg` and drag **LM** to **Applications** again. Your projects, agents, conversations and accounts are in `~/.loxomi`, and they stay. When you open the new version, it moves each idle project to the new LM by itself. A project whose agents are busy keeps running and shows **Restart Host** in the Projects list.
+
+If you chose an LM folder in the app's Settings, as version 0.1.0 required, the app keeps using it. To switch, choose **LM › Settings… › Use the Built-in LM**.
+
 ### Build it from source
 
-This needs Node.js 22 or later as well. It gets the code, installs the dependencies, and builds LM.app and the `.dmg`:
+This needs [Bun, Git and Node.js](#requirements). It gets the code, installs the dependencies, and builds LM.app and the `.dmg`:
 
 ```sh
 git clone https://github.com/Second-Axis/loxomi.git ~/LM && cd ~/LM && bun install --frozen-lockfile &&
@@ -39,7 +44,7 @@ git clone https://github.com/Second-Axis/loxomi.git ~/LM && cd ~/LM && bun insta
   (cd apps/desktop && npm ci && bun scripts/build.ts --package && open out/LM-darwin-arm64/LM.app)
 ```
 
-After the first build, `bun scripts/build.ts --package` in `apps/desktop` is enough. An app you build already knows its LM folder, so you can skip the Settings step.
+After the first build, `bun scripts/build.ts --package` in `apps/desktop` is enough. An app you build this way runs LM from your `LM` folder, so your changes to the code take effect when a project's host restarts. `bun scripts/build.ts --release` builds the app that the releases page offers, with LM and Bun inside.
 
 ## First run
 
@@ -47,7 +52,7 @@ After the first build, `bun scripts/build.ts --package` in `apps/desktop` is eno
 
    ![The Projects list in LM's home window, with the acme-web project open](docs/images/open-project.png)
 
-2. **Connect an account.** In the project window, open **Settings › Accounts**. Choose **Sign in with Claude**, or **Connect** under Codex. If you already use `codex login` on this Mac, LM finds that account by itself.
+2. **Connect an account.** In the project window, open **Settings › Accounts**. Choose **Sign in with Claude**, or **Connect** under Codex. A Claude account works in all your projects. A Codex account you connect here works in this project. If you already use `codex login` on this Mac, LM finds that account by itself and uses it everywhere.
 3. **Let the setup agent start.** A new team has an orchestrator and a setup agent. Within about 10 seconds of your first account, the setup agent starts to study the project and your past Claude Code and Codex sessions in it, then creates the agents the project needs.
 4. **Ask for something.** Select **orchestrator** and type a request, such as "Find out why the tests fail and fix it."
 
@@ -61,9 +66,9 @@ The screenshots show a demo project with made-up data.
 
 ![The acme-web project: the agents in the sidebar, one working and one that needs approval, and a Waiting on you card above the orchestrator's conversation](docs/images/project-home.png)
 
-**The Queue.** Work you ask for becomes tasks, each with an owner, a status and a full history. Tasks that need an answer from you are marked **Needs you**.
+**The Queue.** Work you ask for becomes tasks. Each one says in a few plain sentences what is going on, whether you have to do something, and which agent gets your reply. Tasks that wait for you come first, under **Needs you**. The original order, the full history and the settings of a task are one click away.
 
-![The Queue board with Queued, In progress and Blocked columns](docs/images/queue.png)
+![The Queue with Needs you, Working and Waiting for other work](docs/images/queue.png)
 
 **Agents at work.** Open any agent to read its conversation, see its current job and its progress, or send it a message.
 
@@ -89,16 +94,16 @@ The app also runs projects on other computers over SSH, from **Machines**. See [
 
 ## Terminal and advanced use
 
-LM also runs without the app, from the `lm` command and a local web app. The sections below cover the command line, how LM works, accounts, SSH machines, remote access, the iOS app and troubleshooting. Agents work under your approval rules, contracts and role limits, share memory and a durable ledger, and you can reach them from a browser, the terminal, the Mac app or an iPhone, alone or with teammates.
+LM also runs without the app, from the `lm` command and a local web app. You run it from a clone of the code. The sections below cover the command line, how LM works, accounts, SSH machines, remote access, the iOS app and troubleshooting. Agents work under your approval rules, contracts and role limits, share memory and a durable ledger, and you can reach them from a browser, the terminal, the Mac app or an iPhone, alone or with teammates.
 
 ### Requirements
 
 | Need | Details |
 | --- | --- |
 | Host computer | macOS. Linux computers and other Macs can run LM projects as [SSH machines](#ssh-machines) driven from your Mac. |
-| Bun | 1.3 or later |
+| Bun | 1.3 or later. The downloaded app has its own. |
 | Git | Any recent version |
-| Node.js | 22 or later, with npm. Needed for `lm web` and to build the desktop app. A downloaded app doesn't need it. |
+| Node.js | 22 or later, with npm. Needed for `lm web` and to build the desktop app. The downloaded app doesn't need it. |
 | Agent CLIs | Claude Code, the Codex CLI, or both |
 | Subscriptions | A Claude plan that includes Claude Code, a ChatGPT plan that includes Codex, or both. LM runs agents on subscriptions and does not use API keys. |
 
@@ -113,6 +118,8 @@ npm install -g @openai/codex                      # Codex CLI
 Claude Code needs no login of its own. LM gives it the credentials of the Claude account it picks for each turn. Codex can use your existing `codex login`, or accounts you add through LM.
 
 ### Install the command line
+
+The `lm` command runs from a clone of the code:
 
 ```sh
 git clone https://github.com/Second-Axis/loxomi.git loxomi
@@ -169,10 +176,10 @@ The first line appears only when this start creates the team. After `lm factory 
 #### 3. Open the web app
 
 ```sh
-lm web start
+lm web open
 ```
 
-Open http://127.0.0.1:3410. The workspace picker lists every project where you ran `lm agents start`. **Add project** shows how to add another.
+This starts the web app on http://127.0.0.1:3410 and opens it in your browser, signed in as you. Run it once for each browser you use. The workspace picker lists every project where you ran `lm agents start`. **Add project** shows how to add another.
 
 #### 4. Connect your accounts
 
@@ -217,13 +224,15 @@ lm agents stop
 
 **Orchestrator and workers.** The orchestrator owns your requests. It answers questions directly and turns real work into tasks. The host gives each task a worker in a clean conversation, running Claude Code or Codex with their own tools. A worker reports back, and the orchestrator checks the result against your request before it tells you the work is done.
 
-**Task queue.** Each workspace has one shared queue. A task keeps the verbatim request, its owner, status (`queued`, `in_progress`, `blocked`, `in_review`, `done`), notes, results and full history. Tasks survive restarts. See [the task queue](docs/factory-task-queue.md).
+**Task queue.** Each workspace has one shared queue. A task keeps the verbatim request, its owner, status (`queued`, `in_progress`, `blocked`, `in_review`, `done`), notes, results and full history. Tasks survive restarts, and a job that a restart cut off goes on by itself. When jobs stand still, LM tells the orchestrator which ones and what each waits for. See [the task queue](docs/factory-task-queue.md).
 
-**Standing agents and monitors.** The setup agent creates long-lived agents only for responsibilities that last, such as a recurring check or an area of the code that keeps coming back. A monitor wakes an agent on a schedule, from every minute to every 30 days. Monitors take effect on the running host within seconds and need no restart. Every two weeks the setup agent reviews the team. See [the Factory](docs/factory.md), [monitors](docs/monitors.md) and [the team template](templates/software-factory/README.md).
+**Standing agents and monitors.** The setup agent creates long-lived agents only for responsibilities that last, such as a recurring check or an area of the code that keeps coming back. A monitor wakes an agent on a schedule, from every minute to every 30 days. Any agent may set its own, once or repeating, and start something by itself. A task that an agent started says so on the Queue. Settings › Monitors lists every wake-up, and you can pause or remove each one. Monitors take effect on the running host within seconds and need no restart. Every two weeks the setup agent reviews the team. See [the Factory](docs/factory.md), [monitors](docs/monitors.md) and [the team template](templates/software-factory/README.md).
 
-**Approvals and policy.** Agents run Claude Code in its auto mode and Codex with your Codex sandbox and approval settings, so routine work inside a task runs without prompts. When either CLI needs a decision, LM sends it to you as an approval request, and you approve or deny that one action. A force push to `main` always asks. Role limits apply on top: a review-only agent cannot edit files. LM's own shell tool runs in the macOS sandbox with a temporary home and no access to your credentials. `lm config show` prints the approval settings a new host loads. See [permissions](docs/LOXOMI.md#permissions-and-existing-roles).
+**Approvals and policy.** Agents run Claude Code in its auto mode and Codex with your Codex sandbox and approval settings, so routine work inside a task runs without prompts. When either CLI needs a decision, LM sends it to you as an approval request, and you approve or deny that one action. A force push to `main` always asks. An agent's `kill`, `pkill` and `killall` stop only what its own job started, not LM or your other programs. Role limits apply on top: a review-only agent cannot edit files. LM's own shell tool runs in the macOS sandbox with a temporary home and no access to your credentials. `lm config show` prints the approval settings a new host loads. See [permissions](docs/LOXOMI.md#permissions-and-existing-roles).
 
 **Memory and project rules.** Agents save and search memory across sessions. Personal memory lives in `~/.loxomi/memory.db`, and `lm memory list` shows it. Every agent follows the project's `AGENTS.md` and `CLAUDE.md`, whichever CLI it runs on. Skills are folders with a `SKILL.md`: personal ones in `~/.loxomi/skills/`, project ones in `.secondaxis/skills/`.
+
+**Other agents.** Claude Code, Codex or any other MCP client can give LM work. Add a connection in **Settings › Connections** and paste one line into the client. A message from it is a request of the person who made the connection: the Orchestrator plans it, orders the work and sends the result back. A step that needs your permission still comes to you. See [LM's MCP server](docs/mcp-server.md).
 
 **Contracts.** A contract binds terms to a tool: how an email must read, or what a command must never contain. A `sign` contract makes the agent read and restate the terms before the tool unlocks, `inject` delivers the terms at the moment of use, and `verify` checks every call and rejects violations. Personal contracts go in `~/.loxomi/contracts.json` and project contracts in `.secondaxis/contracts.json`. See [the engine reference](docs/LEGACY-ENGINE.md#intent-and-contracts).
 
@@ -252,13 +261,15 @@ lm agents start --tags work         # keep this workspace on accounts tagged "wo
 
 Without a tag filter, any connected account can receive a workspace's conversation and project data. Use tags to keep sensitive work within one group of accounts.
 
-**Teammates.** In **Settings › Teammates** an owner or admin adds a member and gives them a one-time enrollment code. Work a member starts runs only on that member's own subscriptions, and only when the owner sets the Factory's capacity to `team`. Your accounts are never lent to anyone. See [Factory team capacity](docs/factory-team.md).
+**Teammates.** Teammates join a project's agent chats and Queue under their own name. Each of them has an Orchestrator chat of their own. In **Settings › Teammates** an owner or admin chooses **Add teammate** and gets one message to send, with the download link and a one-time code. The teammate pastes it into LM.app under **Join a Team…** and signs in with Google. Work a member starts runs only when the owner sets the Factory's capacity to `team`. It runs on that member's own subscriptions first, then on accounts that someone shares with the team. **Share with the team** is a switch on each of your accounts in **Settings › Accounts**. It is off until you turn it on, and teammates' work then uses up that account's limits. They get the model and nothing else: not your settings, MCP servers, files or connectors. 
+
+Invite only people you trust with the project. Agents that work for a teammate run commands and edit files in the project itself, on your Mac. They reach all of its code, with files that Git ignores, such as `.env`. LM's sandbox closes the rest of your home folder to them: your other projects, SSH keys and logins. It can't hide keys that other programs on your Mac hold in their environment. They commit, and push work branches and `dev`, without asking. A push to `main` or the default branch, a forced push, a tag and deleting a remote branch each wait for your yes. See [where a member's work happens](docs/factory-team.md#where-a-members-work-happens).
 
 **Claude Code updates.** A running host runs `claude update` a minute after it starts and every 6 hours, when Claude Code was installed with the native installer. To opt out, add `"env": {"DISABLE_AUTOUPDATER": "1"}` to `~/.claude/settings.json`.
 
 ### Desktop app
 
-LM.app shows the web app in native macOS windows, with recent projects, a Machines area and a menu bar. [Install the app](#install-the-app) covers the download and the build. The build is for Apple silicon, signed ad hoc and not notarized. An app you build runs LM from the checkout it was built from, and a downloaded app runs the one you choose in its Settings. Quitting the app leaves your hosts running. See [the desktop app](apps/desktop/README.md).
+LM.app shows the web app in native macOS windows, with recent projects, a Machines area and a menu bar. With **Join a Team…** a teammate works in your project from LM.app on their own Mac ([how](docs/factory-team.md#joining-from-lmapp)). [Install the app](#install-the-app) covers the download and the build. The build is for Apple silicon, signed ad hoc and not notarized. A downloaded app runs the LM built into it, or a checkout you choose in its Settings. An app you build with `--package` runs LM from the checkout it was built from. Quitting the app leaves your hosts running. See [the desktop app](apps/desktop/README.md).
 
 ### SSH machines
 
@@ -276,9 +287,9 @@ LM always verifies host keys and never saves passwords. The desktop app runs the
 
 ### Remote access
 
-Remote access lets you and invited teammates reach a Mac's LM from a phone or another computer. Your Mac makes an outbound connection to a small relay you run, and a static hosted page talks to that relay. People sign in with Google Workspace accounts on your domain, and teammates pair once with an enrollment code. The local web app stays on loopback, and the owner's token never leaves the Mac.
+Remote access lets you and invited teammates reach a Mac's LM from a phone or another computer. Your Mac makes an outbound connection to a small relay you run, and a static hosted page talks to that relay. People sign in with Google, with accounts of your Workspace domain or only those you invited, and teammates join once with a one-time code. The local web app stays on loopback, and the owner's token never leaves the Mac.
 
-You deploy the relay and the hosted page yourself, at addresses such as `https://relay.<your-domain>`. Then turn it on in **Settings › Remote access**. See [remote access](docs/REMOTE-HOSTING.md) for the parameters, security properties and deployment steps.
+You deploy the relay and the hosted page yourself, at addresses such as `https://relay.<your-domain>`. Then turn it on in **Settings › Remote access**. Or run both on this machine with `lm remote local start`. See [remote access](docs/REMOTE-HOSTING.md) for the parameters, security properties and deployment steps.
 
 ### iOS app
 
@@ -302,7 +313,9 @@ Run these from the project folder.
 | `lm agents stop` | Interrupt all work and stop the host |
 | `lm agents list` | Agents, wake modes and state |
 | `lm agents status` | Full status as JSON, including task counts |
+| `lm web open` | Start the web app if needed and open it in your browser, signed in. `--print` prints a one-time address instead |
 | `lm web start` / `status` / `stop` | The web app on http://127.0.0.1:3410 |
+| `lm web sign-out` | Sign out every browser on this Mac |
 | `lm send orchestrator "…"` | Send a request without attaching |
 | `lm attach orchestrator` | Join the orchestrator's conversation in the terminal |
 | `lm agents prompt NAME` | Show or change one agent's instructions |
@@ -322,8 +335,9 @@ Run these from the project folder.
 | --- | --- |
 | `No matching subscription available` | Connect an account in **Settings › Accounts**, then check `lm accounts list`. If you have only one provider, make sure the team uses its models (`lm factory inspect`, see [step 1](#1-choose-models-optional)). |
 | The setup task is blocked with "Waiting for an account" | No account the setup agent can run on is connected yet. Connect one in **Settings › Accounts**. The task starts by itself. |
-| The setup task is blocked with "Initial delivery failed" | Its first turn failed. Open the setup agent's conversation to see why, fix it, then open **Queue**, select the task and choose **Retry task**. |
+| The setup task is blocked with "Initial delivery failed" | Its first turn failed. Open the setup agent's conversation to see why, fix it, then open **Queue**, select the task and choose **Retry**. |
 | `lm web start` says the Factory UI dependencies are missing | Run `npm ci --workspaces=false` in `apps/factory-ui` of your LM checkout. |
+| The page says "To use LM in this browser, run lm web open in a terminal on this Mac." | This browser isn't signed in. Run `lm web open`. For a browser that isn't your default one, run `lm web open --print` and open the address there within 2 minutes. |
 | `lm web start` says another process listens on port 3410 | The web app always uses port 3410. Stop the other program and try again. LM never stops a process it did not start. |
 | `Host did not become ready` | Run `lm serve --agents` in the project folder to see the host's output in the foreground. |
 | The host still runs old code after you pull | Run `lm agents stop && lm agents start`. A running host keeps the code it started with. |
@@ -339,6 +353,7 @@ LM keeps its state in `~/.loxomi`: accounts, the ledger, each workspace's agents
 | [docs/factory-task-queue.md](docs/factory-task-queue.md) | The shared task queue and its HTTP API |
 | [docs/factory-team.md](docs/factory-team.md) | Teammates, roles and subscription capacity |
 | [docs/monitors.md](docs/monitors.md) | Scheduled agent wakeups |
+| [docs/mcp-server.md](docs/mcp-server.md) | LM's MCP server: how Claude Code, Codex and other agents give LM work |
 | [templates/software-factory/README.md](templates/software-factory/README.md) | The starting team and how to customize it |
 | [docs/REMOTE-MACHINES.md](docs/REMOTE-MACHINES.md) | SSH machines |
 | [docs/REMOTE-HOSTING.md](docs/REMOTE-HOSTING.md) | Remote access: relay, hosted page and connector |
@@ -349,6 +364,7 @@ LM keeps its state in `~/.loxomi`: accounts, the ledger, each workspace's agents
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture |
 | [docs/TESTING.md](docs/TESTING.md) | Test architecture. Run the suite with `bun test packages` and `bun run typecheck`. |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Working on LM: running every test suite, the prerequisites some tests need, and the fixed ports |
+| [docs/RELEASING.md](docs/RELEASING.md) | Releasing LM: the public commit, the tag, the Mac app and the npm package |
 
 ## License
 

@@ -19,12 +19,15 @@ async function test(name: string, check: () => Promise<void>) { await check(); c
 type Item = { handle: string; email: string; workspace: string; at: number; expiresAt: number; check?: string };
 type State = { connector: { enabled: boolean; state: string; detail?: string }; binding: null | { email: string; approvedAt: number; expiresAt: number };
   pending: Item[] };
+type Relay = { on: boolean; publicUrl: string; host: string; port: number; googleClientId: string; workspaceDomain: string; ownerEmail: string };
+const NO_RELAY: Relay = { on: false, publicUrl: "", host: "127.0.0.1", port: 8787, googleClientId: "", workspaceDomain: "", ownerEmail: "" };
 type Fail = { status: number; code?: string; error: string };
 const server = {
   state: null as unknown as State,
   calls: [] as Record<string, unknown>[],
   fail: {} as Record<string, Fail | undefined>,
   gate: null as Promise<void> | null,
+  relay: NO_RELAY,
   onSet: (enabled: boolean) => { server.state.connector = { enabled, state: enabled ? "connected" : "off" }; },
   onApprove: (body: Record<string, unknown>) => {
     const item = server.state.pending.find(p => p.handle === body.handle)!;
@@ -38,19 +41,25 @@ const item = (n: number, extra: Partial<Item> = {}): Item => ({ handle: "h_" + n
   at: NOW - n * 120_000, expiresAt: NOW + 9 * 60_000, ...extra });
 function reset(state: Partial<State> = {}) {
   server.state = { connector: { enabled: false, state: "off" }, binding: null, pending: [], ...state };
-  server.calls = []; server.fail = {}; server.gate = null;
+  server.calls = []; server.fail = {}; server.gate = null; server.relay = NO_RELAY;
 }
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (_url: string, init: RequestInit) => {
   const body = JSON.parse(String(init.body)) as Record<string, unknown>;
   server.calls.push(body);
   const op = body.op as string;
-  if (op !== "remote-connector" && op !== "remote-owner" && server.gate) await server.gate;
+  if (op !== "remote-connector" && op !== "remote-owner" && op !== "remote-local" && server.gate) await server.gate;
   const fail = server.fail[op];
   if (fail) return new Response(JSON.stringify({ error: fail.error, ...(fail.code ? { code: fail.code } : {}) }), { status: fail.status, headers: { "content-type": "application/json" } });
   const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
   if (op === "remote-connector") return json(server.state.connector);
   if (op === "remote-owner") return json({ binding: server.state.binding, pending: server.state.pending });
+  if (op === "remote-local") return json(server.relay);
+  if (op === "remote-local-set") {
+    const { op: _op, project: _project, enabled, ...settings } = body;
+    server.relay = { ...server.relay, ...settings, on: enabled as boolean };
+    return json(server.relay);
+  }
   if (op === "remote-connector-set") { server.onSet(body.enabled as boolean); return json(server.state.connector); }
   if (op === "remote-owner-approve") return json(server.onApprove(body));
   if (op === "remote-owner-revoke") { server.state.binding = null; return json({ binding: null }); }
@@ -294,6 +303,80 @@ await test("first run: fresh config, turn on, connected, a request appears, appr
   assert.ok(boundLine(m.host));
   assert.match(boundLine(m.host)!.textContent ?? "", /^owner0@example\.test can use this Mac's chats from the website until /);
   assert.equal(document.activeElement, boundLine(m.host));
+  await m.unmount();
+});
+
+const relayPart = (scope: ParentNode) => scope.querySelector<HTMLElement>('[data-remote="relay"]')!;
+const input = (scope: ParentNode, name: string) => scope.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+async function type(scope: ParentNode, name: string, value: string) {
+  const el = input(scope, name)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function submit(scope: ParentNode) {
+  await act(async () => { scope.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  await settle();
+}
+
+await test("relay on this Mac: the first turn-on opens the form, focus on the address; Start sends the owner's values; the port and Google origin show", async () => {
+  reset();
+  const m = await mount(10_000);
+  const part = relayPart(m.host);
+  assert.equal(sw(part).getAttribute("aria-checked"), "false");
+  assert.equal(part.querySelector(`label[for="${sw(part).id}"]`)?.textContent, "Run the relay on this Mac");
+  await click(sw(part));
+  assert.equal(sent("remote-local-set").length, 0, "nothing is sent before there are settings");
+  assert.equal(document.activeElement, input(part, "publicUrl"));
+  await type(part, "publicUrl", "https://lm.example.test");
+  await type(part, "googleClientId", "1234-x.apps.googleusercontent.com");
+  assert.ok(input(part, "ownerEmail"), "without a domain it asks for the owner's account");
+  await type(part, "ownerEmail", "owner@example.com");
+  await submit(part);
+  assert.deepEqual(sent("remote-local-set"), [{ op: "remote-local-set", project: "alpha", enabled: true, publicUrl: "https://lm.example.test",
+    host: "127.0.0.1", port: 8787, googleClientId: "1234-x.apps.googleusercontent.com", workspaceDomain: "", ownerEmail: "owner@example.com" }]);
+  assert.equal(part.querySelector("form"), null, "the form closes");
+  assert.equal(sw(part).getAttribute("aria-checked"), "true");
+  const text = part.querySelector("[data-remote=relay-details]")?.textContent ?? "";
+  for (const shown of ["https://lm.example.test", "http://127.0.0.1:8787", "Authorized JavaScript origins", "owner@example.com and your teammates"]) assert.ok(text.includes(shown), shown);
+  // Off, then on again: the saved settings start it at once.
+  await click(sw(part));
+  assert.deepEqual(sent("remote-local-set")[1], { op: "remote-local-set", project: "alpha", enabled: false });
+  assert.equal(part.querySelector("[data-remote=relay-details]"), null);
+  await click(sw(part));
+  assert.equal(sent("remote-local-set").length, 3);
+  assert.equal(part.querySelector("form"), null);
+  await m.unmount();
+});
+
+await test("relay on this Mac: a domain hides the owner's account; a refusal keeps the form and its input; Cancel closes it", async () => {
+  reset();
+  const m = await mount(10_000);
+  const part = relayPart(m.host);
+  await click(sw(part));
+  await type(part, "publicUrl", "https://lm.example.test/app");
+  await type(part, "googleClientId", "1234-x.apps.googleusercontent.com");
+  await type(part, "workspaceDomain", "example.test");
+  assert.equal(input(part, "ownerEmail"), null);
+  server.fail["remote-local-set"] = { status: 503, error: "The public URL must be an https address without a path, such as https://lm.example.com" };
+  await submit(part);
+  assert.match(part.querySelector('[role="alert"]')?.textContent ?? "", /https address without a path/);
+  assert.equal(input(part, "publicUrl")?.value, "https://lm.example.test/app", "the input is kept");
+  await click(buttons(part, "Cancel")[0]);
+  assert.equal(part.querySelector("form"), null);
+  assert.equal(part.querySelector('[role="alert"]'), null);
+  assert.equal(sw(part).getAttribute("aria-checked"), "false");
+  await m.unmount();
+});
+
+await test("relay on this Mac: an LM without the op shows the rest as before", async () => {
+  reset();
+  server.fail["remote-local"] = { status: 400, error: "Unknown operation." };
+  const m = await mount(10_000);
+  assert.equal(relayPart(m.host), null);
+  assert.equal(stateLine(m.host).textContent, "Remote access is off.");
+  assert.equal(m.host.querySelector('[role="alert"]'), null);
   await m.unmount();
 });
 

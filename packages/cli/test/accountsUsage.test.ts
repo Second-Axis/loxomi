@@ -80,6 +80,8 @@ function world(dirs?: { root: string; team: string }) {
   const host = new HostAccountsSource(accounts, { accounts: async () => list }, codex, {
     now, hasSecret: async () => true, cwd: root, env: {}, claudeLogin: async () => true,
   });
+  // Which login codex-local holds would come from this Mac's own ~/.codex.
+  host.loginOf = (key) => ({ id: key });
   const member = new FakeCodex();
   const store = new TeamStore(team, FACTORY, owner, { keys: fakeKeys(), host, now, codex: member, refreshWait: 50 });
   cleanup.push(() => store.close());

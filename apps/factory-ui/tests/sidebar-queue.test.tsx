@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import Navigation from "../app/navigation";
-import { SidebarDirectory, QueueTab, viewAfter, type View } from "../app/sidebar-queue";
+import { MessageBoardTab, SidebarDirectory, QueueTab, viewAfter, type View } from "../app/sidebar-queue";
 import { UIProvider } from "../app/ui";
 
 const render = (children:React.ReactNode) => renderToStaticMarkup(<UIProvider>{children}</UIProvider>);
@@ -20,6 +20,12 @@ assert.equal(sidebar.match(/>Queue</g)?.length, 1);
 assert.doesNotMatch(sidebar, />Tasks</);
 console.log("PASS Queue is one entry directly above the agent directory");
 
+// Task 350: the message board follows Queue, and only where the host has one.
+assert.doesNotMatch(sidebar, /Message board/);
+const withBoard = render(<SidebarDirectory view="chat" openTasks={() => {}} openBoard={() => {}}><Navigation {...(nav as object)}/></SidebarDirectory>);
+assert.ok(withBoard.indexOf(">Queue<") < withBoard.indexOf(">Message board<") && withBoard.indexOf(">Message board<") < withBoard.indexOf("Filter agents and sessions"));
+console.log("PASS the message board sits under Queue, only when the host offers it");
+
 // Agent rows show just the name: no icon before the label (Aakash #458).
 const agents = render(<Navigation {...({ ...(nav as object), data:{ workers:["orchestrator", "ci-agent", "builder"].map((name, i) =>
   ({ agentId:"a" + i, name, description:"", status:"idle", queued:0, interrupted:0 })), sessions:[] } } as never)}/>);
@@ -35,8 +41,17 @@ console.log("PASS agent rows show only the agent name, with no icon before it");
 // Current-state indication.
 const tab = (view:View) => render(<QueueTab view={view} open={() => {}}/>).match(/<button\b[^>]*>/)![0];
 assert.match(tab("tasks"), /aria-current="page"/);
-for (const v of ["chat", "settings"] as View[]) assert.doesNotMatch(tab(v), /aria-current/);
+for (const v of ["chat", "settings", "board"] as View[]) assert.doesNotMatch(tab(v), /aria-current/);
+assert.match(render(<MessageBoardTab view="board" open={() => {}}/>), /aria-current="page"/);
+assert.doesNotMatch(render(<MessageBoardTab view="tasks" open={() => {}}/>), /aria-current/);
 console.log("PASS the Queue entry marks itself current only while the queue is open");
+
+// Task 391: the entry counts the tasks that need the owner, and has no number when there are none.
+const entry = (needsYou?:number) => render(<QueueTab view="chat" open={() => {}} needsYou={needsYou}/>).replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, "");
+assert.equal(entry(1), "Queue1 task needs you");
+assert.equal(entry(3), "Queue3 tasks need you");
+for (const none of [0, undefined]) assert.equal(entry(none), "Queue");
+console.log("PASS the Queue entry shows how many tasks need the owner, and no number for none");
 
 // Open, close and back behaviour.
 assert.equal(viewAfter.open("tasks"), "tasks");
@@ -50,12 +65,13 @@ console.log("PASS opening the Queue replaces the view; closing it or selecting a
 const page = readFileSync(join(import.meta.dir, "../app/page.tsx"), "utf8");
 const at = (s:string) => { const i = page.indexOf(s); assert.ok(i >= 0, "page.tsx is missing " + s); return i; };
 assert.ok(at('aria-label="Add project"') < at("<SidebarDirectory") && at("<SidebarDirectory") < at("<Navigation "));
-assert.ok(at("<SidebarDirectory") < at("onClick={openSettings}"), "Settings stays below the directory");
+assert.ok(at("<SidebarDirectory") < at("onClick={() => openSettings()}"), "Settings stays below the directory");
 assert.equal(page.match(/openTasks=\{openTasks\}/g)?.length, 1, "one entry point");
 assert.equal(page.match(/viewAfter\.open\("tasks"\)/g)?.length, 1, "one way to open the queue");
 assert.doesNotMatch(page, /> ?Queue<\/Button>|queueLink|Tasks<|Close tasks/);
-assert.match(page, /<h1>Queue<\/h1>/);
-assert.match(page, /aria-label="Close queue"[^>]*onClick=\{\(\) => setView\(viewAfter\.close\(\)\)\}/);
+assert.match(page, /<h1[^>]*><Icon name="queue"\/>Queue<\/h1>/);
+assert.match(page, /aria-label="Close queue"[^>]*onClick=\{closeView\}/);
+assert.match(page, /const closeView = \(\) => \{ setView\(viewAfter\.close\(\)\);/);
 assert.match(page, /const openTasks = \(\) => \{\s*if \(navOpen\) closeDrawer\(\);\s*setDetails\(false\);\s*setView\(viewAfter\.open\("tasks"\)\);/);
 assert.match(page, /current=\{view === "chat" \? current\?\.sessionId : undefined\}/);
 assert.match(page, /panelOpen = !!\(details && current && view === "chat"\)/);

@@ -7,6 +7,10 @@ import { signinNeededMessage } from "./claudeSignin/source";
 
 /** Routing cooldown when the provider gave no reset time. Never shown. */
 const FALLBACK_MS = 300_000;
+/** How long a warning or refusal without a reset time counts as a sign that a limit is near: the plans' short window. */
+const NEAR_MS = 5 * 3600_000;
+/** From this many percent on a limit is near. A warning without a figure is recorded as this much (claude.ts). */
+const NEAR = 90;
 
 /**
  * Whether an unmeasured signal leaves the stored entry for its kind exactly as
@@ -29,9 +33,10 @@ function keepsMeasurement(prior: unknown, limits: Limits, now: number) {
 }
 
 /** Every connected account a host with this routing can run turns on: setup tokens, Codex accounts, Claude
- *  sign-ins and the existing Codex login, kept by --mode, --account and --tags as turns are. Quota does not count. */
-export async function runnableAccounts(store: Accounts, route: Routing, includeLocal = true): Promise<Account[]> {
-  const list = await new Subscriptions(store, includeLocal).accounts();
+ *  sign-ins and the existing Codex login, kept by --mode, --account and --tags as turns are. Quota does not count.
+ *  `more` is what the owner connected in Settings for one Factory (TeamStore.subscriptionAccounts). */
+export async function runnableAccounts(store: Accounts, route: Routing, includeLocal = true, more: readonly Account[] = []): Promise<Account[]> {
+  const list = [...await new Subscriptions(store, includeLocal).accounts(), ...more];
   return candidates(list, { accounts: async () => list, limits: () => undefined, record() {} }, route);
 }
 
@@ -102,6 +107,37 @@ export class Subscriptions implements Pool {
       }
     }
     return used === undefined ? undefined : { ...state, used, resetsAt };
+  }
+  /** How much of its fullest open plan window this account has used, in percent, or undefined when nobody measured it.
+   *  Unlike limits(), which reads "allowed" as room for one more turn, this never turns a missing figure into a 0. */
+  measured(account: Account, limits = this.limits(account.name)): number | undefined {
+    const now = this.now(), figures: number[] = [];
+    const window = (used: unknown, resetsAt: unknown) => { if (typeof used === "number" && (typeof resetsAt !== "number" || resetsAt > now)) figures.push(used); };
+    if (account.provider === "claude")
+      for (const w of this.store.signins.store?.usage.view(account.name).windows ?? []) window(w.usedPercent, w.resetsAt);
+    const state = limits as (Limits & { windows?: Record<string, { used?: unknown; resetsAt?: unknown } | null> }) | undefined;
+    // Codex reports a figure with every signal. Claude Code often says only that a turn may go on.
+    if (state && account.provider === "codex") window(state.used, state.resetsAt);
+    for (const w of Object.values(state?.windows ?? {})) if (w) window(w.used, w.resetsAt ?? now);
+    if (!figures.length) return;
+    return Math.max(...figures, state?.used ?? 0);
+  }
+  /** Whether this account refused a turn or warned about a limit that has not reset yet. For an account that nobody measured
+   *  that is all LM knows. `elsewhere`: the record of an account that is not kept here. */
+  near(name: string, elsewhere?: Limits): "refused" | "warned" | undefined {
+    const now = this.now(), state = existsSync(this.path(name)) ? JSON.parse(readFileSync(this.path(name), "utf8")) : undefined;
+    type Signal = { used?: unknown; resetsAt?: unknown; observedAt?: unknown; limited?: unknown; status?: unknown };
+    // Each window on its own: routing drops a warning without a figure once another window reports.
+    const open = ((state ? [state, ...Object.values(state.windows ?? {})] : [elsewhere]) as (Signal | null | undefined)[]).filter((s): s is Signal => {
+      if (!s || typeof s !== "object") return false;
+      const at = typeof s.observedAt === "number" ? s.observedAt : undefined, reset = typeof s.resetsAt === "number" ? s.resetsAt : undefined;
+      // A reset time that is only the routing cooldown says nothing about the limit.
+      const until = at !== undefined && (reset === undefined || reset - at <= FALLBACK_MS) ? at + NEAR_MS : reset;
+      return until !== undefined && until > now;
+    });
+    const used = (s: Signal) => typeof s.used === "number" ? s.used : 0;
+    if (open.some((s) => s.limited === true || s.status === "rejected" || used(s) >= 100)) return "refused";
+    return open.some((s) => s.status === "allowed_warning" || used(s) >= NEAR) ? "warned" : undefined;
   }
   /**
    * The top-level fields hold the latest signal, with a 5-minute cooldown when

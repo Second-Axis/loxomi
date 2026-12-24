@@ -15,6 +15,11 @@ final class ProjectModel {
     var board: Board?
     var closed: [TaskSummary] = []
     var boardError: String?
+    /// Questions agents have open for the owner, oldest first, as of the last read.
+    private var ownerAsks: [OwnerAsk] = []
+    /// Answers on their way, and the questions answered from this device: hidden at once, whatever the last read says.
+    var answering = Set<String>()
+    private var answered = Set<String>()
     /// Decisions in flight and their outcomes, by approval id.
     var deciding = Set<String>()
     /// Approvals decided from this device, newest last: kept so the owner sees the outcome.
@@ -22,13 +27,41 @@ final class ProjectModel {
     struct Decision: Sendable { var action: String; var worker: String; var outcome: String; var at: Date }
     var notice: String?
 
-    /// Settings › Accounts: the Factory's team answer.
+    /// Settings › Accounts: the Factory's team answer. The last one stays shown when a refresh fails.
     var team: TeamAnswer?
     var teamError: String?
     /// Sign in with Claude can't run through this connection (the host's or relay's sentence): Accounts stops offering it.
     var signinUnavailable: String?
-    /// Claude sign-ins added from this device while the project is open, newest last. The Mac lists them all.
-    var signedIn: [ClaudeSignin] = []
+    /// The host still calls a check running after this screen followed it for a while.
+    var teamStalled = false
+
+    /// The names of the agents' chats, by agent id, for links in agents' text.
+    var chatNames: [String: String] {
+        Dictionary((directory?.workers ?? []).map { ($0.agentId, $0.title) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// What people call each agent, by its worker id, for places that know only the id. An older host has no names.
+    var agentNames: [String: String] {
+        var names = board?.names ?? [:]
+        for w in directory?.workers ?? [] { names[w.name] = w.label }
+        return names
+    }
+
+    /// The agents' message board, once the host has answered for one. An older host or relay has none, and then the app
+    /// shows no entry for it.
+    private(set) var messageBoard: MessageBoardModel?
+
+    /// Asks for the board until there is one: again each minute, so an updated host's board appears.
+    func findMessageBoard() async {
+        while messageBoard == nil, !Task.isCancelled {
+            if factory == nil { factory = try? await client.factories(ref).first }
+            if let factory, case .found? = try? await client.posts(ref, factory: factory.id, sort: .new, topic: nil, before: nil, limit: 1) {
+                messageBoard = MessageBoardModel(project: self, factory: factory.id)
+                return
+            }
+            try? await Task.sleep(for: .seconds(60))
+        }
+    }
 
     private var poller: Task<Void, Never>?
 
@@ -53,6 +86,17 @@ final class ProjectModel {
     }
 
     func stop() { poller?.cancel(); poller = nil }
+
+    private var watching = 0
+    /// Keeps the project fresh as long as one of its screens shows it: `.task { await model.watch() }`. A screen that slides
+    /// over another starts before the other one goes, so the last to go stops it.
+    func watch() async {
+        watching += 1
+        start()
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        watching -= 1
+        if watching == 0 { stop() }
+    }
 
     func refresh() async {
         await refreshDirectory()
@@ -82,6 +126,41 @@ final class ProjectModel {
         catch { boardError = message(error) }
     }
 
+    /// Only the owner may edit the board, so a teammate's board has no Needs you group.
+    var needsYou: [TaskSummary] { BoardModel.needsYou(board?.tasks ?? [], owner: board?.canEdit ?? false) }
+
+    var openAsks: [OwnerAsk] { ownerAsks.filter { !answered.contains($0.id) } }
+    /// The question open on a task, until it is answered here.
+    func openAsk(_ t: TaskSummary) -> OwnerAsk? { t.ownerAsk.flatMap { answered.contains($0.id) ? nil : $0 } }
+
+    func refreshAsks() async {
+        if factory == nil { factory = try? await client.factories(ref).first }
+        // A failed read keeps the last answer. The next one follows in seconds.
+        guard let factory, let read = try? await client.asks(ref, factory: factory.id) else { return }
+        ownerAsks = read
+    }
+
+    /// closed: it was answered elsewhere or taken back before. failed: the question is still open.
+    enum AnswerOutcome: Equatable { case sent, closed(String), failed(String) }
+
+    /// Sends the owner's answer, once however often it is pressed.
+    func answer(_ ask: OwnerAsk, _ answer: OwnerAnswer) async -> AnswerOutcome {
+        guard let factory else { return .failed("This project has no Factory queue.") }
+        guard !answering.contains(ask.id), !answered.contains(ask.id) else { return .sent }
+        var outcome = AnswerOutcome.sent
+        answering.insert(ask.id)
+        defer { answering.remove(ask.id) }
+        do {
+            try await client.answer(ref, factory: factory.id, ask: ask, answer)
+        } catch let e as LMError where e.code == "ask_closed" {
+            outcome = .closed(e.message)
+        } catch { return .failed(message(error)) }
+        answered.insert(ask.id)
+        await refreshAsks()
+        await refreshBoard()
+        return outcome
+    }
+
     func refreshTeam() async {
         do {
             if factory == nil { factory = try await client.factories(ref).first }
@@ -92,11 +171,24 @@ final class ProjectModel {
         catch { teamError = message(error) }
     }
 
+    /// Keeps Accounts current while it shows: every 2 s while the host checks an account's usage (15 times at most, as
+    /// on the Mac), otherwise every 15 s. Every read is passive, so none of them starts a check.
+    func followTeam() async {
+        var follows = 0
+        while !Task.isCancelled {
+            await refreshTeam()
+            let checking = if case .ok(_, let accounts?) = team { accounts.contains(where: \.checking) } else { false }
+            follows = checking ? follows + 1 : 0
+            teamStalled = follows > 15
+            try? await Task.sleep(for: .seconds(checking && !teamStalled ? 2 : 15))
+        }
+    }
+
     /// A new Sign in with Claude for this project's Factory, or nil before the Factory is known.
     func signinFlow() -> SigninFlow? {
         guard let factory else { return nil }
         return SigninFlow(api: ClientSigninAPI(client: client, project: ref, factory: factory.id),
-                          onSignedIn: { [weak self] s in self?.signedIn.append(s) },
+                          onSignedIn: { [weak self] _ in Task { await self?.refreshTeam() } },
                           onUnavailable: { [weak self] text in self?.signinUnavailable = text })
     }
 
@@ -116,9 +208,9 @@ final class ProjectModel {
         defer { deciding.remove(a.id) }
         do {
             let r = try await client.decide(ref, approval: a.id, approved: approved)
-            decided[a.id] = Decision(action: a.headline, worker: a.worker, outcome: r == "approved" ? "Approved" : "Denied", at: .now)
+            decided[a.id] = Decision(action: String(a.heading.characters), worker: a.worker, outcome: r == "approved" ? "Approved" : "Denied", at: .now)
         } catch let e as LMError where e.isSettled {
-            decided[a.id] = Decision(action: a.headline, worker: a.worker, outcome: e.message, at: .now)
+            decided[a.id] = Decision(action: String(a.heading.characters), worker: a.worker, outcome: e.message, at: .now)
         } catch {
             notice = message(error) + " Check the request before trying again."
         }

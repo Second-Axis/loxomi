@@ -7,6 +7,9 @@ import { workerAccess, workspaceId } from "./agentStore";
 import { label, engine, tags, hostSettings } from "./accounts";
 import type { Engine } from "@secondaxis/core";
 
+/** A workspace keeps the same local webhook URL across restarts. */
+export const hostPort = (workspace: string) => 20000 + (parseInt(workspace.slice(0, 8), 16) % 25000);
+
 export function hostArgs(args: string[], cwd = process.cwd()) {
   const forwarded: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -50,8 +53,7 @@ export function hostArgs(args: string[], cwd = process.cwd()) {
     }
     forwarded.push(arg, value);
   }
-  // A workspace keeps the same local webhook URL across restarts.
-  const port = 20000 + (parseInt(workspaceId(cwd).slice(0, 8), 16) % 25000);
+  const port = hostPort(workspaceId(cwd));
   return [
     process.execPath,
     "--no-env-file",

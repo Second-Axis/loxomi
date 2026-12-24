@@ -1,9 +1,9 @@
 import { expect, test, describe } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Accounts, childEnv, label, tags } from "../src/accounts";
-import { gate, selection } from "../src/engines";
+import { gate, planUsage, selection } from "../src/engines";
 import { Subscriptions } from "../src/subscriptions";
 import { claudeEventQuota, claudeQuota } from "../src/claude";
 import { codexQuota } from "../src/codex";
@@ -80,6 +80,129 @@ describe("private accounts", () => {
     expect(new Subscriptions(store, false).limits("a")?.used).toBe(100);
     pool.record("a", { used: 55, resetsAt: 1 });
     expect(pool.limits("a")).toBeUndefined();
+  });
+  test("how much of the plan is used counts only what a provider reported, for the account the next turn would run on (task 704)", async () => {
+    const store = new Accounts(temp(), keys()), pool = new Subscriptions(store, false), owner = { kind: "user" as const, id: "owner", name: "owner" };
+    const used = async (team?: Parameters<typeof planUsage>[2]) => (await planUsage(owner, { model: "auto" }, team, store))?.used;
+    const report = (name: string, info: object) => pool.record(name, claudeEventQuota({ type: "rate_limit_event", rate_limit_info: info } as Parameters<typeof claudeEventQuota>[0])!);
+    const later = Math.floor(Date.now() / 1000) + 3600;
+    await store.add({ name: "one", tags: [], provider: "claude" }, sample);
+    expect(await used()).toBeUndefined();
+    // "You may go on" is no figure. Routing reads it as 0.
+    report("one", { status: "allowed", rateLimitType: "five_hour", resetsAt: later });
+    expect(pool.limits("one")?.used).toBe(0);
+    expect(await used()).toBeUndefined();
+    report("one", { status: "allowed", rateLimitType: "five_hour", utilization: 0.12, resetsAt: later });
+    expect(await used()).toBe(12);
+    // The fullest window counts, whichever was reported last.
+    report("one", { status: "allowed", rateLimitType: "seven_day", utilization: 0.63, resetsAt: later });
+    report("one", { status: "allowed", rateLimitType: "five_hour", utilization: 0.2, resetsAt: later });
+    expect(await used()).toBe(63);
+    // An account that a teammate shares is never spent on this, however empty it is.
+    const lent = { pool: (p: Subscriptions) => ({ accounts: async () => (await p.accounts()).map((a) => ({ ...a, lent: true })), limits: (n: string) => p.limits(n), record() {} }) };
+    expect(await planUsage(owner, { model: "auto" }, lent as unknown as Parameters<typeof planUsage>[2], store)).toBeUndefined();
+    // Codex reports a figure each time, until its window resets.
+    const codex = { provider: "codex" as const, name: "two", tags: [] };
+    pool.record("two", { used: 30, resetsAt: Date.now() + 60_000 });
+    expect(pool.measured(codex)).toBe(30);
+    pool.record("two", { used: 30, resetsAt: Date.now() - 1 });
+    expect(pool.measured(codex)).toBeUndefined();
+  });
+  describe("what LM knows about an account whose usage it can't read (task 1037)", () => {
+    const H = 3600_000, owner = { kind: "user" as const, id: "owner", name: "owner" };
+    /** The accounts of one computer. Codex's own login on this one stays out of it. */
+    const world = async (...names: string[]) => {
+      const store = new Accounts(temp(), keys());
+      store.ignore("codex-local");
+      for (const name of names) await store.add({ name, tags: [], provider: "claude" }, sample);
+      const pool = (ago = 0) => new Subscriptions(store, false, () => Date.now() - ago);
+      return { store, pool, know: (next: Partial<Parameters<typeof planUsage>[1]> = {}, team?: Parameters<typeof planUsage>[2]) => planUsage(owner, { model: "auto", ...next }, team, store),
+        /** What Claude Code said `ago` ms ago. `left`: how long after now the window resets. */
+        said: (name: string, status: string, o: { kind?: string; left?: number; ago?: number; utilization?: number } = {}) =>
+          pool(o.ago).record(name, claudeQuota({ status, rateLimitType: o.kind ?? "five_hour", ...(o.left === undefined ? {} : { resetsAt: (Date.now() + o.left) / 1000 }), ...(o.utilization === undefined ? {} : { utilization: o.utilization }) })) };
+    };
+    const clear = { kind: "Claude", near: undefined }, warned = { kind: "Claude", near: "warned" as const }, refused = { kind: "Claude", near: "refused" as const };
+
+    test("a setup token: nothing yet, allowed, warned, refused", async () => {
+      const { said, know } = await world("one");
+      expect(await know()).toEqual(clear);
+      said("one", "allowed", { left: H });
+      expect(await know()).toEqual(clear);
+      said("one", "allowed_warning", { left: H });
+      expect(await know()).toEqual(warned);
+      // Another window is fine. The warning still stands, although routing reads this account as empty again.
+      said("one", "allowed", { kind: "seven_day", left: 90 * H });
+      expect(await know()).toEqual(warned);
+      said("one", "allowed", { left: 5 * H });
+      expect(await know()).toEqual(clear);
+      // The only account refuses: no turn can run at all.
+      said("one", "rejected", { left: H });
+      expect(await know()).toBeUndefined();
+    });
+    test("a warning ends with its window, or after 5 hours when Claude Code named no reset", async () => {
+      const { said, know } = await world("one");
+      said("one", "allowed_warning", { left: -1000, ago: 2 * H });
+      expect(await know()).toEqual(clear);
+      said("one", "allowed_warning", { ago: 4 * H });
+      expect(await know()).toEqual(warned);
+      said("one", "allowed_warning", { ago: 5 * H + 1000 });
+      expect(await know()).toEqual(clear);
+    });
+    test("a refusal counts for the other accounts of that kind too, and only for them", async () => {
+      const { store, said, know, pool } = await world("one", "two");
+      said("one", "rejected", { left: H });
+      expect(await know()).toEqual(refused);
+      said("one", "allowed", { left: 5 * H });
+      expect(await know()).toEqual(clear);
+      // What the engine records when a turn fails with a limit and Claude Code names no reset: a pause of 5 minutes.
+      pool(H).record("one", { used: 100, resetsAt: Date.now() - H + 300_000 });
+      expect(pool().limits("one")).toBeUndefined();
+      expect(await know()).toEqual(refused);
+      pool(5 * H + 1000).record("one", { used: 100, resetsAt: Date.now() - 5 * H });
+      expect(await know()).toEqual(clear);
+      await store.add({ name: "codex", tags: [], provider: "codex" }, async () => {});
+      pool().record("codex", { used: 100, resetsAt: Date.now() + H });
+      expect(await know()).toEqual(clear);
+    });
+    test("the account of the agent's last turn is the one that counts, as in its next turn", async () => {
+      const { said, know } = await world("one", "two");
+      said("two", "allowed", { left: H, utilization: 0.8 });
+      expect(await know()).toEqual(clear);
+      expect(await know({ last: "two" })).toEqual({ used: 80 });
+      expect(await know({ last: "gone" })).toEqual(clear);
+    });
+    test("Codex: a figure from its turns, and none once that window has reset", async () => {
+      const { store, know, pool } = await world();
+      expect(await know()).toBeUndefined();
+      await store.add({ name: "codex", tags: [], provider: "codex" }, async () => {});
+      expect(await know()).toEqual({ kind: "Codex", near: undefined });
+      pool().record("codex", codexQuota({ primary: { usedPercent: 34, resetsAt: Date.now() / 1000 + 3600 } }));
+      expect(await know()).toEqual({ used: 34 });
+      pool(6 * H).record("codex", codexQuota({ primary: { usedPercent: 97, resetsAt: Date.now() / 1000 - 3600 } }));
+      expect(await know()).toEqual({ kind: "Codex", near: undefined });
+    });
+    test("a Claude sign-in: the figure LM reads itself, and none on an SSH machine that only gets its tokens", async () => {
+      const { store, know, said } = await world(), id = "signin-" + "a".repeat(16), at = Date.now();
+      const put = (dir: string, name: string, value: object) => { mkdirSync(join(store.root, dir), { recursive: true }); writeFileSync(join(store.root, dir, name), JSON.stringify(value)); };
+      put("claude-access", id + ".json", { version: 1, account: id, label: "Work", state: "ok", accessToken: "fake", expiresAt: at + 8 * H, deliveredAt: at });
+      expect(await know()).toEqual(clear);
+      said(id, "allowed_warning", { left: H });
+      expect(await know()).toEqual(warned);
+      const mac = await world(), signin = await mac.store.signins.store!.add({ label: "Work", grant: { accessToken: "fake", refreshToken: "fake", expiresAt: at + 8 * H, scopes: ["user:inference", "user:profile"] } as never });
+      expect(await mac.know()).toEqual(clear);
+      writeFileSync(join(mac.store.root, "claude-signins", signin.id + ".usage.json"), JSON.stringify({ version: 1, id: signin.id, polledAt: at, checkedAt: null, lastCheck: { at: "", ok: true },
+        windows: [{ name: "plan", kind: "five_hour", usedPercent: 12, windowMinutes: 300, resetsAt: at + H }, { name: "plan", kind: "seven_day", usedPercent: 31, windowMinutes: 10080, resetsAt: at + 90 * H }] }));
+      expect(await mac.know()).toEqual({ used: 31 });
+    });
+    test("an account the owner connected to one Factory, and one that a teammate shares", async () => {
+      const { know } = await world(), records: Record<string, Limits> = {};
+      const team = (more: object) => ({ pool: () => ({ accounts: async () => [{ provider: "codex", name: "sub-1", tags: [], ...more }], limits: (n: string) => records[n], record() {} }) }) as unknown as Parameters<typeof planUsage>[2];
+      expect(await know({}, team({}))).toEqual({ kind: "Codex", near: undefined });
+      records["sub-1"] = { used: 92, resetsAt: Date.now() + H };
+      expect(await know({}, team({}))).toEqual({ used: 92 });
+      expect(await know({}, team({ provider: "claude" }))).toEqual(warned);
+      expect(await know({}, team({ lent: true }))).toBeUndefined();
+    });
   });
   test("limiting window controls reset, rejected and warning are distinct", () => {
     expect(

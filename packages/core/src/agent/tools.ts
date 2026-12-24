@@ -20,6 +20,8 @@ export interface ToolCtx {
   /** Namespace new memories land in (the acting user's personal ns by default). */
   memoryNamespace?: Namespace | undefined;
   author: Principal;
+  /** Someone other than the owner started the work of this turn. */
+  othersWork?: boolean;
   sessionId: string;
   /** Host-generated ledger reference to the request that started this turn. */
   requestEventId?: string;

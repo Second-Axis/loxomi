@@ -281,6 +281,18 @@ export function mcpServerSpecs(workspaceDir: string): Record<string, McpServerSp
   return { ...personal, ...project };
 }
 
+/** The MCP servers that come from the owner's own config, not the project's committed .secondaxis/mcp.json.
+ *  A project entry with the same name replaces the personal one (mcpServerSpecs), so it is shared, not personal. */
+export function personalMcpServers(workspaceDir: string): string[] {
+  const personal = Object.keys(readConfig()?.mcpServers ?? {});
+  const projectPath = join(workspaceDir, ".secondaxis", "mcp.json");
+  let project: Record<string, unknown> = {};
+  try {
+    if (existsSync(projectPath)) project = (JSON.parse(readFileSync(projectPath, "utf8")) as { mcpServers?: Record<string, unknown> })?.mcpServers ?? {};
+  } catch { project = {}; }
+  return personal.filter((name) => !Object.hasOwn(project, name));
+}
+
 /**
  * The integration gateway, if one is configured: env first
  * (SECONDAXIS_GATEWAY_URL / SECONDAXIS_GATEWAY_TOKEN), then the project's

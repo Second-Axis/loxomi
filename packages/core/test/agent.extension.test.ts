@@ -65,6 +65,8 @@ describe("AGENTS.md instructions", () => {
     await writeFile(join(repo, "AGENTS.md"), "REPO RULES (agents.md)");
     expect(load()).toEqual([...above, "REPO RULES (agents.md) · codex",
       "REPO RULES (claude.md) · claude", inner]);
+    // For work that someone other than the owner started, the project's own are all there is.
+    expect(loadInstructions(sub, { globalDir, stopAt: root, projectOnly: true }).map(f => f.content)).toEqual(["REPO RULES (agents.md)", "REPO RULES (claude.md)", "API PACKAGE RULES"]);
   });
 
   test("text both files share is listed once: an import, a link or a copy", async () => {
@@ -240,6 +242,10 @@ describe("skills", () => {
     await h.loop.runTurn(alice, "deploy please");
     const result = h.ledger.events(h.sessionId).find((e) => e.kind === "tool.result")!;
     expect((result.payload as { output: string }).output).toContain("FULL RUNBOOK");
+    // Work that someone other than the owner started gets the project's skills, and the owner's own are unknown to it.
+    const both = skillTool(skills, []);
+    expect(await both.run({ name: "deploy" }, {} as never)).toContain("FULL RUNBOOK");
+    expect(await both.run({ name: "deploy" }, { othersWork: true } as never)).toBe("unknown skill 'deploy'. Available: (none)");
     // Unknown skill degrades in-band.
     expect(await tool.run({ name: "nope" }, {} as never)).toContain("unknown skill");
   });

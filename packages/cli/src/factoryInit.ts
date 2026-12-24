@@ -7,6 +7,7 @@ import { modelChoice, modelChoices } from "./models";
 import { Accounts, atomicFile, label, privateDir } from "./accounts";
 import { lockAgentDirectory, workspaceId } from "./agentStore";
 import { runnableAccounts } from "./subscriptions";
+import { loadTeam, recordTemplate, TEMPLATE } from "./builtinRules";
 
 const usage = [
   "lm factory init [DIR] [--template DIR] [--defaults | --all MODEL | --model ID=MODEL ... --workers MODEL]",
@@ -120,7 +121,7 @@ export async function factoryCommand(argv: string[], question = ask, print = (te
   const dest = dir ? resolve(dir) : join(state, "factory");
   if (action === "inspect" && !Object.keys(values).length) {
     if (!existsSync(dest)) throw new Error("No factory here. Run lm factory init first.");
-    const runtime = new FactoryRuntime(loadFactory(dest), ":memory:");
+    const runtime = new FactoryRuntime(loadTeam(dest), ":memory:");
     try {
       if (agent) print(runtime.instructions(agent));
       else
@@ -145,7 +146,7 @@ export async function factoryCommand(argv: string[], question = ask, print = (te
     print("Use lm agents start and lm agents list.");
     return;
   }
-  const source = realpathSync(values.template ?? join(import.meta.dir, "../../../templates/software-factory"));
+  const source = realpathSync(values.template ?? TEMPLATE);
   const definition = loadFactory(source);
   const selected = new Map<string, string>();
   for (const item of definition.agents.values()) {
@@ -274,5 +275,6 @@ function copyTemplate(source: string, dest: string, workers: string, selected: M
   });
   updateConfig(join(dest, "factory.json"), { id: "factory-" + crypto.randomUUID(), defaultModel: workers });
   for (const [id, model] of selected) updateConfig(join(dest, "agents", id, "agent.json"), { model });
+  recordTemplate(dest, source);
   loadFactory(dest);
 }

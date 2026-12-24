@@ -304,8 +304,8 @@ test("§4 errors with name and index; exactly at each limit accepted, one byte o
   expect(await send({ files: [{ name: "nodata" }] })).toEqual({ status: 400, body: { code: "invalid_file", error: "Each file needs a name, a mediaType and base64 data.", name: "nodata", index: 0, reason: "shape" } });
   expect((await send({ files: "nope" })).body).toMatchObject({ code: "invalid_file", reason: "shape" });
   await h.settle();
-  // Only accepted sends were stored.
-  expect(h.store!.usage(h.session)).toBe(3 + 32 + 64 + 48);
+  // Only accepted sends were stored, the one image among them (task 532).
+  expect(h.store!.usage(h.session)).toBe(3 + 32 + 64 + 48 + Buffer.from(PNG, "base64").length);
   // The conversation quota: exactly at it is accepted, one byte over is 507.
   const quota = host({ limits: { sessionBytes: 40 } });
   expect((await quota.call("POST", "/message", { text: "x", files: [f("a", 40)] })).status).toBe(202);
@@ -476,7 +476,7 @@ test("restart: a fresh store and server on the same files and ledger still serve
 test("capability: declared on GET /session/:id when files can be stored; absent without a store or for an agent session whose inbox doesn't store files", async () => {
   const h = host();
   expect((await h.call("GET", "")).body.attachments).toEqual({
-    files: true, fileOnly: true, maxFiles: 10, maxFileBytes: 10485760, maxTotalBytes: 26214400, images: { max: 4, maxBytes: 5242880 } });
+    files: true, fileOnly: true, imageOnly: true, maxFiles: 10, maxFileBytes: 10485760, maxTotalBytes: 26214400, images: { max: 4, maxBytes: 5242880 } });
   const old = host({ store: null });
   expect((await old.call("GET", "")).body.attachments).toBeUndefined();
   expect(await old.call("POST", "/message", { text: "x", files: files({ name: "a", data: "a" }) })).toEqual({ status: 400, body: { code: "files_unsupported", error: "This chat can't take file attachments on this host." } });
@@ -551,6 +551,76 @@ async function produceFixture() {
     errors: { request_key_conflict: conflict, ...errs },
   });
 }
+
+const image = (n: number, size = 24) => ({ mediaType: "image/png", data: b64(Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(size - 8, n)])) });
+
+test("task 532: sent images are listed on message.user without bytes, and read back exactly by whoever may read the chat", async () => {
+  const h = host();
+  const sent = [image(1), image(2, 4000)];
+  expect((await h.call("POST", "/images", { text: "Look", images: sent, requestKey: "i_1" })).status).toBe(202);
+  await h.settle();
+  const [msg] = h.users();
+  expect(msg!.images).toEqual([{ id: expect.stringMatching(ID), mediaType: "image/png", size: 24 }, { id: expect.stringMatching(ID), mediaType: "image/png", size: 4000 }]);
+  expect(JSON.stringify(msg)).not.toContain(sent[0]!.data);
+  expect(msg!.files).toBeUndefined();
+  // The agent got the pictures, and nothing about them in the text.
+  expect(h.turns[0]).toMatchObject({ images: 2, prompt: JSON.stringify(["user", "aakash", "Look"]) });
+  for (const [n, i] of msg!.images!.entries())
+    expect(await h.call("GET", "/image/" + i.id)).toEqual({ status: 200, body: sent[n]! });
+  // The same key again is the same message: nothing is stored twice.
+  const used = h.store!.usage(h.session);
+  expect((await h.call("POST", "/images", { text: "Look", images: sent, requestKey: "i_1" })).status).toBe(202);
+  await h.settle();
+  expect([h.users().length, h.store!.usage(h.session)]).toEqual([1, used]);
+  // Not another chat's, not a stranger's, not a made-up id.
+  const id = msg!.images![0]!.id!;
+  const other = h.ledger.createSession();
+  h.server.adopt(other);
+  expect((await h.call("GET", "/image/" + id, undefined, other)).status).toBe(404);
+  expect((await h.call("GET", "/image/" + id, undefined, h.session, "guest-token")).status).toBe(403);
+  expect((await h.call("GET", "/image/att_" + "x".repeat(24))).body.code).toBe("image_not_found");
+});
+
+test("task 532: a file is never readable as an image", async () => {
+  const h = host();
+  await h.call("POST", "/message", { text: "", files: files({ name: "a.png", mediaType: "image/png", data: Buffer.from(PNG, "base64") }) });
+  await h.settle();
+  expect((await h.call("GET", "/image/" + h.users()[0]!.files![0]!.id)).status).toBe(404);
+});
+
+test("task 532: a message of only images runs with text \"\"; no text and no images is still refused", async () => {
+  const h = host();
+  expect((await h.call("POST", "/images", { text: "", images: [image(3)], requestKey: "i_2" })).status).toBe(202);
+  await h.settle();
+  expect(h.users().map(e => [e.payload, e.images?.length])).toEqual([["", 1]]);
+  expect(h.turns).toHaveLength(1);
+  expect(h.turns[0]!.images).toBe(1);
+  expect((await h.call("POST", "/images", { text: "", images: [] })).body.error).toBe("text required");
+  expect((await h.call("POST", "/message", { text: "" })).body.error).toBe("text required");
+});
+
+test("task 532: images stay after a restart, and expire with retention", async () => {
+  let now = Date.now();
+  const a = host({ now: () => now, ledgerPath: join(mkdtempSync(join(tmpdir(), "lm-server-images-")), "l.db") });
+  await a.call("POST", "/images", { text: "keep", images: [image(4)] });
+  await a.settle();
+  const id = a.users()[0]!.images![0]!.id!;
+  expect(new AttachmentStore(join(a.root, "attachments"), { now: () => now }).image(a.session, id)).toEqual(image(4) as never);
+  now += 31 * 24 * 60 * 60_000;
+  expect((await a.call("GET", "/image/" + id))).toMatchObject({ status: 410, body: { code: "image_expired" } });
+});
+
+test("task 532: images make room for newer images and never use up the room for files; one that can't be kept is listed without an id", async () => {
+  const h = host({ limits: { sessionBytes: 200, sessionImageBytes: 60 } });
+  for (const n of [1, 2, 3]) { await h.call("POST", "/images", { text: "p" + n, images: [image(n)] }); await h.settle(); }
+  const ids = h.users().map(e => e.images![0]!.id!);
+  expect((await Promise.all(ids.map(id => h.call("GET", "/image/" + id)))).map(r => r.status)).toEqual([410, 200, 200]);
+  await h.call("POST", "/images", { text: "huge", images: [image(4, 100)] });
+  await h.settle();
+  expect(h.users().at(-1)!.images).toEqual([{ mediaType: "image/png", size: 100 }]);
+  expect(h.turns.at(-1)!.images).toBe(1);
+  expect((await h.call("POST", "/message", { text: "", files: files({ name: "f.bin", data: Buffer.alloc(140) }) })).status).toBe(202);
+});
 
 test("the shared fixture is exactly what the host produces", async () => {
   const produced = await produceFixture();

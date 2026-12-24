@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UIProvider } from "../app/ui";
 import { ApprovalDetails, ApprovalsView, type RowState } from "../app/approvals";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { decodeApprovalList, type PendingApproval } from "../lib/approvals";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
@@ -187,7 +187,7 @@ try {
     await turns[1]!.done;
     assert.equal(ran.get(docs), undefined, "the delegated call never ran");
     const html = render([b], { [b.id]:{ kind:"settled", code:r.json.code } });
-    assert.match(html, /role="status"[^>]*>Already decided\.</);
+    assert.match(html, /role="status"[^>]*><svg [^>]*lucide-info.*?<\/svg>Already decided\.</);
     assert.match(html, /aria-label="0 pending"/);
     const empty = await run("approvals");
     assert.equal(empty.json.approvals.length, 0);

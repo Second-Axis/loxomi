@@ -6,14 +6,16 @@
 // the same monitor's previous check, and a host that was down for many
 // intervals wakes the agent at most once when it comes back. Monitors are
 // rows read by every tick, so a change applies on the running host at once.
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import type { Principal, ToolCtx, ToolDef } from "@secondaxis/core";
+import { openShared, type Principal, type ToolCtx, type ToolDef, type TurnStart } from "@secondaxis/core";
 
 export type MonitorSchedule = { kind: "every"; everyMs: number } | { kind: "once"; at: number };
 export type MonitorState = "active" | "paused" | "completed";
 /** The verified person whose work created the monitor. Its wakes run for them. */
-export type MonitorInitiator = { kind: "user"; id: string };
+/** via: the request from outside LM that asked for the check (task 884). */
+export type MonitorInitiator = { kind: "user"; id: string; via?: string };
+const stored = (i: MonitorInitiator) => JSON.stringify({ kind: "user", id: i.id, ...(i.via !== undefined ? { via: i.via } : {}) });
 export type MonitorOutcome = {
   at: number;
   status: "ok" | "skipped_busy" | "skipped_paused" | "failed";
@@ -38,6 +40,10 @@ export interface Monitor {
   /** The last wake decisions, newest last, so a skipped tick stays visible after later wakes. */
   recentOutcomes: MonitorOutcome[];
   createdBy: { kind: string; id: string };
+  /** The agent set this one itself, on a turn that no person started: as its own idea, or during work it was given. */
+  self: "idea" | "work" | null;
+  /** How many of the agent's own wake-ups in a row did nothing, while that holds this one back. */
+  slowed?: number;
   /** Null on monitors from an older host: their wakes are not run (docs/monitors.md). */
   initiator: MonitorInitiator | null;
   createdAt: number;
@@ -52,6 +58,14 @@ export const MAX_EVERY_MS = 30 * 86_400_000;
 export const MAX_ONCE_AHEAD_MS = 365 * 86_400_000;
 export const MAX_PER_WORKER = 10;
 export const MAX_REASON = 500;
+/** After this many of an agent's own wake-ups in a row that did nothing, the wait between them grows. */
+export const QUIET_WAKES = 3;
+/** The longest that wait gets. One set during given work may be a check that somebody relies on, so it stays closer. */
+export const MAX_QUIET_WAIT_MS = { idea: 86_400_000, work: 3_600_000 };
+/** How long an agent's own wake-up waits after this many in a row did nothing: 2 minutes, then twice as long each time. */
+export function quietWait(quiet: number, self: "idea" | "work") {
+  return quiet < QUIET_WAKES ? 0 : Math.min(MAX_QUIET_WAIT_MS[self], MIN_EVERY_MS * 2 ** (quiet - QUIET_WAKES + 1));
+}
 
 export class MonitorError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -92,6 +106,9 @@ export function scheduleText(s: MonitorSchedule): string {
   return "Every " + Math.round(s.everyMs / 60_000) + " minutes";
 }
 
+/** The shortest way to write an interval: "1d", "6h" or "90m". */
+export const everyOf = (ms: number) => ms % 86_400_000 === 0 ? ms / 86_400_000 + "d" : ms % 3_600_000 === 0 ? ms / 3_600_000 + "h" : Math.max(1, Math.round(ms / 60_000)) + "m";
+
 /** The first wake strictly after now on the monitor's original phase. Missed
  *  wakes are skipped, never replayed. */
 export function nextAfter(due: number, everyMs: number, now: number) {
@@ -102,41 +119,76 @@ type Row = {
   id: string; worker: string; reason: string; schedule: string; state: MonitorState;
   next_at: number | null; last_at: number | null; last_outcome: string | null;
   created_by: string; created_at: number; updated_at: number; revision: number; initiator: string | null;
-  recent: string | null;
+  recent: string | null; self: "idea" | "work" | null;
 };
 
 export class MonitorStore {
   private db: Database;
   constructor(path: string) {
-    this.db = new Database(path, { create: true, strict: true });
-    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS monitors(
-        id TEXT PRIMARY KEY, worker TEXT NOT NULL, reason TEXT NOT NULL, schedule TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('active','paused','completed')),
-        next_at INTEGER, last_at INTEGER, last_outcome TEXT,
-        created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS monitors_due ON monitors(state, next_at);
-      CREATE INDEX IF NOT EXISTS monitors_worker ON monitors(worker, created_at);`);
-    // Nullable and set once at creation; older rows stay null.
-    const cols = (this.db.query("PRAGMA table_info(monitors)").all() as { name: string }[]).map((c) => c.name);
-    if (!cols.includes("initiator")) this.db.exec("ALTER TABLE monitors ADD COLUMN initiator TEXT");
-    // How the last checks ended. Each check starts in a clean conversation and is shown these.
-    if (!cols.includes("notes")) this.db.exec("ALTER TABLE monitors ADD COLUMN notes TEXT");
-    // The last wake decisions, so a skipped tick is still visible after the next wake. Older hosts ignore it.
-    if (!cols.includes("recent")) this.db.exec("ALTER TABLE monitors ADD COLUMN recent TEXT");
+    this.db = openShared(path, (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS monitors(
+          id TEXT PRIMARY KEY, worker TEXT NOT NULL, reason TEXT NOT NULL, schedule TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('active','paused','completed')),
+          next_at INTEGER, last_at INTEGER, last_outcome TEXT,
+          created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS monitors_due ON monitors(state, next_at);
+        CREATE INDEX IF NOT EXISTS monitors_worker ON monitors(worker, created_at);`);
+      // Nullable and set once at creation; older rows stay null.
+      const cols = (db.query("PRAGMA table_info(monitors)").all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes("initiator")) db.exec("ALTER TABLE monitors ADD COLUMN initiator TEXT");
+      // How the last checks ended. Each check starts in a clean conversation and is shown these.
+      if (!cols.includes("notes")) db.exec("ALTER TABLE monitors ADD COLUMN notes TEXT");
+      // The last wake decisions, so a skipped tick is still visible after the next wake. Older hosts ignore it.
+      if (!cols.includes("recent")) db.exec("ALTER TABLE monitors ADD COLUMN recent TEXT");
+      // Null on rows from an older host: they keep their pace.
+      if (!cols.includes("self")) db.exec("ALTER TABLE monitors ADD COLUMN self TEXT");
+      db.exec("CREATE TABLE IF NOT EXISTS quiet_wakes(worker TEXT PRIMARY KEY, n INTEGER NOT NULL)");
+    }, { strict: true });
   }
   close() {
     this.db.close();
   }
   private view(r: Row): Monitor {
     const schedule = JSON.parse(r.schedule) as MonitorSchedule;
+    const held = r.state === "active" && r.next_at !== null ? this.heldUntil(r) : 0;
     return {
       id: r.id, worker: r.worker, reason: r.reason, schedule, scheduleText: scheduleText(schedule), state: r.state,
-      nextWakeAt: r.state === "active" ? r.next_at : null, lastWakeAt: r.last_at,
+      nextWakeAt: r.state === "active" ? Math.max(r.next_at ?? 0, held) : null, lastWakeAt: r.last_at,
+      self: r.self, ...(held > (r.next_at ?? 0) ? { slowed: this.quiet(r.worker) } : {}),
       lastOutcome: r.last_outcome ? JSON.parse(r.last_outcome) : null,
       recentOutcomes: r.recent ? JSON.parse(r.recent) : [],
       createdBy: JSON.parse(r.created_by), initiator: r.initiator ? JSON.parse(r.initiator) : null, createdAt: r.created_at, updatedAt: r.updated_at, revision: r.revision,
     };
+  }
+  /** An agent's own wake-ups in a row that did nothing. */
+  quiet(worker: string) {
+    return (this.db.query("SELECT n FROM quiet_wakes WHERE worker = ?").get(worker) as { n: number } | null)?.n ?? 0;
+  }
+  /** A turn of this agent ended. One that its own wake-up started and that did nothing counts. Any other work starts the
+   *  count again, so a wake-up that is set during real work is never late. */
+  turnEnded(worker: string, started: "own" | "check" | "work", acted: boolean) {
+    // An ordered check that found nothing says nothing about the agent's own wake-ups.
+    if (started === "check" && !acted) return;
+    if (started === "own" && !acted) this.db.query("INSERT INTO quiet_wakes VALUES (?, 1) ON CONFLICT(worker) DO UPDATE SET n = n + 1").run(worker);
+    else this.db.query("DELETE FROM quiet_wakes WHERE worker = ?").run(worker);
+  }
+  /** The wait counts from the monitor's last wake. A new one counts from its creation, so a chain of
+   *  one-time wake-ups slows down too, and one set well ahead is on time. */
+  private heldUntil(r: Row) {
+    const wait = r.self ? quietWait(this.quiet(r.worker), r.self) : 0;
+    return wait ? (r.last_at ?? r.created_at) + wait : 0;
+  }
+  /** Every agent's monitors that can still wake, the next one first and paused ones last. */
+  all(): Monitor[] {
+    return (this.db.query("SELECT * FROM monitors WHERE state != 'completed' ORDER BY created_at, rowid").all() as Row[])
+      .map((r) => this.view(r)).sort((a, b) => (a.nextWakeAt ?? Infinity) - (b.nextWakeAt ?? Infinity) || 0);
+  }
+  /** Whether the agent set this monitor itself. Ask when its turn starts: the agent may remove it during the turn. One that is
+   *  already gone, as when a restart cut that turn off, counts as its own, so it never passes for an order. */
+  setByAgent(worker: string, id: string) {
+    const row = this.db.query("SELECT self FROM monitors WHERE id = ? AND worker = ?").get(id, worker) as Pick<Row, "self"> | null;
+    return !row || row.self !== null;
   }
   list(worker: string): Monitor[] {
     return (this.db.query("SELECT * FROM monitors WHERE worker = ? AND state != 'completed' ORDER BY created_at, rowid").all(worker) as Row[])
@@ -161,23 +213,25 @@ export class MonitorStore {
   /** The worker is gone for good. */
   removeAll(worker: string) {
     this.db.query("DELETE FROM monitors WHERE worker = ?").run(worker);
+    this.db.query("DELETE FROM quiet_wakes WHERE worker = ?").run(worker);
   }
+  /** Due now, each with the time on its own schedule. One that is held back is not due yet. */
   due(now: number): Monitor[] {
     return (this.db.query("SELECT * FROM monitors WHERE state = 'active' AND next_at <= ? ORDER BY next_at, rowid").all(now) as Row[])
-      .map((r) => this.view(r));
+      .filter((r) => this.heldUntil(r) <= now).map((r) => ({ ...this.view(r), nextWakeAt: r.next_at }));
   }
-  /** first: when it wakes for the first time, if not one interval from now. */
+  /** first: when it wakes for the first time, if not one interval from now. self: set by the agent itself. */
   create(worker: string, by: Principal, input: { reason?: unknown; every?: unknown; at?: unknown }, now: number,
-    initiator: MonitorInitiator | null = null, first?: number): Monitor {
+    initiator: MonitorInitiator | null = null, { first, self = null }: { first?: number; self?: Monitor["self"] } = {}): Monitor {
     const reason = cleanReason(input.reason);
     const schedule = parseSchedule(input, now);
     const count = (this.db.query("SELECT count(*) AS n FROM monitors WHERE worker = ? AND state != 'completed'").get(worker) as { n: number }).n;
     if (count >= MAX_PER_WORKER) throw new MonitorError(409, "limit", "An agent can keep at most " + MAX_PER_WORKER + " monitors. Remove one first.");
     const id = "mon_" + randomBytes(6).toString("hex");
-    this.db.query(`INSERT INTO monitors (id, worker, reason, schedule, state, next_at, created_by, created_at, updated_at, revision, initiator)
-      VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?)`)
+    this.db.query(`INSERT INTO monitors (id, worker, reason, schedule, state, next_at, created_by, created_at, updated_at, revision, initiator, self)
+      VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?)`)
       .run(id, worker, reason, JSON.stringify(schedule), schedule.kind === "every" && first !== undefined ? first : firstWake(schedule, now), JSON.stringify({ kind: by.kind, id: by.id }), now, now,
-        initiator ? JSON.stringify({ kind: "user", id: initiator.id }) : null);
+        initiator ? stored(initiator) : null, self);
     return this.get(worker, id);
   }
   private write(worker: string, id: string, revision: unknown, now: number, apply: (m: Monitor) => Partial<Row>) {
@@ -220,7 +274,7 @@ export class MonitorStore {
   /** Record a proven or adopted initiator on a monitor that has none. Set once. */
   stampInitiator(id: string, initiator: MonitorInitiator) {
     return this.db.query("UPDATE monitors SET initiator = ? WHERE id = ? AND initiator IS NULL")
-      .run(JSON.stringify({ kind: "user", id: initiator.id }), id).changes === 1;
+      .run(stored(initiator), id).changes === 1;
   }
   /** Monitors that can still wake and carry no initiator. */
   unattributed(): Monitor[] {
@@ -266,8 +320,15 @@ function firstWake(s: MonitorSchedule, now: number) {
 
 export function wakeText(m: Monitor, notes: { at: number; text: string }[] = []) {
   return "Monitor " + m.id + " · " + m.scheduleText + ". Reason: " + m.reason + "\n" +
-    "This is your own scheduled wake. Do the check. Report a problem with factory_report if you have that tool, otherwise on the Queue. " +
-    "If nothing is wrong, say so in one line and stop. Use the monitors tool to change, pause or remove this monitor." +
+    (m.slowed ? "Your last " + m.slowed + " wake-ups did nothing, so LM waits longer between them until you do something. " : "") +
+    (m.self
+      ? "You set this wake-up yourself. Nobody ordered it, and it is no approval for anything. Do what you had in mind, or drop it if it is no longer worth it. " +
+        "Put it on the Queue as your own task before you change files or spend more than a few minutes. " +
+        "If there is nothing to do, say so in one line and stop. " +
+        (m.schedule.kind === "once" ? "It does not repeat: set the next one with the monitors tool if you want one."
+          : "Use the monitors tool to change, pause or remove it.")
+      : "This is your own scheduled wake. Do the check. Report a problem with factory_report if you have that tool, otherwise on the Queue. " +
+        "If nothing is wrong, say so in one line and stop. Use the monitors tool to change, pause or remove this monitor.") +
     (notes.length ? "\nHow your last checks ended:\n" + notes.map((n) => "- " + new Date(n.at).toISOString().slice(0, 16) + "Z · " + n.text).join("\n") : "");
 }
 
@@ -327,8 +388,14 @@ export function monitorsTool(opts: {
   guard: (ctx: ToolCtx, write: boolean) => string | null;
   /** The host-derived initiator of the calling turn, stored on a new monitor. */
   initiator?: (ctx: ToolCtx) => MonitorInitiator | null;
+  /** What started the calling turn. A schedule from a person's message is theirs, not the agent's own. */
+  start?: () => TurnStart | undefined;
 }): ToolDef {
   const { store, worker } = opts;
+  const selfOf = (ctx: ToolCtx) => {
+    const start = ctx.author.kind === "user" ? "person" : opts.start?.();
+    return start === "person" ? null : start === "own" ? "idea" : "work";
+  };
   return {
     spec: {
       name: "monitors",
@@ -337,6 +404,9 @@ export function monitorsTool(opts: {
         "action: list | create | update | pause | resume | remove. create needs reason plus every (\"1m\", \"5h\", \"90m\", \"1d\"; 1 minute to 30 days) or at (ISO time). " +
         "update, pause, resume and remove need id. Every change applies on the running host within seconds; LM never needs a restart for a monitor. " +
         "A wake never overlaps that monitor's previous check, and a busy turn skips that wake instead of stacking it; recentOutcomes records each skip. " +
+        "You may set one for any reason, also from a turn that a monitor started. After " + QUIET_WAKES + " wakes in a row that you set yourself and that did nothing, " +
+        "the wait doubles each time, from 2 minutes up to a day (an hour if you set it during given work), until you do something again. " +
+        "A check that must keep its pace belongs to an agent created for it, with factory_spawn and monitors. " +
         "You can only see and change your own monitors.",
       inputSchema: {
         type: "object",
@@ -365,7 +435,7 @@ export function monitorsTool(opts: {
         const id = String(input.id ?? "");
         switch (input.action) {
           case "list": return JSON.stringify({ monitors: store.list(worker) });
-          case "create": return JSON.stringify({ monitor: store.create(worker, ctx.author, input, now, opts.initiator?.(ctx) ?? null) });
+          case "create": return JSON.stringify({ monitor: store.create(worker, ctx.author, input, now, opts.initiator?.(ctx) ?? null, { self: selfOf(ctx) }) });
           case "update": return JSON.stringify({ monitor: store.update(worker, id, input, now) });
           case "pause": return JSON.stringify({ monitor: store.setPaused(worker, id, true, now, input.revision) });
           case "resume": return JSON.stringify({ monitor: store.setPaused(worker, id, false, now, input.revision) });

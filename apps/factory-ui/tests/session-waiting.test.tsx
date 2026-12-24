@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import Navigation from "../app/navigation";
 import { UIProvider } from "../app/ui";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { filterDirectory, sessionStatus } from "../lib/activity";

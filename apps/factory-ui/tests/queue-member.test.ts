@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 
@@ -184,7 +184,7 @@ await test("team capacity, removal and owner-only ops are explicit and never fal
   assert.match(blocked.json.error, /isn't on team capacity/);
   assert.equal((await run("task-message", { ...F, id: 21, text: "x", requestKey: "ui_member000006" }, kabir)).status, 409);
   calls.length = 0;
-  for (const op of ["directory", "new", "send", "create", "resolve", "events"])
+  for (const op of ["new", "create", "configure", "stop", "steer", "branch", "merge", "model", "effort", "session-effort", "effort-choice", "resolve", "approvals", "approval-decide", "monitors", "host-stats"])
     assert.equal((await run(op, { session: "s", text: "x" }, kabir)).status, 403, op);
   assert.equal(calls.length, 0, "owner ops never reach the host for a member");
   capacity = "team"; removed = true;

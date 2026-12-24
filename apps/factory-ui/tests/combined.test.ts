@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { createElement } from "react";
@@ -780,7 +780,8 @@ try {
     const n = wire.length;
     const signed = await run("sign-in", { enrollmentToken: enroll });
     assert.equal(signed.status, 200, signed.text);
-    assert.deepEqual(signed.json, { mode: "member", principal: "user:kabir" });
+    assert.deepEqual(signed.json, { mode: "member", principal: "user:kabir", key: signed.json.key });
+    assert.match(signed.json.key, /^[A-Za-z0-9_-]{43}$/);
     const calls = since(n);
     assert.deepEqual(calls.map(w => w.path), ["/auth", "/factories"]);
     assert.equal(calls[0]!.auth, null);
@@ -929,11 +930,24 @@ try {
     assert.equal((await run("team", F, "", beta)).json.status, "unauthorized");
   });
 
-  await test("member browsers never reach owner chat, streams or controls", async () => {
-    const n = wire.length;
-    for (const op of ["directory", "events", "send", "new", "resolve", "stop", "model", "create"])
+  await test("member browsers never reach the owner's own sessions or controls", async () => {
+    let n = wire.length;
+    // Owner controls, and fields a teammate's chat op doesn't take, are refused here with no host call.
+    for (const op of ["new", "resolve", "stop", "steer", "model", "effort-choice", "branch", "create", "host-stats"])
       assert.equal((await run(op, { session: "s", text: "hi" }, kabirCookie)).status, 403, op);
+    for (const [op, extra] of [["directory", { session: "s" }], ["send", { session: "s", text: "hi", files: [] }], ["send", { session: "s", text: "hi", steer: true }]] as const)
+      assert.equal((await run(op, extra, kabirCookie)).status, 403, op);
     assert.equal(since(n).length, 0);
+    // Teammates chat with agents (task 317). A session of the owner's that is no agent's stays closed to them, by the host.
+    const created = await fetch(A.url + "/session", { method: "POST", body: "{}", headers: { authorization: "Bearer " + A.server.ownerToken, "content-type": "application/json" } });
+    const own = (await created.json() as { sessionId: string }).sessionId;
+    n = wire.length;
+    for (const [op, extra] of [["detail", {}], ["events", {}], ["send", { text: "hi", requestKey: "k-1" }], ["queued", {}], ["answer", { id: "q", answer: "yes" }]] as const) {
+      const r = await run(op, { session: own, ...extra }, kabirCookie);
+      assert.equal(r.status, 403, op);
+    }
+    assert.ok(since(n).length > 0 && since(n).every(w => w.status === 403 && !ownerTokens().some(t => w.auth?.includes(t))), "asked and refused as the member");
+    assert.equal((await run("send", { session: "s", text: "hi" }, kabirCookie)).status, 404);
   });
 
   await test("logout, forged cookies and member removal never fall back to owner access", async () => {

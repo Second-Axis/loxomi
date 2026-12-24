@@ -213,11 +213,14 @@ describe("usage sign-ins over the remote paths (bridge stubs: " + (STUBS.join(",
 
   test("local owner through the same bridge, no header: open → 1 read, Refresh → 1 read; the host sends the row and canAdd.usageSignin", async () => {
     const { bridge } = await import(join(lib, "bridge.ts")) as { bridge: (req: Request, connect: Connect, lookup?: () => Promise<{ base: string; token: string }>,
-      list?: () => { id: string; name: string; path: string }[], transport?: typeof fetch) => Promise<Response> };
+      list?: () => { id: string; name: string; path: string }[], transport?: typeof fetch, store?: undefined, keys?: unknown) => Promise<Response> };
+    const { OwnerKeys, ownerCookie, KEY_HEADER } = await import(join(lib, "owner-keys.ts")) as typeof import("../../../apps/factory-ui/lib/owner-keys");
+    const keys = new OwnerKeys(scratch("owner-keys-")), key = keys.issue(3410);
     const local = (body: Record<string, unknown>) => bridge(new Request("http://127.0.0.1:3410/api/factory", {
       method: "POST", body: JSON.stringify({ ...body, project: W1 }),
-      headers: { host: "127.0.0.1:3410", origin: "http://127.0.0.1:3410", "x-factory": "1", "content-type": "application/json" },
-    }), noSocket, async () => ({ base, token: OWNER_BEARER }), () => [{ id: W1, name: "local", path: "" }], fetch);
+      headers: { host: "127.0.0.1:3410", origin: "http://127.0.0.1:3410", "x-factory": "1", "content-type": "application/json",
+        cookie: ownerCookie(3410) + "=" + key.cookie, [KEY_HEADER]: key.page },
+    }), noSocket, async () => ({ base, token: OWNER_BEARER }), () => [{ id: W1, name: "local", path: "" }], fetch, undefined, keys);
     const before = tally();
     const from = served.length;
     expect((await local({ op: "team", factory: FACTORY, open: true })).status).toBe(200);

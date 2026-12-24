@@ -7,14 +7,16 @@ import { ensureFactory, type AccountSource } from "./factoryInit";
 import { selection } from "./engines";
 import { runnableAccounts } from "./subscriptions";
 import { roster, terminal } from "./dashboard";
-import { localDirectory } from "./roles";
+import { localDirectory, location } from "./roles";
 import { summarizeSwarm } from "./swarmSummary";
 import { listProject } from "./webService";
+import type { DreamView } from "./dreaming";
 
 const help = [
   "lm agents start [--default-access review|coding] [--port N] [--local-only] [--watch-agents] [--mode claude|codex] [--prefer PROVIDER] [--tags TAGS]",
   "  Coding agents run Claude Code (Auto) or Codex with their own tools, settings and permissions.",
-  "  --parallel-workers N limits simultaneous turns among newly dispatched batch workers (default 20).",
+  "  --parallel-workers N runs a fixed number of general workers at once, for benchmarks. Without it, free memory and CPU",
+  "    decide, up to Maximum agents in Settings.",
   "  --local-only skips the remote connector for this host. Agents still have their usual provider and network access.",
   "  --mode limits this host to one provider. A new workspace's team then gets models that provider runs.",
   "  New workers inherit this access unless --access is set. Existing workers keep their access.",
@@ -27,6 +29,7 @@ const help = [
   "lm agents create NAME --description TEXT --skill FILE [--access review|coding] [--mode on-demand|webhook|interval] [--minutes N]",
   "lm agents configure NAME [--mode MODE] [--minutes N] [--skill FILE] [--description TEXT]",
   "lm agents pause NAME | resume NAME",
+  "lm agents dreaming [on|off]   Now and then an idle agent looks back at its work and proposes improvements. Uses the account's limits.",
   "lm agents prompt NAME [show] [--json]   Owner instructions and the effective instructions for one agent",
   "lm agents prompt NAME set|append (--file FILE | --text TEXT | -) [--if-revision N]",
   "  set replaces the agent's playbook text, append adds to it. Harness rules always stay. - or piped input reads stdin.",
@@ -67,13 +70,19 @@ export function describePrompt(r: { name: string; mode: string; revision: number
     "", ...(r.problem ? ["Problem: " + r.problem] : ["Effective instructions (applied on the next turn):", r.effective]),
   ].join("\n");
 }
-async function rpc(cwd: string, body?: unknown) {
+export function describeDreaming(d: DreamView) {
+  return "Dreaming is " + (d.on ? "on" : "off") + " in this project." +
+    (d.on ? " " + d.today + " of at most " + d.most + " dreams in the last 24 hours, counted over all projects on this computer." : "") +
+    (d.last ? " Last one here: " + new Date(d.last).toLocaleString() + "." : "") + (d.waits ? "\nNobody dreams now. " + d.waits : d.less ? "\n" + d.less : "");
+}
+const ANSWER_MS = 3000;
+async function rpc(cwd: string, body?: unknown, path = "/agents", method = "POST") {
   const d = localDirectory(cwd);
-  const response = await fetch(d.base + "/agents", {
+  const response = await fetch(d.base + path, {
     headers: { authorization: "Bearer " + d.token, "content-type": "application/json" },
-    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+    ...(body ? { method, body: JSON.stringify(body) } : {}),
     redirect: "error",
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(ANSWER_MS),
   });
   const result = (await response.json()) as { error?: string };
   if (!response.ok) throw new Error(result.error ?? "Agent host unavailable");
@@ -81,6 +90,26 @@ async function rpc(cwd: string, body?: unknown) {
 }
 function offline(error: unknown) {
   return ["NO_AGENT_HOST", "ConnectionRefused", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException)?.code ?? "");
+}
+
+/** Whether an agent works in this workspace. No host means no. Anything else that isn't an answer is an error. */
+async function working(cwd: string) {
+  const unknown = (why: string, next: string) => new Error("Could not check whether agents are working: " + why + ". Nothing was removed. " + next);
+  try { localDirectory(cwd); }
+  catch (error) {
+    if (offline(error)) return false;
+    throw unknown("LM can't read " + location(cwd, new Accounts().root), "If no agent host runs here, move that file away and try again.");
+  }
+  const next = "Try again, or run lm agents stop first. That interrupts active work.";
+  let status: unknown;
+  try { status = await rpc(cwd); }
+  catch (error) {
+    if (offline(error)) return false;
+    const { name, message } = error as Error;
+    throw unknown(name === "TimeoutError" ? "the agent host did not answer within " + ANSWER_MS / 1000 + " seconds" : message.replace(/\.$/, ""), next);
+  }
+  if (!Array.isArray(status)) throw unknown("the agent host gave an unexpected answer", next);
+  return status.some((s) => s.running);
 }
 
 async function stop(cwd: string, installed: boolean) {
@@ -203,9 +232,7 @@ export async function agentsCommand(args: string[]) {
     );
   }
   if (command === "uninstall") {
-    const status = await rpc(cwd).catch(() => null);
-    if (Array.isArray(status) && status.some((s) => s.running))
-      throw new Error("Finish active work before uninstalling.");
+    if (await working(cwd)) throw new Error("Finish active work before uninstalling.");
     serviceCommand(cwd, [], "uninstall");
     console.log("Login service removed. Agent data is preserved.");
     return;
@@ -225,6 +252,14 @@ export async function agentsCommand(args: string[]) {
     const request = promptRequest(name, rest, () => readFileSync(0, "utf8"), !process.stdin.isTTY);
     const result = await rpc(cwd, { action: request.action, profile: request.profile });
     console.log(request.json ? JSON.stringify(result, null, 2) : describePrompt(result as Parameters<typeof describePrompt>[0]));
+    return;
+  }
+  if (command === "dreaming") {
+    const [choice, ...more] = args.slice(1);
+    if (more.length || (choice !== undefined && choice !== "on" && choice !== "off")) throw new Error(help);
+    const { dreaming } = await rpc(cwd, choice && { dreaming: choice === "on" }, "/agents/settings", "PATCH") as { dreaming?: DreamView };
+    if (!dreaming) throw new Error("Agents don't dream on this host. Update LM, or start it with a team and an owner.");
+    console.log(describeDreaming(dreaming));
     return;
   }
   if (!name || !["create", "configure", "pause", "resume"].includes(command)) throw new Error(help);

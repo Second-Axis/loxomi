@@ -2,18 +2,19 @@ import { resolve, join } from "node:path";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { subscriptionReviewer } from "./subscriptionReviewer";
-import { AutoEngine, splitCommand, type Engine, type ModelPlanStep, type Pool, type Routing, type Principal, type Provider, type LedgerLike } from "@secondaxis/core";
+import { AutoEngine, candidates, splitCommand, type Engine, type ModelPlanStep, type Pool, type Routing, type Principal, type Provider, type LedgerLike, type UserPrincipal } from "@secondaxis/core";
 import type { CredentialSource } from "./protocol";
 import { isWorkspaceTool, loadDeveloperPolicy } from "./policyImport";
 import type { Roles } from "./roles";
 import { inspectRead, protectedPath, shellLimit } from "./readOnlyShell";
 import { Accounts, engine, label, tags } from "./accounts";
-import { modelName, modelRoute, switchable } from "./models";
+import { modelName, modelRoute, savedChoice, switchable } from "./models";
 import { discovered, refreshCatalog } from "./modelCatalog";
 import { Claude } from "./claude";
 import { Codex } from "./codex";
 import { Subscriptions } from "./subscriptions";
 import { resolveProviderConfig } from "./config";
+import type { NextTurn, Usage } from "./dreaming";
 
 export function selection(args = process.argv.slice(2), store = new Accounts()) {
   const flag = (name: string) => {
@@ -48,6 +49,8 @@ export interface TeamCapacity {
   pool(personal: Pool): Pool;
   credentials: CredentialSource;
   members(author: Principal): boolean;
+  /** The engines this member has an own account for. */
+  engines?(author: Principal): Engine[];
 }
 export function native(owner: string, cwd: string, scope = "main", accepts?: (id: string, author: Principal) => boolean,
   defaultModel: string | (() => string) = "auto", team?: TeamCapacity) {
@@ -80,7 +83,23 @@ export function native(owner: string, cwd: string, scope = "main", accepts?: (id
       ...(accepts ? { accepts } : {}),
       ...(team ? { members: team.members } : {}),
     });
-  }, defaultModel, () => autoPlan(route, { claude, codex }, pinned()));
+  }, defaultModel, () => autoPlan(route, { claude, codex }, pinned()), team?.engines && ((who) => team.engines!(who)));
+}
+
+/** What LM knows about the account that would run the owner's next turn like this one. Undefined when no account can, or when
+ *  it would be one that somebody else shares. */
+export async function planUsage(owner: UserPrincipal, next: NextTurn, team?: TeamCapacity, store = new Accounts()): Promise<Usage | undefined> {
+  const personal = new Subscriptions(store), pool = team ? team.pool(personal) : personal;
+  const route = modelRoute(selection(process.argv.slice(2), store).route, savedChoice(next.model)), accounts = await pool.accounts(owner, owner);
+  const [account] = candidates(accounts, pool, route, next.last);
+  if (!account || account.lent) return;
+  const used = personal.measured(account, pool.limits(account.name));
+  if (used !== undefined) return { used };
+  // A Claude setup token can't read its usage, and Claude Code often says only that a turn may go on. A sign on another
+  // account of that kind counts too: this one may be what is left for the owner's work.
+  const signs = candidates(accounts, { accounts: async () => accounts, limits: () => undefined, record() {} }, route)
+    .filter((a) => !a.lent && a.provider === account.provider).map((a) => personal.near(a.name, pool.limits(a.name)));
+  return { kind: account.provider === "claude" ? "Claude" : "Codex", near: signs.find((s) => s === "refused") ?? signs.find((s) => s) };
 }
 
 /** Read each engine's own model list in the background (modelCatalog.ts), from the same binaries turns use.
@@ -131,6 +150,7 @@ export function gate(tool: string, raw: unknown, root = process.cwd()): "deny" |
     "memory_search",
     "approval_history",
     "list_agents", // The manager role still checks the requester and any explicit ask/deny.
+    "chat_link",
     "pending_approvals", // Manager-only. The host validates owner evidence itself.
     "resolve_approval",
     "skill",
@@ -168,6 +188,12 @@ export function permissions(owner: string, root: string, preferences = loadDevel
   };
 }
 
+/** Which turns may use Claude's and Codex's own tools. Those run outside LM's sandbox, so a teammate's work never gets
+ *  them, not even on the owner's word about it (task 551). */
+export const nativeTurns = (role: NonNullable<ReturnType<Roles["forSession"]>>, owner: string) => (who: Principal) =>
+  !role.othersWork({ id: owner }) && (who.kind === "user" ||
+    (who.kind === "agent" && (role.delegatedRequest(who) !== undefined || !!role.factoryPeer?.(who))));
+
 // The legacy permission helper is also used without a bound execution
 // environment. Only a loop with the paired workspace may defer shell checks.
 export function localPermissions(
@@ -185,7 +211,7 @@ export function localPermissions(
         ? new Claude(store, existsSync(installed) ? installed : "claude", claude)
         : new Codex(store, store.codexBinary, codex, []));
   }), role?.readOnly, role?.delegatedRequest, role?.coding, role?.canInspectWorkspace, role?.autonomousGit, role?.localAws,
-    role?.factoryPeer, role?.ownerContinuation);
+    role?.factoryPeer, role?.ownerContinuation, role?.othersWork);
   return {
     ...defaults, ...session,
     // The role gate already applies permissionLimit for ordinary tools.
@@ -198,7 +224,8 @@ export function localPermissions(
           (tool === "create_agent" || tool === "worker_model")) return "allow" as const;
       // Effort: only what the host's grant, origin and scope decision allows.
       if (tool === "effort" && role?.effortAuthority && !("refused" in role.effortAuthority(who))) return "allow" as const;
-      if (isWorkspaceTool(tool) && (direct || role?.factoryPeer?.(who) || session.localAccess.delegatedRequest?.(who, tool) !== undefined))
+      // A teammate's own message works like the owner's: the rules bound to its sandbox decide (policyImport.ts).
+      if (isWorkspaceTool(tool) && (direct || (who.kind === "user" && role?.othersWork(who)) || role?.factoryPeer?.(who) || session.localAccess.delegatedRequest?.(who, tool) !== undefined))
         return "allow" as const;
       // A granted agent's factory_web: the role gate checked the grant and the initiator.
       if (tool === "factory_web" && role?.gate(tool, input, who) === "allow") return "allow" as const;

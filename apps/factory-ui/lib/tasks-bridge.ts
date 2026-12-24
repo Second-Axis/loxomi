@@ -5,6 +5,7 @@
 // #595 (queue-runtime a9d587a, #435 r7): scope=closed pages with an opaque cursor, and
 // PATCH {revision, title} renames. Older hosts answer scope=closed with 400; the board
 // only asks when the open list carries titleSource, and falls back to scope=all on a 400.
+import { ASK_ID, decodeAsk, decodeAsks, unsupportedAsks, type AskList } from "./asks";
 import { Failure } from "./projects";
 import {
   TITLE_MAX, TITLE_MIN, allows, boardError, cleanTitle, cursor, decodeBoard, decodeDetail, decodeTask, detailError,
@@ -20,9 +21,11 @@ export const queueOps: Record<string, string[]> = {
   "task-create": ["factory", "request", "title", "assignee", "urgency", "tags", "parent", "requestKey"],
   "task-update": ["factory", "id", "revision", "status", "assignee", "urgency", "tags", "needsOwner", "visibility", "adopt", "title"],
   "task-message": ["factory", "id", "text", "requestKey"],
+  "task-asks": ["factory"],
+  "task-answer": ["factory", "id", "ask", "answer", "text"],
 };
 // Members can't link tasks (links could point at hidden tasks) or adopt held work (#801:
-// the adopter pays for it, so only the owner can). Everything else is gated by caps.
+// the adopter pays for it, so only the owner can). The host gives them only the asks that were put to them. Everything else is gated by caps.
 export const memberQueueOps: Record<string, string[]> = {
   ...queueOps,
   "task-create": ["factory", "request", "title", "assignee", "urgency", "tags", "requestKey"],
@@ -115,7 +118,24 @@ export async function queue(b: Input, api: Api, member?: MemberScope) {
     if (b.parent !== undefined) body.parent = count(b.parent);
     return one(decodeTask((await friendly(api<{ task?: unknown }>(base(factory), body)))?.task));
   }
+  if (op === "task-asks") {
+    try { return decodeAsks(await api<unknown>(base(factory) + "/asks")); }
+    catch (e) {
+      // A host from before asks reads "asks" as a task id.
+      if (e instanceof Failure && [404, 405, 501].includes(e.status)) return { status: "unsupported", message: unsupportedAsks } satisfies AskList;
+      throw e;
+    }
+  }
   const path = base(factory) + "/" + count(b.id);
+  if (op === "task-answer") {
+    check(typeof b.ask === "string" && ASK_ID.test(b.ask));
+    check((b.answer === undefined) !== (b.text === undefined));
+    const body = b.answer === undefined ? { text: text(b.text, 20000) } : { answer: text(b.answer, 40) };
+    const r = await friendly(api<{ ask?: unknown }>(path + "/asks/" + b.ask + "/answer", body));
+    const ask = decodeAsk(r?.ask);
+    if (!ask) throw new Failure(502, "The host returned an unexpected answer.");
+    return { ask };
+  }
   const detail = async () => {
     try { return one(decodeDetail(await api(path))); }
     catch (e) {
@@ -167,9 +187,8 @@ export async function queue(b: Input, api: Api, member?: MemberScope) {
     }
   }
   // task-message: an update on the task. Replays of the same key return the original.
-  // Notes are owner-only; a member's update uses the host default kind ("message").
+  // The host's default kind wakes the task's worker. A note would only sit there (task 394).
   const message: Input = { text: text(b.text, 20000), requestKey: key(b.requestKey) };
-  if (!member) message.kind = "note";
   const r = await friendly(api<{ task?: unknown }>(path + "/messages", message));
   return one(decodeTask(r?.task));
 }

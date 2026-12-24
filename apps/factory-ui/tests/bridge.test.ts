@@ -7,11 +7,12 @@ async function test(name: string, check: () => Promise<void>) {
   await check();
   console.log("PASS", name);
 }
-import { bridge, localAddress } from "../lib/bridge";
+import { localAddress } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects, validateHost } from "../lib/projects";
 import { approvalContext, approvalText, forStream, type Directory, type Entry } from "../lib/protocol";
 import { actionFeedback } from "../lib/client";
-import { failed, filterDirectory, streamActivity, workerStatus } from "../lib/activity";
+import { about, chatName, failed, filterDirectory, jobLine, streamActivity, workerStatus } from "../lib/activity";
 
 const configured = () => projects(JSON.stringify({ Alpha: "/fixtures/alpha", Beta: "/fixtures/beta" }));
 const [a, b] = configured();
@@ -319,13 +320,28 @@ await test("navigation searches only the current directory and never duplicates 
   assert.equal(filterDirectory(directory, "ci-").workers.length, 1);
   assert.equal(filterDirectory(directory, "27").sessions[0].sessionId, "session-27");
   assert.deepEqual(filterDirectory({workers:[], sessions:[]}, "ci-"), {workers:[], sessions:[]});
-  // A general worker is listed by its job, and found by the job or its id.
-  const general = {...directory.workers[0]!, name:"worker-a3227abb0c465f8e", description:"Fix the login page", general:true as const};
-  for (const query of ["", "login", "a3227"]) {
-    const [listed] = filterDirectory({workers:[general], sessions:[]}, query).workers;
-    assert.deepEqual([listed!.name, listed!.description, listed!.agentId], ["Fix the login page", "worker-a3227abb0c465f8e", "w"]);
-  }
+  // A general worker is found by its lasting name, its job or its id, and its row stays as it was.
+  const general = {...directory.workers[0]!, name:"worker-a3227abb0c465f8e", label:"Heron", description:"", general:true as const,
+    jobTitle:"Fix the login page", jobOpen:true as const};
+  for (const query of ["", "heron", "login", "a3227"]) assert.deepEqual(filterDirectory({workers:[general], sessions:[]}, query).workers, [general]);
+  assert.deepEqual(filterDirectory({workers:[general], sessions:[]}, "puffin").workers, []);
   assert.equal(directory.sessions.length, 2);
+});
+
+await test("an agent shows its lasting name with its job beside it, and an older host's rows still read", async () => {
+  const row = { name:"worker-a3227abb0c465f8e", general:true as const };
+  const now = { ...row, label:"Heron", description:"Fix the login page", jobTitle:"Fix the login page" };
+  assert.deepEqual([chatName(now), jobLine({ ...now, jobOpen:true }), jobLine(now)], ["Heron", "on: Fix the login page", "last: Fix the login page"]);
+  // A teammate's row has no job. A new worker has none yet.
+  const member = { ...row, label:"Heron", description:"" };
+  assert.deepEqual([chatName(member), jobLine(member), about(member)], ["Heron", undefined, "worker-a3227abb0c465f8e"]);
+  // An older host: no label, and the job is the description. A teammate gets neither.
+  const old = { ...row, description:"Fix the login page" };
+  assert.deepEqual([chatName(old), jobLine(old), about(old)], ["Fix the login page", undefined, "worker-a3227abb0c465f8e"]);
+  assert.equal(chatName({ ...row, description:"" }), "worker-a3227abb0c465f8e");
+  // A standing agent goes by its own name, or by its id on an older host.
+  const lead = { name:"backend-lead", description:"Owns the API" };
+  assert.deepEqual([chatName({ ...lead, label:"Backend lead" }), chatName(lead), about(lead)], ["Backend lead", "backend-lead", "Owns the API"]);
 });
 
 await test("the transcript drops tool failures, engine events and the harness's system notes; the reply stays", async () => {

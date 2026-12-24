@@ -1,11 +1,16 @@
+import { shellGuard } from "./shellGuard";
+import { AGENT_MARK } from "./underAgent";
 import { nativeAction } from "./approvalRelay";
+import { shellCommandName } from "./shellCommandName";
 import { EffortUnsupported, isEffortChoice, type Account, type Adapter, type Attempt, type Limits, type Outcome, type UserPrincipal } from "@secondaxis/core";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { codexTurnInput } from "@secondaxis/providers";
 import { Accounts, childEnv } from "./accounts";
+import { memberCodex } from "./memberCodex";
+import { linkLogin } from "./sharing";
 import { codexHome } from "./subscriptions";
-import { doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, scrub, transport, type CredentialSource } from "./protocol";
+import { doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, notTheirs, scrub, transport, type CredentialSource } from "./protocol";
 
 type Window = { usedPercent: number; resetsAt?: number };
 type Snapshot = {
@@ -15,9 +20,9 @@ type Snapshot = {
   spendControlReached?: boolean;
 };
 /** turn/start parameters. Codex requires `input: UserInput[]` to start a turn,
- *  so a host Queue wake is still a user-role input item on the wire. It carries
- *  only the host's structured reference, and the stable `turnTrigger` source
- *  classification names it a Queue wake (app-server protocol v2 TurnStartParams). */
+ *  so a host Queue wake or an agent's scheduled wake-up is still a user-role input
+ *  item on the wire. The stable `turnTrigger` source classification says that LM
+ *  started the turn, not a person (app-server protocol v2 TurnStartParams). */
 export function codexTurnStart(thread: string, turn: Pick<Attempt, "prompt" | "images" | "wake">, effort?: string) {
   return {
     threadId: thread,
@@ -44,25 +49,42 @@ export function codexQuota(data: Snapshot): Limits {
   return { used, ...(reset ? { resetsAt: reset } : {}) };
 }
 class UnsupportedModel extends Error {}
-const TEAM_KEY_ENV = "LOXOMI_TEAM_OPENAI_KEY";
+/** The team's OpenAI key goes to Codex over its stdin, once it runs, and stays in its memory: every program on this Mac can
+ *  read another's environment (task 858), and Codex wrote its own to a file in shell_snapshots. */
 const teamProvider = [
+  "-c", 'cli_auth_credentials_store="ephemeral"',
   "-c", 'model_providers.loxomi-team.name="OpenAI"',
   "-c", 'model_providers.loxomi-team.base_url="https://api.openai.com/v1"',
-  "-c", 'model_providers.loxomi-team.env_key="' + TEAM_KEY_ENV + '"',
+  "-c", "model_providers.loxomi-team.requires_openai_auth=true",
   "-c", 'model_providers.loxomi-team.wire_api="responses"',
   "-c", 'shell_environment_policy.inherit="core"',
 ];
+/** Off for work that isn't the owner's. First what Codex would load from the account itself or the holder's setup: their
+ *  ChatGPT apps, plugins, hooks and memories. Then the tools it brings along: LM's own are the only ones such work gets.
+ *  Codex refuses to start on a feature name it doesn't know, so a renamed one fails closed. The last ones go in as settings,
+ *  which it may not know: without an environment (turn/start) its shell, patches and image viewer refuse anyway. */
+const APART = [
+  ...["apps", "plugins", "hooks", "memories", "image_generation"].flatMap((feature) => ["--disable", feature]),
+  "-c", 'web_search="disabled"', "-c", "agents.enabled=false",
+  ...["goals", "shell_tool", "unified_exec", "view_image", "sleep_tool"].flatMap((feature) => ["-c", "features." + feature + "=false"]),
+];
 /** Where and how a Codex child runs for one account.
- *  - Team OpenAI key: a custom provider whose env_key names a child-only
- *    variable. Nothing is written to disk, no secret is on the command line
- *    and Codex's shell environment keeps only core variables.
+ *  - Team OpenAI key: a custom provider that uses the key Codex is signed in with. Nothing is written to disk and no
+ *    secret is on the command line or in the environment. Codex's shell environment keeps only core variables.
  *  - Member subscription: its own private CODEX_HOME, re-checked now.
- *  - Personal account: unchanged.
+ *  - An account its holder shares, for someone else (task 455): a home of its own with a link to the login.
+ *  - Personal account: Codex's usual home. For work that isn't the owner's (`apart`), a home of its own as above.
+ *  Work that isn't the owner's gets that home as its HOME too, since Codex reads ~/.agents/skills whatever CODEX_HOME says.
  *  Undefined means the credential is no longer usable. */
-export async function codexLaunch(account: Account, store: Accounts, team?: CredentialSource, initiator?: UserPrincipal) {
+export async function codexLaunch(account: Account, store: Accounts, team?: CredentialSource, initiator?: UserPrincipal, turn?: Attempt["turn"], apart?: boolean) {
   let home: string;
   let apiKey: string | undefined;
-  if (isTeamAccount(account)) {
+  if (notTheirs(account, team, initiator)) return;
+  if (account.lent) {
+    const lent = await team?.lend?.(account, initiator, turn);
+    if (!lent) return;
+    home = lent.home;
+  } else if (isTeamAccount(account)) {
     const found = await team?.secret(account).catch(() => undefined);
     if (!found || found.kind !== "openai-api-key") return;
     apiKey = found.value;
@@ -76,12 +98,17 @@ export async function codexLaunch(account: Account, store: Accounts, team?: Cred
     // Codex's own login, deleted in Settings after selection picked it (task 343): move on to the next account.
     if (account.local && !store.has(account.name)) return;
     home = codexHome(store, account);
+    if (apart) {
+      const own = store.apart(account.name);
+      if (!linkLogin(own, join(home, "auth.json"))) return;
+      home = own;
+    }
   }
   const provider = apiKey ? "loxomi-team" : "openai";
   return {
     home, apiKey, provider,
-    args: ["-c", 'model_provider="' + provider + '"', ...(apiKey ? teamProvider : [])],
-    env: { ...childEnv(), CODEX_HOME: home, ...(apiKey ? { [TEAM_KEY_ENV]: apiKey } : {}) } as Record<string, string>,
+    args: ["-c", 'model_provider="' + provider + '"', ...(apiKey ? teamProvider : []), ...(apart ? APART : [])],
+    env: { ...childEnv(), [AGENT_MARK]: "1", CODEX_HOME: home, ...(apart ? { HOME: home } : {}) } as Record<string, string>,
   };
 }
 /** #178: where a finished Codex item worked. A command given its own workdir (Codex runs each command
@@ -124,6 +151,7 @@ export class Codex implements Adapter {
     private model?: string,
     private alternatives: string[] = [],
     private team?: CredentialSource,
+    private member = memberCodex,
   ) {}
   async run(turn: Attempt) {
     let acted = false;
@@ -154,7 +182,10 @@ export class Codex implements Adapter {
     throw new Error("Codex declined all configured models.");
   }
   private async attempt(turn: Attempt, requested?: string) {
-    const launch = await codexLaunch(turn.account, this.store, this.team, turn.initiator);
+    // The CLI's own tools read the owner's files, so a shared account and someone else's work never run with them.
+    const apart = !!turn.apart || !!turn.account.lent;
+    const launch = apart && turn.nativeTools ? undefined
+      : await codexLaunch(turn.account, this.store, this.team, turn.initiator, turn.turn, apart);
     if (!launch) return { outcome: "auth" as const };
     const { home, apiKey, provider } = launch;
     // Use the user's integrations only for ordinary native coding.
@@ -178,12 +209,20 @@ export class Codex implements Adapter {
       active = "";
     // Codex can be silent throughout a native tool call or reasoning step.
     // Keep the startup watchdog, then let turn/completed or cancellation end the turn.
-    const io = transport([this.binary, "app-server", ...launch.args, ...disabled], launch.env, turn, () => !!active);
+    // Codex builds its shells' environment itself, by the person's own policy. `set` adds to it, and PATH stays theirs.
+    const { PATH: _, ...guarded } = shellGuard(turn, this.store.root);
+    const guard = Object.entries(guarded).flatMap(([name, value]) => ["-c", `shell_environment_policy.set.${name}=${JSON.stringify(value)}`]);
+    const command = isSubscriptionAccount(turn.account) || apart ? this.member(this.binary) : [this.binary];
+    const io = transport([...command, "app-server", ...launch.args, ...guard, ...disabled], launch.env, turn, () => !!active);
     const rpc = (id: number, method: string, params: unknown) => io.send({ id, method, params });
     let lastUsageTotal: number | undefined;
     let steerId = 100;
     let steering: { id: number; accept(): void } | undefined;
     let refused = false;
+    // What each file change of this turn does. Its approval request names only the item.
+    const changes = new Map<string, unknown>();
+    // Notes that explain a refused step to the model. They need no acknowledgement.
+    const notes = new Set<number>();
     let unsubscribe: (() => void) | undefined;
     let arrivedDuringSteer = false;
     const steer = () => {
@@ -242,15 +281,27 @@ export class Codex implements Adapter {
               },
             });
           } else if (/^item\/(commandExecution|fileChange)\/requestApproval$/.test(m.method)) {
-            const tool = "codex." + m.method.split("/")[1];
+            const tool = "codex." + m.method.split("/")[1], cwd = typeof p.cwd === "string" ? p.cwd : turn.cwd;
+            // The request without its own ids and the model's words for it: the same step asks the same way again.
+            const { threadId: _t, turnId: _u, itemId, approvalId: _a, startedAtMs: _s, reason: _r, ...step } = p;
+            const change = changes.get(itemId);
+            let note = "";
             const ok = turn.nativeTools && !benchmark && p.threadId === thread && active && p.turnId === active &&
               await turn.nativeTools.confirm(tool, nativeAction(tool, {
-                command: p.command, reason: p.reason, grantRoot: p.grantRoot,
-              }, typeof p.cwd === "string" ? p.cwd : turn.cwd));
+                command: p.command, reason: p.reason, grantRoot: p.grantRoot, ...(change ? { changes: change } : {}),
+              }, cwd), tool === "codex.fileChange" && !change ? undefined
+                : { exact: { input: { ...step, ...(change ? { changes: change } : {}) }, cwd }, waiting: text => { note = text; } });
+            // Codex tells the model only that the user rejected the step. This says why, and it goes first, so that it is
+            // there when Codex goes on.
+            if (note && !turn.signal.aborted) {
+              notes.add(steerId);
+              rpc(steerId++, "turn/steer", { threadId: thread, expectedTurnId: active, input: codexTurnInput(note) });
+            }
             io.send({ id: m.id, result: { decision: ok ? "accept" : "decline" } });
           } else io.send({ id: m.id, error: { code: -32601, message: "Use Loxomi tools" } });
           continue;
         }
+        if (notes.delete(m.id)) continue;
         if (steering && m.id === steering.id) {
           // A rejected or unsupported steer falls back to a fresh input at
           // the end of the turn. Never fail the original tool call for it.
@@ -264,8 +315,10 @@ export class Codex implements Adapter {
         } else if (m.id === 1 && m.result) {
           io.send({ method: "initialized" });
           // An API key has no ChatGPT account or subscription windows.
-          if (apiKey) rpc(6, "model/list", { limit: 100 });
+          if (apiKey) rpc(7, "account/login/start", { type: "apiKey", apiKey });
           else rpc(2, "account/read", { refreshToken: false });
+        } else if (m.id === 7 && m.result) {
+          rpc(6, "model/list", { limit: 100 });
         } else if (m.id === 2) {
           if (m.result?.account?.type !== "chatgpt") return { outcome: "auth" as const };
           rpc(3, "account/rateLimits/read", {});
@@ -309,6 +362,7 @@ export class Codex implements Adapter {
             throw new Error("Codex attempted a different model. Check the configured Codex model.");
           thread = m.result.thread.id;
           turn.model?.(m.result.model ?? requested ?? "default", "selected");
+          turn.nativeSession?.(m.result.thread.id);
           const effort = codexEffort(turn.effort, efforts, m.result.model ?? requested);
           if (turn.effort) turn.effortResult?.(turn.effort, effort.sent ?? null, effort.reason);
           // One of the four effort choices is never run at another level or
@@ -334,8 +388,10 @@ export class Codex implements Adapter {
         } else if (p.threadId === thread && thread) {
           if (turn.nativeTools && (m.method === "item/started" || m.method === "item/completed") &&
               ["commandExecution", "fileChange", "mcpToolCall"].includes(p.item?.type)) {
+            if (p.item.type === "fileChange" && Array.isArray(p.item.changes)) changes.set(p.item.id, p.item.changes);
             turn.nativeTools.trace(p.item.id, "codex." + p.item.type, m.method === "item/started" ? "started" :
-              p.item.status === "failed" ? "failed" : "completed");
+              p.item.status === "failed" ? "failed" : "completed", undefined,
+              m.method === "item/started" && p.item.type === "commandExecution" ? shellCommandName(p.item.command) : undefined);
             if (m.method === "item/completed" && p.item.status !== "failed") {
               const worked = codexWorkdir(p.item, turn.cwd);
               if (worked) turn.nativeTools.workdir?.(worked);

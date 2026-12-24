@@ -15,12 +15,24 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
+packages:
+  # GitHub's Markdown parser, for agent messages. Its license is in THIRD_PARTY_NOTICES.md, which ships in the app.
+  swift-cmark:
+    url: https://github.com/swiftlang/swift-cmark.git
+    exactVersion: 0.9.0
 targets:
   LM:
     type: application
     platform: iOS
     sources:
       - path: LM
+      - path: ../../THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+    dependencies:
+      - package: swift-cmark
+        product: cmark-gfm
+      - package: swift-cmark
+        product: cmark-gfm-extensions
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.secondaxis.lm

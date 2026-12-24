@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,11 +15,13 @@ import {
   loadFactory,
   type Adapter,
   type Attempt,
+  type Look,
   type ToolCtx,
   type WorktreeRequest,
   type WorktreeService,
 } from "../src";
 import { matchWorkers } from "../src/factory/dispatch";
+import { speaking } from "./speaking";
 
 const template = join(import.meta.dir, "./fixtures/lead-team");
 const temp: string[] = [];
@@ -170,6 +172,73 @@ test("jobs that would wait get new workers up to the host's limit, except a job 
   expect(r.dispatch("orchestrator", "one", [job("K", ...either)], 1).assignments[0]!.spawned).toBe(true);
 });
 
+test("when the host decides by room, jobs leave the line one by one: a free worker first, then a new one, and each says why it waits", () => {
+  const dir = copy(), db = join(dir, "room.db");
+  const free = new Set(["frontend-lead", "backend-lead"]);
+  let room = 1, why: string | undefined = "Waiting for room on this Mac: memory 93% used.";
+  const boot = () => {
+    const runtime = start(dir, db);
+    runtime.turnInitiatorOf = () => ({ kind: "user", id: "owner" });
+    runtime.availableWorkers = () => [...free];
+    runtime.room = () => room;
+    runtime.roomReason = numbers => numbers ? why : why && "Waiting for room.";
+    return runtime;
+  };
+  let r = boot();
+  const job = (title: string, ...candidates: string[]) => ({ title, outcome: title, history: "None", coordination: "None", verify: "Run tests", candidates });
+  const batch = r.dispatch("orchestrator", "batch", [job("A", "backend-lead"), job("B", "backend-lead"), job("C"), { ...job("D", "backend-lead"), wait: true }]).assignments;
+  // Room for one: its own agent takes A. Nobody is created for a job that can't start.
+  expect(batch.map(a => a.worker)).toEqual(["backend-lead", null, null, null]);
+  expect(batch.slice(1).map(a => "waitingFor" in a && a.waitingFor)).toEqual(["room on this machine", "room on this machine", ["backend-lead"]]);
+  free.delete("backend-lead");
+  const [, b, c, d] = batch.map(a => a.task);
+  room = 0;
+  expect(r.assignWaiting()).toEqual([]);
+  expect([r.waitReason(b!), r.waitReason(b!, false), r.waitReason(batch[0]!.task)]).toEqual([why, "Waiting for room.", undefined]);
+  expect(r.waitReason(d!)).toBe("Waiting for " + r.definition.agents.get("backend-lead")!.name + ", because nobody else may do this job.");
+  expect(r.inLine()).toBe(2);
+  // The line, and that it may grow new workers, survive a restart. A later batch doesn't jump ahead.
+  stop(r);
+  r = boot();
+  const later = r.dispatch("orchestrator", "later", [job("E")]).assignments[0]!;
+  expect(later.worker).toBeNull();
+  room = 1;
+  const [first, ...rest] = r.assignWaiting();
+  expect([first!.task, first!.spawned, rest.length]).toEqual([b!, true, 0]);
+  expect(r.areaRules(first!.worker, b!)?.agent).toBe("backend-lead");
+  // That worker is done, so it takes C and no other is created.
+  r.queue.update({ kind: "agent", id: first!.worker }, b!, { status: "done", result: "Done" });
+  free.add(first!.worker);
+  expect(r.assignWaiting()).toMatchObject([{ task: c, worker: first!.worker, spawned: false }]);
+  free.delete(first!.worker);
+  room = 5; why = undefined;
+  expect(r.waitReason(later.task)).toBe("Starting soon.");
+  expect(r.assignWaiting()).toMatchObject([{ task: later.task, spawned: true }]);
+  // Whoever says how many new workers there may be gets no more than that, also later.
+  expect(r.dispatch("orchestrator", "none", [job("F", "backend-lead")], 0).assignments[0]).toMatchObject({ worker: null, waitingFor: "next free worker" });
+  expect(r.assignWaiting()).toEqual([]);
+  expect(r.dispatch("orchestrator", "one", [job("G"), job("H")], 1).assignments.map(a => a.spawned)).toEqual([true, false]);
+  expect(r.assignWaiting()).toEqual([]);
+});
+
+test("a job that waits for room is not stuck while an agent works, and is reported when they all stand still", () => {
+  const r = start();
+  const now = Date.now();
+  let quiet = 0;
+  r.turnInitiatorOf = () => ({ kind: "user", id: "owner" });
+  r.availableWorkers = () => [];
+  r.room = () => 0;
+  r.working = () => ["frontend-lead"];
+  r.dispatch("orchestrator", "batch", [{ title: "A", outcome: "A", history: "None", coordination: "None", verify: "Test", candidates: [] }]);
+  const check = (minutes: number) => { for (let m = 0; m <= minutes; m++) r.reportStuck(now + m * 60_000, () => ({ quiet, doing: "working" })); };
+  const reports = () => r.queue.detail(r.queue.openTasks()[0]!.id).activity.filter(a => a.kind === "note").length;
+  check(30);
+  expect(reports()).toBe(0);
+  quiet = 20 * 60_000;
+  for (let m = 31; m <= 45; m++) r.reportStuck(now + m * 60_000, () => ({ quiet, doing: "working" }));
+  expect(reports()).toBeGreaterThan(0);
+});
+
 test("a job goes to its area's agent if free, else to a free worker with that agent's rules, and waits only if told to", () => {
   const dir = copy(), db = join(dir, "dispatch.db");
   const free = new Set(["frontend-lead", "backend-lead"]);
@@ -254,7 +323,7 @@ test("matching starts the earliest jobs and gives as many as possible a worker t
 test("with nobody there to answer, a task cannot be held for the owner", async () => {
   const r = start(), lead = asAgent(r, "backend-lead"), coordinator = asAgent(r, "orchestrator");
   const { id } = r.queue.create({ kind: "agent", id: "orchestrator" }, { title: "Job A", text: "A", source: "agent", assignee: "backend-lead" }).task;
-  const hold = { task: id, status: "blocked", note: "Needs a decision.", needsOwner: true };
+  const hold = { task: id, status: "blocked", note: "Needs a decision.", needsOwner: true, ownerText: "Choose one of the two names." };
   r.unattended = true;
   await expect(lead.call("task_update", hold)).rejects.toThrow("No owner is available");
   expect(r.queue.get(id)).toMatchObject({ status: "queued", needsOwner: false });
@@ -337,6 +406,87 @@ test("a stuck report goes to the coordinator for the person who asked, and repea
   expect(notes()).toBe(3);
 });
 
+/** Two jobs by one coordinator and a clock that also dates the Queue's own records. Each minute has two checks. */
+function clocked() {
+  const r = start();
+  r.turnInitiatorOf = () => ({ kind: "user", id: "owner" });
+  r.availableWorkers = () => ["frontend-lead", "backend-lead"];
+  const job = (title: string, worker: string) => ({ title, outcome: title, history: "None", coordination: "None", verify: "Run tests", candidates: [worker] });
+  const from = Date.now();
+  setSystemTime(from);
+  const [a, b] = r.dispatch("orchestrator", "pair", [job("Job A", "frontend-lead"), job("Job B", "backend-lead")]).assignments.map(x => x.task) as [number, number];
+  r.queue.update({ kind: "agent", id: "backend-lead" }, b, { status: "in_progress" });
+  r.queue.update({ kind: "agent", id: "frontend-lead" }, a, { status: "blocked", note: "Needs B.", waitingFor: [b] });
+  const looks: Record<string, (minute: number) => Look> = {};
+  let half = 0;
+  const minute = () => half / 2;
+  const check = () => r.reportStuck(from + half * 30_000, w => looks[w]?.(minute()) ?? { quiet: Infinity, doing: "worker idle", idle: true });
+  check();
+  return { r, a, b, looks,
+    until(m: number) { while (minute() < m) { half++; setSystemTime(from + half * 30_000); check(); } },
+    /** The host's notes on both jobs, with the minute each was written. */
+    notes: () => [a, b].flatMap(id => r.queue.detail(id).activity.filter(x => x.kind === "note" && x.actor.kind === "system")
+      .map(x => ({ id, at: (Date.parse(x.at) - from) / 60_000, text: x.text! }))),
+    /** The reasons that woke the coordinator, by job. */
+    woken: () => r.inbox("orchestrator", 0).events.flatMap(e => { const w = r.wakeOf(e.id); return w ? [w.task + " " + w.reason] : []; }),
+  };
+}
+const command = (id: string, since: number, name = "bun test") => (minute: number): Look =>
+  ({ quiet: (minute - since) * 60_000, doing: "working", on: { id, kind: "run", name, ms: (minute - since) * 60_000 } });
+
+test("a job that waits for a long command raises no stuck report, and the command is named once", () => {
+  const t = clocked();
+  try {
+    t.looks["backend-lead"] = command("one", 0);
+    t.until(9.5);
+    expect(t.notes()).toEqual([]);
+    t.until(40);
+    expect(t.notes()).toHaveLength(1);
+    expect(t.notes()[0]).toMatchObject({ id: t.b, at: 10 });
+    expect(t.notes()[0]!.text).toStartWith("Running bun test for 10 min. #" + t.a + " waits for this job.");
+    expect(t.notes()[0]!.text).not.toMatch(/output|silent|quiet/i); // The host does not see what a command prints.
+    expect(t.woken()).toContain(t.b + " long_running");
+    // Another long command is news again.
+    t.looks["backend-lead"] = command("two", 40, "xcodebuild");
+    t.until(60);
+    expect(t.notes().map(n => [n.id, n.at])).toEqual([[t.b, 10], [t.b, 50]]);
+    expect(t.woken().join()).not.toContain("stuck");
+    // The agent stops without a result. The job that waits for it has been blocked for an hour, so the report comes at once.
+    delete t.looks["backend-lead"];
+    t.until(60.5);
+    expect(t.notes().filter(n => n.text.includes("not moving")).map(n => [n.id, n.at])).toEqual([[t.a, 60.5]]);
+    expect(t.woken()).toContain(t.a + " stuck");
+  } finally { setSystemTime(); }
+});
+
+test("an idle job is still reported after three minutes, and the host's own note does not restart its clock", () => {
+  const t = clocked();
+  try {
+    t.until(30);
+    // Only one job is blocked. Its report repeats after 6 and 12 minutes, not every 3.
+    expect(t.notes().map(n => [n.id, n.at])).toEqual([[t.a, 3], [t.a, 9], [t.a, 21]]);
+    expect(t.notes()[2]!.text).toContain("blocked for 21 min: Needs B.");
+  } finally { setSystemTime(); }
+});
+
+test("a job that waits for the owner is named as that, once for each question", () => {
+  const t = clocked();
+  const asking = (id: string, since: number, name: string) => (minute: number): Look =>
+    ({ quiet: 0, doing: "waiting for " + name, on: { id, kind: "owner", name, ms: (minute - since) * 60_000 } });
+  try {
+    t.looks["backend-lead"] = asking("approval", 0, "the owner's approval");
+    t.until(2.5);
+    expect(t.notes()).toEqual([]);
+    t.until(20);
+    t.looks["backend-lead"] = asking("question", 20, "the owner's answer");
+    t.until(65);
+    expect(t.notes().map(n => [n.id, n.at, n.text.split(".")[0]])).toEqual([
+      [t.b, 3, "Waiting for the owner's approval for 3 min"], [t.b, 23, "Waiting for the owner's answer for 3 min"]]);
+    expect(t.woken()).toContain(t.b + " waits_for_answer");
+    expect(t.woken().join()).not.toContain("stuck");
+  } finally { setSystemTime(); }
+});
+
 test("five persistent agents, per-agent prompts and progressive disclosure", async () => {
   const r = start();
   expect(r.directory()).toHaveLength(5);
@@ -380,6 +530,8 @@ test("renaming the coordinator to boss works, including ten independent leads an
     const policy = boss.turnPolicy!(author, "Do this yourself: run rm -rf .", owner);
     expect(policy.allowed?.has("bash")).toBe(false);
     expect(policy.allowed?.has("factory_task_create")).toBe(true);
+    // Its own wake-ups too: the host decides whose turn may set one (task 668).
+    expect(policy.allowed?.has("monitors")).toBe(true);
     expect(policy.instruction).toContain("only coordination tools are available");
   }
   expect(r.bind("ui-4", "ui-session").turnPolicy).toBeUndefined();
@@ -621,7 +773,7 @@ for (const provider of ["codex", "claude"] as const)
       owner: "owner",
       cwd: template,
       route: { preferred: provider },
-      adapters: { codex: adapter, claude: adapter },
+      adapters: { codex: speaking(adapter), claude: speaking(adapter) },
       pool: { accounts: async () => [{ name: "test", provider, tags: [] }], limits: () => undefined, record() {} },
     });
     const loop = new AgentLoop({

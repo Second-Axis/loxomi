@@ -95,7 +95,7 @@ const view = (role: "owner" | "admin" | "user", extra: Record<string, unknown> =
   ...extra,
 });
 const PERSONAL = "Personal · each person's jobs use only their own sign-ins. Team jobs are off.";
-const TEAM = "Team · team jobs run on the requester's own connected accounts.";
+const TEAM = "Team · team jobs run on the requester's own connected accounts, then on accounts shared with the team.";
 
 await test("Capacity Select (owner): Escape changes nothing; picking Personal writes once; the current value writes nothing", async () => {
   const writes: Record<string, unknown>[] = [];
@@ -135,6 +135,8 @@ await test("Add teammate Dialog: Escape in its Role Select and picking a role ke
   await click(opener);
   const dialog = bySlot("dialog-content")!;
   assert.ok(dialog, "the Dialog is open");
+  // Before anyone is added: what their agents' work can reach on this Mac.
+  assert.match(dialog.textContent!, /read and change every file in it, also files Git ignores.*Code they change runs on that Mac.*read keys that other programs there keep.*only people you would trust/s);
   const role = combobox(dialog, "Role");
   await escape(role);
   assert.ok(bySlot("dialog-content"), "Escape in the open Select left the Dialog open");
@@ -197,6 +199,39 @@ await test("CopyButton on the enrollment code: Copied when the clipboard takes i
   }
   assert.ok(!logged.some(line => line.includes(token)), "the code is never logged");
   assert.ok(!copy.textContent!.includes(token), "the button never echoes the code");
+  await page.unmount();
+});
+
+await test("the message for a new person has the download, the address to sign in with and the code; without one, the reason stands under the plain code (task 993)", async () => {
+  const { encodeInvite, decodeInvite } = await import("../lib/team/invite");
+  const invite = { page: "https://factory.acme.com", workspace: "a".repeat(64), code: "SYNTH-CODE-0003", email: "riya@example.com" };
+  let answer: Record<string, unknown> = { enrollmentToken: invite.code, invite: encodeInvite(invite) };
+  const page = await mount(<Teammates view={view("owner")} factory="atlas" pending={null} refresh={() => {}} mutate={(async () => answer) as never}/>);
+  const add = async (who: string) => {
+    await click(button(page.host, "Add teammate")!);
+    bySlot("dialog-content")!.querySelector<HTMLInputElement>('input[name="member"]')!.value = who;
+    await click(button(bySlot("dialog-content")!, "Add teammate")!);
+    return bySlot("dialog-content")!;
+  };
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, get: () => ({ writeText: async (text: string) => { copied.push(text); } }) });
+  let dialog = await add("riya@example.com");
+  const message = dialog.querySelector('[aria-label="Message for riya@example.com"]')!.textContent!;
+  assert.match(message, /Join atlas in LM.*https:\/\/github\.com\/\S+\/releases\/latest.*Join a Team.*Google as riya@example\.com/s);
+  assert.deepEqual(decodeInvite(message), invite, "LM.app reads the code out of the whole message");
+  assert.equal(dialog.querySelector('[aria-label="Enrollment code"]'), null, "one code to send, not two");
+  await click(button(dialog, "Copy")!);
+  assert.deepEqual(copied, [message]);
+  await click(button(dialog, "Done")!);
+
+  for (const [who, inviteProblem, says] of [["riya", "no_email", /add them with their Google email address/], ["riya@example.com", "remote_off", /turn on Remote access/],
+    ["riya@example.com", "not_set_up", /Google sign-in for LM\.app/]] as const) {
+    answer = { enrollmentToken: invite.code, inviteProblem };
+    dialog = await add(who);
+    assert.equal(dialog.querySelector('[aria-label="Enrollment code"]')!.textContent, invite.code);
+    assert.match(dialog.textContent!, says);
+    await click(button(dialog, "Done")!);
+  }
   await page.unmount();
 });
 

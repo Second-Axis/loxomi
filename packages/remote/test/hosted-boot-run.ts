@@ -19,10 +19,14 @@ type Scenario = {
   afterMs?: number;
   // The relay-verified address GET /v1/session answers (default owner@example.test).
   email?: string;
+  // The deployment's Google Workspace domain ("" when it has none).
+  domain?: string;
   // Hosting's stub-DOM style (#1886 r21 comparison): a NEW matchMedia object per call, a Proxy
   // getComputedStyle, rAF as setTimeout 0, and no-op Resize/IntersectionObservers. "hidden" adds its
   // default document.hidden / visibilityState: a truthy Proxy, i.e. a tab that never becomes visible.
   hostile?: boolean | "hidden";
+  // Typed into the enrollment code field before the first click.
+  code?: string;
 };
 const sc: Scenario = JSON.parse(readFileSync(scenarioFile!, "utf8"));
 const { GlobalRegistrator } = await import(Bun.resolveSync("@happy-dom/global-registrator", ui!));
@@ -57,12 +61,12 @@ process.on("uncaughtException", e => errors.push("uncaught: " + String(e)));
 const kept: Record<string, string> = existsSync(storeFile!) ? JSON.parse(readFileSync(storeFile!, "utf8")) : {};
 for (const [k, v] of Object.entries(kept)) sessionStorage.setItem(k, v);
 document.body.innerHTML = '<div id="root"></div>';
-(globalThis as Record<string, unknown>).LOXOMI_REMOTE = Object.freeze({ relayUrl: "https://relay.example.test", clientId: "fixture-client", domain: "example.test" });
+(globalThis as Record<string, unknown>).LOXOMI_REMOTE = Object.freeze({ relayUrl: "https://relay.example.test", clientId: "fixture-client", domain: sc.domain ?? "example.test" });
 
 const gis: string[] = [];
 let callback: ((r: { credential?: string }) => void) | undefined;
 (globalThis as Record<string, unknown>).google = { accounts: { id: {
-  initialize(o: { callback: typeof callback }) { gis.push("initialize"); callback = o.callback; },
+  initialize(o: { callback: typeof callback; hd?: string }) { gis.push("initialize" + (o.hd === undefined ? " any account" : "")); callback = o.callback; },
   renderButton() { gis.push("renderButton"); },
   prompt() { gis.push("prompt"); const renewed = sc.renew; if (renewed) setTimeout(() => callback?.({ credential: renewed }), 10); },
   disableAutoSelect() { gis.push("disableAutoSelect"); },
@@ -182,6 +186,10 @@ if (sc.signIn) {
 }
 const pageText = () => document.getElementById("root")?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 const steps = [pageText()];
+if (sc.code) {
+  const field = document.querySelector<HTMLInputElement>('input[name="code"]');
+  if (field) field.value = sc.code; else errors.push("no code field");
+}
 let lastClick = ops.length;
 for (const label of sc.click ?? []) {
   // A button's own text, or a session-list entry's label (its text also carries the event count).

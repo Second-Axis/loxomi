@@ -4,6 +4,7 @@
 // The harness must look the same in a screenshot and in a CI log, minus the
 // paint.
 
+import { withoutLinks } from "@secondaxis/core";
 import { parseTable, columnWidths, type Table } from "./markdownTable";
 
 const isTty = Boolean(process.stdout.isTTY);
@@ -308,7 +309,8 @@ export function renderMarkdown(text: string): string {
 }
 
 /** Inline spans: `code`, **bold**, *italic*. */
-function inline(text: string): string {
+function inline(source: string): string {
+  const text = withoutLinks(source); // A terminal can't open a chat in LM, so its link shows as the chat's name.
   if (!useColor) return text;
   return text
     .replace(/`([^`]+)`/g, (_m, code: string) => paint(code, c.cyan))

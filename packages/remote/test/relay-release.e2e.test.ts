@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { relayConfig } from "../src/config";
 import { googleVerifier } from "../src/google";
-import { OWNER_OPS, PUBLIC_OPS, ownerOp, relayOp, remoteOp } from "../src/policy";
+import { CONNECT_OPS, OWNER_OPS, PUBLIC_OPS, ownerOp, relayOp, remoteOp } from "../src/policy";
 import { Relay } from "../src/relay";
 import { MAX_BODY, MAX_FRAME, type ToConnector, type ToRelay } from "../src/wire";
 import { CLIENT_ID, DOMAIN, issuer } from "./fixtures";
@@ -61,7 +61,7 @@ async function post(text: string, email = OWNER) {
 describe("relay owner op gate", () => {
   test("every owner op reaches the connector, with the body unchanged", async () => {
     answer = (f, send) => json(f, send);
-    for (const op of [...PUBLIC_OPS, ...OWNER_OPS]) {
+    for (const op of [...PUBLIC_OPS, ...OWNER_OPS].filter(op => !CONNECT_OPS.has(op))) {  // those: mcp.e2e.test.ts
       seen.length = 0;
       const r = await post(JSON.stringify({ op, project: W1, session: "s_1" }));
       expect([op, r.status]).toEqual([op, 200]);
@@ -80,7 +80,10 @@ describe("relay owner op gate", () => {
   });
 
   test("the policy keeps member ops, owner ops and local-only ops apart", () => {
-    expect(remoteOp("send")).toBe(false); // members still can't chat through the connector's member path
+    // A paired teammate may chat, answer an approval that waits on them, keep their own MCP servers (task 317) share their own accounts (task 455) and bring agents (task 981); the host decides what each may do.
+    for (const op of ["send", "resolve", "mcp-list", "mcp-add", "mcp-remove", "account-share", "account-uses", "bring-agents"]) expect([remoteOp(op), relayOp(op)]).toEqual([true, true]);
+    for (const op of ["stop", "steer", "model", "effort", "session-effort", "effort-choice", "approvals", "approval-decide",
+      "new", "create", "configure", "branch", "merge", "monitors", "host-stats", "machines"]) expect(remoteOp(op)).toBe(false);
     expect(ownerOp("send")).toBe(true);
     expect(relayOp("enroll")).toBe(true); // existing member enrollment still passes the relay
     expect(relayOp("owner-request")).toBe(true); // explicit request (#1770 r42)

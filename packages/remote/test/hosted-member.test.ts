@@ -25,6 +25,8 @@ const OLD_RELAY = { status: 403, body: { error: "That action isn't available rem
 // Host JSON, as the host's member routes answer (not the UI's decoded shapes).
 const feed = JSON.parse(readFileSync(join(UI, "tests/fixtures/task-queue-feed.json"), "utf8"));
 const HOST = {
+  // An LM from before teammates' chats (task 317): its connector refuses the op, so the page keeps this view.
+  directory: { status: 403, body: { error: "That action isn't available remotely." } },
   factories: { status: 200, body: { factories: [{ id: "fixture-factory", role: "user" }] } },
   team: { status: 200, body: {
     factory: "fixture-factory", viewer: { principal: "user:member@example.test", role: "user" },
@@ -64,11 +66,11 @@ describe.skipIf(!REAL)("member Settings and Queue from host JSON, through the ho
       const r = load({ session: [session] });
       expect(r.errors).toEqual([]);
       const [settings, teammates, queue] = r.steps;
-      expect(settings).toMatch(/Accounts\s*Models\s*Teammates/);
+      expect(settings).toMatch(/Accounts\s*Models\s*MCP servers\s*Connections\s*Teammates/);
       expect(settings).not.toMatch(/Settings couldn't be loaded|unexpected result|Team settings aren't available/);
       // Teammates: the capacity line exists only once lib/settings has decoded the host's nested
       // settings.capacity (raw host JSON has no top-level capacity).
-      expect(teammates).toContain("Team · team jobs run on the requester's own connected accounts. Only the owner can change this.");
+      expect(teammates).toContain("Team · team jobs run on the requester's own connected accounts, then on accounts shared with the team. Only the owner can change this.");
       expect(r.ops).toContain("factories@ws1:bearer");
       expect(r.ops.some(o => o.startsWith("team@ws1:bearer"))).toBe(true);
       // Queue: the host's member board JSON decoded by lib/tasks.
@@ -76,7 +78,7 @@ describe.skipIf(!REAL)("member Settings and Queue from host JSON, through the ho
       expect(queue).not.toMatch(/The host returned an unexpected/);
       expect(r.ops.some(o => o.startsWith("tasks@ws1:bearer"))).toBe(true);
       // Members never send owner ops, whichever relay answers.
-      expect(r.ops.filter(o => /^(directory|detail|events|send|approvals|monitors)@/.test(o))).toEqual([]);
+      expect(r.ops.filter(o => /^(detail|events|send|approvals|monitors)@/.test(o))).toEqual([]);
     });
   }
 });

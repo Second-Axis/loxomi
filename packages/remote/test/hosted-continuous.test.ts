@@ -69,17 +69,43 @@ for (const hostile of [false, true]) describe.skipIf(!REAL)("post-sign-in, built
     expect(count(r, "events")).toBe(1);
     expect(count(r, "directory")).toBeGreaterThanOrEqual(3);
     expect(count(r, "detail")).toBeGreaterThanOrEqual(3);
-    expect(r.ops.some(o => /^factories@/.test(o))).toBe(false);
+    // The owner's page, never the member home: that one reads the team. The sidebar's Queue count
+    // (task 391) looks the Factories up every 10 s until it finds one; this fixture has none.
+    expect(r.ops.some(o => /^(team|capacity)@/.test(o))).toBe(false);
+    expect(count(r, "factories")).toBeGreaterThanOrEqual(1);
+    expect(count(r, "factories")).toBeLessThanOrEqual(3);
     expect(r.ops.every(o => o.endsWith(":bearer"))).toBe(true);
     bounded(r);
   });
-  test("member: sign-in → MemberHome, polling only member ops; 0 errors", () => {
+  test("owner: the message board's entry shows once the relay answers for it, and the page asks for it once", () => {
+    const r = life({ signIn: tok("board"), session: [OWNER], chat: { history: 1, live: 0, liveEveryMs: 1000 }, watchMs: 3_000, hostile, ops: {
+      factories: { status: 200, body: { status: "ok", factories: [{ id: "f1", role: "owner" }] } },
+      "message-board": { status: 200, body: { status: "ok", posts: [], topics: [], next: null } } } });
+    expect(r.errors).toEqual([]);
+    expect(r.text).toContain("Message board");
+    expect(count(r, "message-board")).toBe(1);
+  });
+  test("teammate: sign-in → the app and the chat, 20 s of polls and 5 live frames; every row once, no owner op, 0 errors", () => {
+    const r = life({ signIn: tok("teammate"), session: [MEMBER], chat: { history: 4, live: 5, liveEveryMs: 2000 }, watchMs: 20_000, hostile });
+    expect(r.errors).toEqual([]);
+    expect(Object.keys(r.rows).length).toBe(9);
+    for (const [text, times] of Object.entries(r.rows)) expect([text, times]).toEqual([text, 1]);
+    expect(count(r, "events")).toBe(1);
+    expect(count(r, "directory")).toBeGreaterThanOrEqual(3);
+    expect(count(r, "detail")).toBeGreaterThanOrEqual(3);
+    const chat = /^(session|directory|detail|events|queued)@/; // queued: their own waiting messages
+    expect(r.ops.filter(o => o.includes("@") && !chat.test(o) && !MEMBER_OPS.test(o))).toEqual([]);
+    bounded(r);
+  });
+  // An LM from before teammates' chats refuses the directory op; the page then shows Settings and the Queue only.
+  test("member on an older LM: sign-in → MemberHome, polling only member ops; 0 errors", () => {
     const r = life({ signIn: tok("member"), session: [MEMBER], watchMs: 20_000, hostile,
-      ops: { factories: { status: 200, body: { factories: [{ id: "f1", name: "Fixture factory", role: "member" }] } } } });
+      ops: { directory: { status: 403, body: { error: "That action isn't available remotely." } }, factories: { status: 200, body: { factories: [{ id: "f1", name: "Fixture factory", role: "member" }] } } } });
     expect(r.errors).toEqual([]);
     const relayed = r.ops.filter(o => o.includes("@"));
     expect(relayed.filter(o => !/^session@/.test(o)).length).toBeGreaterThanOrEqual(3);
-    expect(relayed.filter(o => OWNER_OPS.test(o) && !MEMBER_OPS.test(o))).toEqual([]);
+    // The one directory is the question itself, asked once after sign-in.
+    expect(relayed.filter(o => OWNER_OPS.test(o) && !MEMBER_OPS.test(o))).toEqual(["directory@ws1:bearer"]);
     expect(r.text).toContain("Signed in as owner@example.test");
     bounded(r);
   });

@@ -2,7 +2,7 @@
 // The op reads the LM host's GET /host/stats with the owner bearer and keeps numbers only; a host without the
 // route answers { status:"unsupported" }; a member sign-in never reaches it. Synthetic host only.
 import assert from "node:assert/strict";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions, signedIn } from "../lib/session";
 import { cpuText, gigabytes, hostStatsView, memoryText } from "../lib/host-stats";

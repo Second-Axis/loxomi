@@ -210,7 +210,7 @@ try {
   // ---------------------------------------------------------------- a conversation through the app's web app
   if (process.env.LM_E2E_SKIP_CONVERSATION === "1") console.log("SKIP conversation (LM_E2E_SKIP_CONVERSATION=1)");
   else {
-    const box = win.getByPlaceholder(/Message orchestrator/);
+    const box = win.getByPlaceholder(/Message Orchestrator/);
     await box.waitFor({ timeout: 2 * MIN });
     await box.fill("Read README.md and tell me what this project is.");
     await box.press("Enter");

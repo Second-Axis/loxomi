@@ -24,6 +24,7 @@ import {
   imageBytes,
   parseFiles,
   sendDigest,
+  visibleText,
   type FileAttachment,
   type FileMeta,
   type FileRef,
@@ -54,6 +55,7 @@ import {
   type UserPrincipal,
   type QueueWake,
   InitiatorRefused,
+  NoModelOutput,
 } from "@secondaxis/core";
 import { createHash, randomBytes } from "node:crypto";
 
@@ -78,10 +80,43 @@ export type EffortAuthority =
       delegated: boolean;
     };
 
+/** A Factory teammate's standing in one agent chat, from the host's own team record (docs/factory-team.md). */
+export type MemberTurns = { ok: true } | { ok: false; code: string; message: string };
+
+/** Who has one chat open right now, from live event sockets. Never stored. */
+export interface PresentRow { principal: string; name: string; role: SessionRole }
+
 export interface ServerOpts {
-  /** A personal subscription may never be spent by an invited driver. */
+  /** A personal subscription may never be spent by an invited driver. Only a
+   *  Factory agent chat takes a teammate's message, and the agent host runs it
+   *  on that teammate's own account (agents.memberRole). */
   ownerTurnsOnly?: boolean;
+  /** Member bearers that outlive a host restart (docs/factory-team.md). The store keeps only a hash of each
+   *  bearer, answers null for anyone who is no longer an active member, and drops a member's on removal. */
+  grants?: {
+    save(bearer: string, principal: Principal): void;
+    find(bearer: string): Principal | null;
+    /** The bearer was used; the store decides when to record it. */
+    used(bearer: string): void;
+  };
+  /** Takes what this person may not read out of anything the host sends them: other people's addresses
+   *  (docs/factory-team.md). Undefined: nothing to take out. */
+  redactFor?(principal: string, path?: string): ((text: string) => string) | undefined;
+  /** An event as this person may read it. */
+  eventFor?(principal: string, evt: LedgerEvent): LedgerEvent;
+  /** Someone is here: at most once a minute for each person, and when their last live socket closes. */
+  onSeen?(principal: string): void;
   agents?: {
+    /** A Factory teammate's role in this session: "driver" in an agent chat
+     *  while they are an active member, else null. Computed per request from
+     *  the team record, never stored per chat. The owner is never asked. */
+    memberRole?(session: string, principal: Principal): SessionRole | null;
+    /** GET /agents for a teammate: the narrowed rows they may see, or undefined when they may not. */
+    memberAgents?(principal: Principal): unknown[] | undefined;
+    /** Whether a teammate's message in this chat would run a turn, and why not. */
+    memberTurns?(session: string, principal: Principal): MemberTurns;
+    /** The owner decided this approval. A job's card and a call that went on without the answer follow from it. */
+    approvalResolved?(approvalId: string): void;
     control(req: Request): Promise<Response>;
     webhook(name: string, req: Request): Promise<Response>;
     /** The Factory's effort default for agents without their own; null clears it. */
@@ -90,12 +125,20 @@ export interface ServerOpts {
     effortOf?(name: string): unknown;
     /** The Factory agent whose session this is, from the host's own map. */
     agentOfSession?(sessionId: string): string | undefined;
+    /** Why nobody can write in this chat any more: its teammate left. It stays readable for the owner. */
+    endedChat?(sessionId: string): string | undefined;
     /** Whether this session's agent is offered the effort tool. */
     effortManager?(session: string): boolean;
     /** The host's effort decision for this session's current turn author. */
     effortAuthority?(session: string, author: Principal): EffortAuthority;
+    /** GET and PATCH /agents/settings: what the owner decides about this project's agents. */
+    settingsRoute?(req: Request): Promise<Response>;
+    /** When a job's approval was asked for, in ms. */
+    approvalFiledAt?(approvalId: string): number | undefined;
     /** Owner view and controls for one agent's monitors. */
     monitorRoute?(name: string, id: string | undefined, req: Request): Promise<Response>;
+    /** Owner view: every agent's monitors in one list. */
+    allMonitors?(): Response;
     /** `send` is present for a keyed human send. An inbox that implements
      *  keyedInputs persists send.requestKey and send.digest on the pending
      *  job, runs it through submit(..., { requestKey }) or steerInput(), and
@@ -121,6 +164,11 @@ export interface ServerOpts {
        *  "delivering" while it is held for the running turn (listed, not removable). */
       remove(session: string, principal: Principal, requestKey: string): "removed" | "delivering" | boolean;
     };
+    /** A person steers the turn that runs in this agent's session: whether it took the message, or undefined for a plain
+     *  session. The inbox keeps the message until the turn has read it. */
+    steer?(session: string, principal: Principal, text: string): boolean | undefined;
+    /** A person stopped the turn that runs in this session. */
+    turnStopped?(session: string): void;
     stop(): void;
   };
   /** #1607 file attachments. Present → plain sessions accept `files` and
@@ -136,9 +184,13 @@ export interface ServerOpts {
   /** Remote clients' Factory API (POST /factory, docs/REMOTE-MACHINES.md): the relay's
    *  /v1/factory body and answers, on this host. Reached with the owner bearer only. */
   factory?: (req: Request) => Promise<Response>;
+  /** /mcp and everything below it: agents outside LM (packages/cli/src/outside). It checks who may do what itself. */
+  outside?: (req: Request, path: string, who: { person: Principal | null; owner: boolean; port: number | undefined; hostPort: number; stopping: boolean }) => Promise<Response>;
   /** GET /host/stats (task 180): the host machine's system-wide CPU and memory use, for the owner's
    *  sidebar footer. Owner bearer only. Numbers only: no process names, paths or secrets. Absent → 404. */
   hostStats?: () => Promise<Record<string, unknown>>;
+  /** Called once, as the host begins to stop. */
+  onStopping?: () => void;
   port?: number;
   hostname?: string;
   ledger: Ledger;
@@ -316,8 +368,15 @@ export class HarnessServer {
    */
   private questions = new Map<
     string,
-    { sessionId: string; streamId: string; question: string; of?: string; options?: string[]; resolve: (a: { answer: string; from: Principal }) => void }
+    { sessionId: string; streamId: string; question: string; of?: string; options?: string[];
+      /** Who the asking turn works for; a teammate may answer only their own turn's question, or one addressed to them. */
+      initiator?: string;
+      resolve: (a: { answer: string; from: Principal }) => void }
   >();
+  /** Live event sockets per session and principal key, for presence. In memory only. */
+  private present = new Map<string, Map<string, { name: string; role: SessionRole; count: number }>>();
+  /** Teammates whose latest presence event in a session is presence.joined (session \0 key). Built lazily from the ledger. */
+  private joined = new Map<string, boolean>();
   private server: ReturnType<typeof Bun.serve> | null = null;
   private stopping = false;
   private shutdownTask?: Promise<void>;
@@ -347,7 +406,88 @@ export class HarnessServer {
     }
     for (const set of this.sockets.values())
       for (const ws of set) if ((ws.data as { principal?: string }).principal === key) ws.close(4401, "access revoked");
+    // A removed teammate leaves every agent chat they had joined, on the record.
+    for (const sessionId of this.sessions.keys()) {
+      if (!this.o.agents?.agentOfSession?.(sessionId) || !this.hasJoined(sessionId, key)) continue;
+      this.o.ledger.append(sessionId, { kind: "presence.left", author: p, payload: { reason: "removed" } });
+      this.joined.set(sessionId + "\0" + key, false);
+    }
     return n;
+  }
+
+  /** This principal's role in a served session: stored membership, else a Factory teammate's computed role. */
+  roleIn(sessionId: string, principal: Principal): SessionRole | null {
+    const meta = this.sessions.get(sessionId);
+    if (!meta) return null;
+    const stored = meta.members.get(pkey(principal));
+    if (stored) return stored;
+    if (pkey(principal) === pkey(this.owner)) return null;
+    return this.o.agents?.memberRole?.(sessionId, principal) ?? null;
+  }
+
+  /** Whether this teammate's latest presence event in the session is presence.joined. */
+  private hasJoined(sessionId: string, key: string): boolean {
+    const id = sessionId + "\0" + key;
+    let known = this.joined.get(id);
+    if (known === undefined) {
+      known = false;
+      for (const evt of this.o.ledger.events(sessionId))
+        if ((evt.kind === "presence.joined" || evt.kind === "presence.left") && pkey(evt.author) === key) known = evt.kind === "presence.joined";
+      this.joined.set(id, known);
+    }
+    return known;
+  }
+
+  /** When each person's last request came, and when onSeen last heard of them. */
+  private readonly requested = new Map<string, { at: number; told: number }>();
+  private saw(principal: string, leaving = false) {
+    const now = Date.now(), last = this.requested.get(principal), due = leaving || now - (last?.told ?? 0) >= 60_000;
+    this.requested.set(principal, { at: now, told: due ? now : last!.told });
+    if (due) this.o.onSeen?.(principal);
+  }
+  /** Whether this person has LM open: a chat's live events, or a request in the last two minutes. */
+  isHere(principal: string) {
+    return Date.now() - (this.requested.get(principal)?.at ?? 0) < 120_000 || [...this.present.values()].some((chat) => chat.has(principal));
+  }
+
+  /** Who has this chat open now: one row per principal, owner first. */
+  presentIn(sessionId: string): PresentRow[] {
+    const rows = [...(this.present.get(sessionId) ?? new Map()).entries()]
+      .map(([principal, p]) => ({ principal, name: p.name, role: p.role }));
+    return rows.sort((a, b) => Number(b.role === "owner") - Number(a.role === "owner") || a.name.localeCompare(b.name));
+  }
+
+  /** Count one live socket in or out; a principal's first and last socket change presence for everyone. */
+  private presence(sessionId: string, data: { principal?: string; name?: string; role?: SessionRole; author?: Principal }, delta: 1 | -1) {
+    const key = data.principal;
+    if (!key || !data.role) return;
+    let map = this.present.get(sessionId);
+    if (!map) this.present.set(sessionId, (map = new Map()));
+    const row = map.get(key) ?? { name: data.name ?? key, role: data.role, count: 0 };
+    row.count += delta;
+    if (row.count > 0) map.set(key, row);
+    else map.delete(key);
+    const changed = delta === 1 ? row.count === 1 : row.count === 0;
+    if (!changed) return;
+    if (delta === -1 && ![...this.present.values()].some((chat) => chat.has(key))) this.saw(key, true);
+    // A teammate's first visit to an agent chat (or their first after a removal) goes on the record once,
+    // so the agent knows who is in the room. Live presence itself is never stored.
+    if (delta === 1 && data.author && data.role !== "owner" && !this.sessions.get(sessionId)?.members.has(key) &&
+        this.o.agents?.agentOfSession?.(sessionId) && !this.hasJoined(sessionId, key)) {
+      this.joined.set(sessionId + "\0" + key, true);
+      this.o.ledger.append(sessionId, { kind: "presence.joined", author: data.author, payload: { role: data.role } });
+    }
+    const frame = JSON.stringify({ type: "presence", present: this.presentIn(sessionId),
+      change: { kind: delta === 1 ? "presence.joined" : "presence.left", principal: key, name: row.name } });
+    for (const ws of this.sockets.get(sessionId) ?? []) this.tell(ws, frame);
+  }
+  private eventFrame(ws: { data: unknown }, evt: LedgerEvent) {
+    const who = (ws.data as { principal?: string }).principal;
+    return JSON.stringify({ type: "event", event: who === undefined ? evt : this.o.eventFor?.(who, evt) ?? evt });
+  }
+  private tell(ws: { send: (s: string) => unknown; data: unknown }, frame: string) {
+    const who = (ws.data as { principal?: string }).principal, clean = who === undefined ? undefined : this.o.redactFor?.(who);
+    ws.send(clean ? clean(frame) : frame);
   }
 
   /**
@@ -491,7 +631,8 @@ export class HarnessServer {
     // Like `internal`, only the in-process host names who agent work is for.
     // An agent inbox delivers a keyed owner send with its key; machine inputs never carry one.
     // A Queue wake is always a machine input, so it is never keyed.
-    const machine = internal || !!opts.wake;
+    // A wake's whole turn is machine work, unless the host says that it goes on answering a person (internal: false).
+    const machine = opts.internal ?? !!opts.wake;
     const requestKey = !machine && opts.requestKey && REQUEST_KEY.test(opts.requestKey) ? opts.requestKey : undefined;
     const result = this.enqueue(sessionId, stream, streamId, principal, text, images, machine, opts.initiator, requestKey, opts.wake, opts.files);
     if (requestKey && result.item) result.item.durable = true;
@@ -637,10 +778,10 @@ export class HarnessServer {
     if (evt.internal) return;
     const subs = this.sockets.get(evt.sessionId);
     if (!subs) return;
-    const msg = JSON.stringify({ type: "event", event: evt });
+    const msg = this.o.eventFor ? undefined : JSON.stringify({ type: "event", event: evt });
     // An addressed event (message.dropped) reaches only its member.
     for (const ws of subs)
-      if (!evt.audience || (ws.data as { principal?: string }).principal === evt.audience) ws.send(msg);
+      if (!evt.audience || (ws.data as { principal?: string }).principal === evt.audience) this.tell(ws, msg ?? this.eventFrame(ws, evt));
   };
 
   start(): { port: number; url: string } {
@@ -659,13 +800,14 @@ export class HarnessServer {
           // Cursor catch-up: everything missed, then live.
           const missed = timelineProjection(self.o.ledger.events(sessionId), after)
             .filter((evt) => !evt.internal && (!evt.audience || evt.audience === principal));
-          for (const evt of missed) ws.send(JSON.stringify({ type: "event", event: evt }));
+          for (const evt of missed) self.tell(ws, self.eventFrame(ws, evt));
           ws.send(JSON.stringify({ type: "live" }));
+          self.presence(sessionId, ws.data as Parameters<HarnessServer["presence"]>[1], 1);
         },
         message() {},
         close(ws) {
           const { sessionId } = ws.data as { sessionId: string };
-          self.sockets.get(sessionId)?.delete(ws);
+          if (self.sockets.get(sessionId)?.delete(ws)) self.presence(sessionId, ws.data as Parameters<HarnessServer["presence"]>[1], -1);
         },
       },
     });
@@ -700,13 +842,15 @@ export class HarnessServer {
   private attachmentsCapability() {
     const l = this.attachments!.limits;
     // fileOnly (#2091): a send may be files with text "" here, in a plain chat and in an agent chat alike.
-    return { files: true, fileOnly: true, maxFiles: l.maxFiles, maxFileBytes: l.maxFileBytes, maxTotalBytes: l.maxTotalBytes,
+    // imageOnly (task 532): the same for images.
+    return { files: true, fileOnly: true, imageOnly: true, maxFiles: l.maxFiles, maxFileBytes: l.maxFileBytes, maxTotalBytes: l.maxTotalBytes,
       images: { max: MAX_IMAGES, maxBytes: MAX_IMAGE_BYTES } };
   }
 
   private interruptAll() {
     if (this.stopping) return;
     this.stopping = true;
+    this.o.onStopping?.();
     // Close admission and stop the persistent inbox before aborting a turn
     // can wake the next worker or publish another completion report.
     this.o.agents?.stop();
@@ -751,13 +895,31 @@ export class HarnessServer {
 
   // ----------------------------------------------------------------- routing
 
-  private async route(
+  /** Every answer of the host to a person goes through here. */
+  private async route(req: Request, server: { upgrade: (req: Request, o: { data: unknown }) => boolean }): Promise<Response | undefined> {
+    const who = this.authenticate(req);
+    if (who) this.saw(pkey(who));
+    const res = await this.answer(req, server);
+    const clean = who && res && this.o.redactFor?.(pkey(who), new URL(req.url).pathname);
+    if (!clean || !(res.headers.get("content-type") ?? "").includes("json")) return res;
+    const { status, headers } = res;
+    headers.delete("content-length");
+    return new Response(clean(await res.text()), { status, headers });
+  }
+  private async answer(
     req: Request,
-    server: { upgrade: (req: Request, o: { data: unknown }) => boolean },
+    server: { upgrade: (req: Request, o: { data: unknown }) => boolean; requestIP?: (req: Request) => { port: number } | null },
   ): Promise<Response | undefined> {
     const url = new URL(req.url);
     const path = url.pathname;
     const now = this.o.now?.() ?? Date.now();
+    // Agents outside LM, with their own keys (task 884). It answers for itself, also while the host stops.
+    if (this.o.outside && (path === "/mcp" || path.startsWith("/mcp/")))
+      return this.o.outside(req, path, {
+        person: req.headers.get("authorization")?.startsWith("Bearer ") ? this.authenticate(req) : null,
+        owner: req.headers.get("authorization") === "Bearer " + this.ownerToken,
+        port: server.requestIP?.(req)?.port, hostPort: this.server?.port ?? 0, stopping: this.stopping,
+      });
     if (this.stopping) {
       if (path === "/agents" && req.headers.get("authorization") === "Bearer " + this.ownerToken)
         return this.o.agents?.control(req) ?? json(503, { error: "Host stopping" });
@@ -772,8 +934,12 @@ export class HarnessServer {
       catch { return json(400, { error: "Invalid webhook request" }); }
     }
     if (path === "/agents" && this.o.agents) {
-      if (req.headers.get("authorization") !== "Bearer " + this.ownerToken)
-        return json(403, { error: "Owner required" });
+      if (req.headers.get("authorization") !== "Bearer " + this.ownerToken) {
+        // A Factory teammate reads the narrowed agent list. Creating or configuring agents stays the owner's.
+        const who = req.method === "GET" && req.headers.get("authorization")?.startsWith("Bearer ") ? this.authenticate(req) : null;
+        const rows = who ? this.o.agents.memberAgents?.(who) : undefined;
+        return rows ? json(200, rows) : json(403, { error: "Owner required" });
+      }
       return this.o.agents.control(req);
     }
     const effortRoute = path.match(/^\/agents\/([^/]+)\/effort$/);
@@ -804,6 +970,11 @@ export class HarnessServer {
       if (req.method !== "GET") return json(405, { error: "Method not allowed" });
       return json(200, await this.o.hostStats());
     }
+    if (path === "/agents/settings" && this.o.agents?.settingsRoute) {
+      if (req.headers.get("authorization") !== "Bearer " + this.ownerToken)
+        return json(403, { error: "Owner required" });
+      return this.o.agents.settingsRoute(req);
+    }
     const monitors = path.match(/^\/agents\/([^/]+)\/monitors(?:\/([^/]+))?$/);
     if (monitors && this.o.agents?.monitorRoute) {
       if (req.headers.get("authorization") !== "Bearer " + this.ownerToken)
@@ -814,6 +985,12 @@ export class HarnessServer {
       } catch {
         return json(400, { error: "Invalid monitor request" });
       }
+    }
+    if (path === "/monitors" && this.o.agents?.allMonitors) {
+      if (req.headers.get("authorization") !== "Bearer " + this.ownerToken)
+        return json(403, { error: "Owner required" });
+      if (req.method !== "GET") return json(405, { error: "Method not allowed", code: "invalid" });
+      return this.o.agents.allMonitors();
     }
     // Join is the one unauthenticated route: it EXCHANGES a join token for identity.
     const joinMatch = path.match(/^\/join\/([^/]+)$/);
@@ -833,6 +1010,7 @@ export class HarnessServer {
       if (!verified) return json(401, { error: "identity token not recognized" });
       const bearer = `sah_${randomBytes(24).toString("base64url")}`;
       this.tokens.set(bearer, verified.principal);
+      this.o.grants?.save(bearer, verified.principal);
       return json(200, { token: bearer, principal: verified.principal, org: verified.org, orgRole: verified.role });
     }
 
@@ -851,10 +1029,10 @@ export class HarnessServer {
       if (path === "/sessions" && req.method === "GET") {
         const waiting = this.waitingFor(principal);
         const mine = [...this.sessions.entries()]
-          .filter(([, meta]) => meta.members.has(pkey(principal)))
+          .filter(([id]) => this.roleIn(id, principal) !== null)
           .map(([id, meta]) => ({
             sessionId: id,
-            role: meta.members.get(pkey(principal))!,
+            role: this.roleIn(id, principal)!,
             members: meta.members.size,
             // The count people see: machine inputs and turns are not activity.
             events: this.o.ledger.events(id).filter((e) => !e.internal).length,
@@ -889,10 +1067,14 @@ export class HarnessServer {
         const rest = m[2] ?? "";
         const meta = this.sessions.get(sessionId);
         if (!meta) return json(404, { error: "unknown session" });
-        const role = meta.members.get(pkey(principal)) ?? null;
+        const role = this.roleIn(sessionId, principal);
+        const isOwner = pkey(principal) === pkey(this.owner);
 
         const deny = (action: SessionAction) =>
           json(403, { error: `role ${role ?? "none"} may not ${action}` });
+
+        const ended = req.method !== "GET" && rest !== "/stop" && role ? this.o.agents?.endedChat?.(sessionId) : undefined;
+        if (ended) return json(409, { error: ended, code: "chat_ended" });
 
         if (rest === "/model" && (req.method === "GET" || req.method === "POST")) {
           if (role !== "owner" || pkey(principal) !== pkey(this.owner))
@@ -922,10 +1104,16 @@ export class HarnessServer {
           const branchOf = read && ((id: string, dir: string | undefined, loop: AgentLoop | undefined) => {
             try { return read(id, dir, loop?.workedDirs?.() ?? []); } catch { return null; }
           });
+          const turns = !isOwner && role !== "owner" ? this.o.agents?.memberTurns?.(sessionId, principal) : undefined;
           return json(200, {
             sessionId,
             role,
+            // The caller's own principal key, so a client tells its own messages from another person's.
+            you: pkey(principal),
             members: [...meta.members.entries()].map(([k, r]) => ({ principal: k, role: r })),
+            // Who has this chat open now (live sockets).
+            present: this.presentIn(sessionId),
+            ...(turns ? { turns } : {}),
             // #139: the main chat's branch. A stream without its own worktree shares the session's.
             ...(branchOf ? { branch: branchOf(sessionId, undefined, meta.streams.get("main")?.loop) } : {}),
             streams: [...meta.streams.entries()]
@@ -939,17 +1127,28 @@ export class HarnessServer {
                 ...(branchOf ? { branch: branchOf(sessionId, s.workspaceDir, s.loop) } : {}),
               })),
             // #1607: declared by the host; absent on an older host or where files can't be stored.
-            ...(this.filesAccepted(sessionId) ? { attachments: this.attachmentsCapability() } : {}),
+            // A teammate's messages are text only, so they are never offered attachments.
+            ...(this.filesAccepted(sessionId) && (isOwner || role === "owner") ? { attachments: this.attachmentsCapability() } : {}),
           });
         }
 
         if (rest === "/events" && req.method === "GET") {
           if (!roleAllows(role, "view")) return deny("view");
           const after = url.searchParams.get("after") ?? undefined;
-          const ok = server.upgrade(req, { data: { sessionId, principal: `${principal.kind}:${principal.id}`, ...(after ? { after } : {}) } });
+          const ok = server.upgrade(req, { data: { sessionId, principal: `${principal.kind}:${principal.id}`, name: pname(principal), role, author: principal,
+            ...(after ? { after } : {}) } });
           // On a successful upgrade Bun requires returning undefined —
           // any Response here would clobber the upgraded socket.
           return ok ? undefined : json(400, { error: "expected websocket" });
+        }
+
+        // One image of a message in this chat (task 532), for whoever may read the chat. Files stay unreadable here.
+        const imageMatch = rest.match(/^\/image\/([^/]+)$/);
+        if (imageMatch && req.method === "GET") {
+          if (!roleAllows(role, "view")) return deny("view");
+          const image = this.attachments?.image(sessionId, imageMatch[1]!);
+          if (image === "expired") return json(410, { code: "image_expired", error: "This image is no longer kept." });
+          return image ? json(200, image) : json(404, { code: "image_not_found", error: "No such image in this chat." });
         }
 
         // The caller's own keyed inputs still waiting in a stream's queue,
@@ -1008,7 +1207,9 @@ export class HarnessServer {
           return json(404, { code: "not_queued", error: "No queued input of yours has that requestKey." });
         }
 
-        if (this.o.ownerTurnsOnly && req.method === "POST" && pkey(principal) !== pkey(this.owner))
+        // A teammate may post in a Factory agent chat (the agent host runs it on their own account) and do nothing else here.
+        if (this.o.ownerTurnsOnly && req.method === "POST" && !isOwner &&
+            !(rest === "/message" && role === "driver" && !meta.members.has(pkey(principal)) && !!this.o.agents?.agentOfSession?.(sessionId)))
           return json(403, { error: "Subscription owner required for this action" });
 
         if ((rest === "/message" || rest === "/images") && req.method === "POST") {
@@ -1059,10 +1260,15 @@ export class HarnessServer {
           const streamId = url.searchParams.get("stream") ?? "main";
           const stream = meta.streams.get(streamId);
           if (!stream) return json(404, { error: "Unknown stream" });
-          if (action === "stop") return json(200, { interrupted: stream.loop.abort(), streamId });
+          if (action === "stop") {
+            const interrupted = stream.loop.abort();
+            if (interrupted && streamId === "main") this.o.agents?.turnStopped?.(sessionId);
+            return json(200, { interrupted, streamId });
+          }
           const body = await req.json().catch(() => null) as { text?: unknown } | null;
           if (typeof body?.text !== "string" || !body.text.trim()) return json(400, { error: "text required" });
-          if (!stream.loop.trySteer(principal, body.text))
+          const taken = streamId === "main" ? this.o.agents?.steer?.(sessionId, principal, body.text) : undefined;
+          if (!(taken ?? stream.loop.trySteer(principal, body.text)))
             return json(409, { error: "No active turn you can steer in this stream." });
           return json(202, { steered: true, streamId });
         }
@@ -1123,7 +1329,7 @@ export class HarnessServer {
             return worker ? [{
               id: a.id, sessionId: a.sessionId, worker, capability: a.capability, requester: pkey(a.requester),
               tool: a.toolCall.tool, ...(a.toolCall.intent !== undefined ? { intent: a.toolCall.intent } : {}),
-              confirmation: a.confirmation === true, requestedAt: this.approvalSince.get(a.id) ?? null,
+              confirmation: a.confirmation === true, requestedAt: this.approvalSince.get(a.id) ?? this.o.agents?.approvalFiledAt?.(a.id) ?? null,
               details: approvalDetails(a.toolCall.input, preview),
               ...(preview !== undefined ? { preview: maskSecrets(preview) } : {}),
             }] : [];
@@ -1146,8 +1352,7 @@ export class HarnessServer {
 
       if (path === "/questions/pending" && req.method === "GET") {
         const sessionId = url.searchParams.get("session") ?? "";
-        const meta = this.sessions.get(sessionId);
-        if (!meta || !meta.members.has(pkey(principal))) return json(403, { error: "not a member" });
+        if (!this.sessions.has(sessionId) || this.roleIn(sessionId, principal) === null) return json(403, { error: "not a member" });
         return json(200, { questions: this.pendingQuestions(sessionId, principal) });
       }
 
@@ -1161,9 +1366,13 @@ export class HarnessServer {
         // Chat rights are what it takes to speak for the session; the
         // addressee is a hint about who should answer, not a lock, because
         // they may be away and the turn is blocked meanwhile.
-        if (!meta || !roleAllows(meta.members.get(pkey(principal)) ?? null, "chat")) {
+        const role = meta ? this.roleIn(q.sessionId, principal) : null;
+        if (!meta || !roleAllows(role, "chat")) {
           return json(403, { error: "not allowed to answer in this session" });
         }
+        // A Factory teammate never speaks inside someone else's turn: only their own turn's question, or one asked of them.
+        if (!meta.members.has(pkey(principal)) && q.of !== principal.id && q.initiator !== principal.id)
+          return json(403, { error: "This question is for the person whose turn asked it.", code: "forbidden" });
         this.answerQuestion(qm[1]!, principal, answer);
         return json(200, { answered: true });
       }
@@ -1187,7 +1396,7 @@ export class HarnessServer {
           if (body.factory !== undefined && (body.factory !== this.o.factoryId || !this.workerOf(approval.sessionId)))
             return json(404, { error: "Factory not found", code: "factory_not_found" });
           if (approval.resolution) return json(409, { error: "already decided", code: "already_resolved", resolution: approval.resolution });
-          if (body.requireLive === true && !this.approvalWaiters.has(approvalId))
+          if (body.requireLive === true && !this.liveApproval(approvalId))
             return json(409, { error: "no turn is waiting on this approval any more", code: "stale" });
           // A live-only decision from a list is for this one call.
           if (body.requireLive === true && (body.scope ?? "once") !== "once")
@@ -1230,11 +1439,40 @@ export class HarnessServer {
       });
     });
 
-  /** A pending approval that an in-flight tool call is still waiting on.
-   *  Broker records left by a previous process have no waiter and are stale. */
+  /** A pending approval whose answer still counts: a tool call waits for it,
+   *  or its job's call went on and can be made again. Any other broker record
+   *  left by a previous process is stale. */
   liveApproval(approvalId: string): ApprovalRequest | undefined {
     const approval = this.o.broker.getApproval(approvalId);
-    return approval && !approval.resolution && this.approvalWaiters.has(approvalId) ? approval : undefined;
+    return approval && !approval.resolution && this.counts(approval) ? approval : undefined;
+  }
+  private counts(a: ApprovalRequest): boolean {
+    return this.approvalWaiters.has(a.id) || (a.parked === true && this.sessions.has(a.sessionId));
+  }
+  /** Whether a tool call waits for this answer right now. */
+  approvalHeld(approvalId: string): boolean {
+    return this.approvalWaiters.has(approvalId);
+  }
+  /** The broker's record, whatever its state. */
+  approvalRecord(approvalId: string): ApprovalRequest | undefined {
+    return this.o.broker.getApproval(approvalId);
+  }
+  /** Whether the call behind an open approval went on without the answer. */
+  parkApproval(approvalId: string, parked: boolean): void {
+    this.o.broker.park(approvalId, parked);
+  }
+  /** Close an approval that can no longer have any effect. A call that still waits for it ends. */
+  closeApproval(approvalId: string, by: Principal & { kind: "system" }): void {
+    this.o.broker.close(approvalId, by);
+    this.wakeWaiter(approvalId, { resolution: "denied", resolvedBy: by });
+  }
+  private wakeWaiter(approvalId: string, decision: ApprovalDecision): void {
+    const waiter = this.approvalWaiters.get(approvalId);
+    if (!waiter) return;
+    this.approvalWaiters.delete(approvalId);
+    this.approvalSince.delete(approvalId);
+    this.approvalStream.delete(approvalId);
+    waiter(decision);
   }
 
   /** The Factory worker a session belongs to; undefined for a plain owner chat. */
@@ -1245,7 +1483,7 @@ export class HarnessServer {
 
   /** Every live pending approval owned by this principal. */
   liveApprovals(owner: Principal): ApprovalRequest[] {
-    return this.o.broker.pendingFor(owner).filter(a => this.approvalWaiters.has(a.id));
+    return this.o.broker.pendingFor(owner).filter(a => this.counts(a));
   }
 
   /**
@@ -1266,7 +1504,7 @@ export class HarnessServer {
       // Anyone with chat rights may answer; one addressed to someone else is theirs.
       if (q.streamId !== "main" || (q.of !== undefined && q.of !== principal.id)) continue;
       const meta = mainTurn(q.sessionId);
-      if (meta && roleAllows(meta.members.get(pkey(principal)) ?? null, "chat")) waiting.set(q.sessionId, "answer");
+      if (meta && roleAllows(this.roleIn(q.sessionId, principal), "chat")) waiting.set(q.sessionId, "answer");
     }
     // Only the approval's owner can decide it; approval wins over a question.
     for (const a of this.liveApprovals(principal)) {
@@ -1289,13 +1527,9 @@ export class HarnessServer {
   ): void {
     // Authorization lives in the broker: owner-only, structurally.
     this.o.broker.resolve(approvalId, resolver, resolution, scope);
-    const waiter = this.approvalWaiters.get(approvalId);
-    if (waiter) {
-      this.approvalWaiters.delete(approvalId);
-      this.approvalSince.delete(approvalId);
-      this.approvalStream.delete(approvalId);
-      waiter({ resolution, resolvedBy: resolver });
-    }
+    // The job's card first. If that fails, the host's next tick reads the broker's record.
+    try { this.o.agents?.approvalResolved?.(approvalId); } catch { console.error("An approval's card was not updated. Retrying on the next tick."); }
+    this.wakeWaiter(approvalId, { resolution, resolvedBy: resolver });
   }
 
   /**
@@ -1318,7 +1552,8 @@ export class HarnessServer {
         reject(signal?.reason);
       };
       signal?.addEventListener("abort", cancel, { once: true });
-      this.questions.set(id, { sessionId, streamId, ...req, resolve: answer => {
+      const initiator = this.sessions.get(sessionId)?.streams.get(streamId)?.loop.currentInitiator?.()?.id;
+      this.questions.set(id, { sessionId, streamId, ...req, ...(initiator ? { initiator } : {}), resolve: answer => {
         signal?.removeEventListener("abort", cancel);
         resolve(answer);
       } });
@@ -1331,8 +1566,10 @@ export class HarnessServer {
 
   /** Questions this principal could answer: theirs first, then unaddressed. */
   pendingQuestions(sessionId: string, principal: Principal): Array<{ id: string; streamId?: string; question: string; of?: string; options?: string[] }> {
+    // A Factory teammate is offered only what they may answer: a question of their own turn's, or one asked of them.
+    const stored = this.sessions.get(sessionId)?.members.has(pkey(principal));
     return [...this.questions.entries()]
-      .filter(([, q]) => q.sessionId === sessionId)
+      .filter(([, q]) => q.sessionId === sessionId && (stored || q.of === principal.id || q.initiator === principal.id))
       .map(([id, q]) => ({ id, ...(q.streamId !== "main" ? { streamId: q.streamId } : {}), question: q.question, ...(q.of ? { of: q.of } : {}), ...(q.options ? { options: q.options } : {}) }))
       .sort((a, b) => Number(b.of === principal.id) - Number(a.of === principal.id));
   }
@@ -1354,13 +1591,26 @@ export class HarnessServer {
 
   private authenticate(req: Request): Principal | null {
     const auth = req.headers.get("authorization");
-    if (auth?.startsWith("Bearer ")) return this.tokens.get(auth.slice(7)) ?? null;
+    if (auth?.startsWith("Bearer ")) return this.holder(auth.slice(7));
     // Browser WebSocket cannot set Authorization headers; WS upgrades pass the
     // bearer as ?token=. (A short-lived ticket exchange hardens this later —
     // the token never leaves the local server either way.)
     const qp = new URL(req.url).searchParams.get("token");
-    if (qp) return this.tokens.get(qp) ?? null;
+    if (qp) return this.holder(qp);
     return null;
+  }
+
+  /** Who holds this bearer: one issued since the host started, else a member's from before a restart. */
+  private holder(bearer: string): Principal | null {
+    let who = this.tokens.get(bearer);
+    if (!who && this.o.grants && /^sah_[A-Za-z0-9_-]{32}$/.test(bearer)) {
+      who = this.o.grants.find(bearer) ?? undefined;
+      // Never the owner: their bearer is minted per host start and only that one works.
+      if (who && pkey(who) === pkey(this.owner)) return null;
+      if (who) this.tokens.set(bearer, who);
+    }
+    if (who && bearer !== this.ownerToken) this.o.grants?.used(bearer);
+    return who ?? null;
   }
 
   private handleJoin(token: string, req: Request, now: number): Promise<Response> | Response {
@@ -1435,8 +1685,9 @@ export class HarnessServer {
     if (requestKey !== undefined && (typeof requestKey !== "string" || !REQUEST_KEY.test(requestKey)))
       return json(400, { code: "invalid", error: "requestKey must be 1-128 characters from A-Z, a-z, 0-9, _ and -." });
     const hasFiles = body?.files !== undefined;
-    // A file-only send has text "" (#1607). Anything else still needs text.
-    if (typeof body?.text !== "string" || (!body.text.length && !(hasFiles && Array.isArray(body.files) && body.files.length)))
+    // A send of only files (#1607) or only images (task 532) has text "". Anything else still needs text.
+    const some = (list: unknown) => Array.isArray(list) && list.length > 0;
+    if (typeof body?.text !== "string" || (!body.text.length && !(hasFiles && some(body.files)) && !(withImages && some(body.images))))
       return json(400, { error: "text required" });
     let images: ImageAttachment[] = [];
     if (withImages) {
@@ -1449,6 +1700,10 @@ export class HarnessServer {
     }
     // Files: parsed and limit-checked here; stored only once the send is accepted.
     let files: FileAttachment[] = [];
+    // A Factory teammate's message is text only: their own account runs it, and nothing they send is stored here.
+    const teammate = this.o.ownerTurnsOnly === true && pkey(principal) !== pkey(this.owner);
+    if (teammate && (hasFiles || withImages))
+      return json(403, { code: "members_text_only", error: "Teammates can send text messages here. Attachments are the owner's." });
     if (hasFiles) {
       if (!this.filesAccepted(sessionId))
         return json(400, { code: "files_unsupported", error: "This chat can't take file attachments on this host." });
@@ -1458,7 +1713,7 @@ export class HarnessServer {
         if (error instanceof FileError) return json(error.status, error.body());
         throw error;
       }
-      if (!files.length && !body.text.length) return json(400, { error: "text required" });
+      if (!files.length && !images.length && !body.text.length) return json(400, { error: "text required" });
     }
     const meta = this.sessions.get(sessionId)!;
     let send: { key: string; digest: string } | undefined;
@@ -1494,6 +1749,8 @@ export class HarnessServer {
         send && requestKey !== undefined ? { requestKey, digest: send.digest } : undefined, ...(files.length ? [files] : []));
       if (response) return send && requestKey !== undefined ? this.keyedAgentAck(meta, streamId, requestKey, send, response, !!keyed) : response;
     }
+    // Never on the owner's accounts: a teammate's message reaches only an agent chat's own inbox.
+    if (teammate) return json(403, { error: "Subscription owner required for this action" });
     // CLI follow-ups choose steering atomically here. A stale client-side
     // busy flag must never strand input after the turn has already finished.
     // Steering stays text-only: images and files always queue.
@@ -1718,7 +1975,7 @@ export class HarnessServer {
     if (stream.running) {
       stream.queue.push(input);
       // A queued machine input leaves no visible draft.
-      if (!internal) this.o.ledger.append(
+      if (!internal && !wake) this.o.ledger.append(
         sessionId,
         { kind: "draft.updated", author: principal, payload: { queued: text, streamId } },
         streamId === "main" ? {} : { advanceLeaf: false, streamId },
@@ -1749,6 +2006,7 @@ export class HarnessServer {
           },
           // In a delivered message.user: kept until retention.
           onFiles: (files) => this.attachments?.delivered(sessionId, files.map(f => f.id)),
+          keepImages: (images, from, key) => this.attachments?.keepImages(sessionId, images, { from, ...(key ? { requestKey: key } : {}) }),
         });
       } catch (e) {
         // A turn that throws used to vanish: the message was on the ledger,
@@ -1763,7 +2021,7 @@ export class HarnessServer {
               stopReason: "error",
               error: e instanceof Error ? e.message : String(e),
               // Structured, so a scheduler blocks refused work instead of matching text.
-              ...(e instanceof InitiatorRefused ? { code: e.code } : {}),
+              ...(e instanceof InitiatorRefused || e instanceof NoModelOutput ? { code: e.code } : {}),
               // Typed refusals clients act on, e.g. an engine that cannot run the selected effort.
               ...(e instanceof EffortUnsupported ? { code: e.code } : {}),
               requestedBy: author,
@@ -1950,12 +2208,13 @@ export function maskSecrets(text: string): string {
 }
 /** A short, masked summary of a gated call for the owner's list: the command,
  *  path or URL when there is one, then the host's own summary (a native
- *  action's preview), otherwise only the field names. Never the raw input. */
+ *  action's preview), otherwise only the field names. Never the raw input.
+ *  Characters that can't be seen are written out. */
 export function approvalDetails(input: unknown, summary?: string): string {
   const o = input && typeof input === "object" ? input as Record<string, unknown> : undefined;
   const main = o && ["command", "cmd", "path", "file_path", "url", "query"].map((k) => o[k]).find((v) => typeof v === "string" && v.length > 0);
   let text = typeof main === "string" ? main : typeof input === "string" ? input : summary ? summary :
     o ? "fields: " + Object.keys(o).slice(0, 12).join(", ") : "";
-  text = maskSecrets(text).replace(/\s+/g, " ").trim();
+  text = visibleText(maskSecrets(text)).replace(/\s+/g, " ").trim();
   return text.length > 200 ? text.slice(0, 199) + "…" : text;
 }

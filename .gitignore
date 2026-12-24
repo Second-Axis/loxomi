@@ -17,3 +17,5 @@ __pycache__/
 # Local output and a stray test artifact in the main checkout
 /output/
 /undefined/
+# Made only inside an installed LM (apps/desktop/scripts/bundle-lm.ts)
+/packages/remote/prebuilt/

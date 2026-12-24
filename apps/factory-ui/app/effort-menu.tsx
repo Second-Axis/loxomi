@@ -5,7 +5,7 @@
 // (GET/POST /session/:id/effort, #1134); which one is decided by the host's `scope`, never by the UI.
 // Built on shadcn DropdownMenu with a RadioGroup (Radix menuitemradio + aria-checked). No Mantine.
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { ChevronDown, Gauge } from "lucide-react";
+import { Icon } from "@/components/icons";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
@@ -153,7 +153,7 @@ export function EffortMenu({ disabled, act }: { disabled: boolean; act: Act }) {
   return <DropdownMenu onOpenChange={open => { if (open && save.state !== "saving") setSave({ state: "idle" }); }}>
     <DropdownMenuTrigger asChild disabled={disabled}>
       <button type="button" className="picker effort" aria-label={model.trigger} title={model.reason}>
-        <Gauge/><span>Effort</span><ChevronDown className="chevron"/>
+        <Icon name="effort"/><span>Effort</span><Icon name="choose" className="chevron"/>
       </button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" side="top" className="w-72">

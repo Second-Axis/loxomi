@@ -92,7 +92,7 @@ test("§4 errors carry code, name, index, limit and reason; exactly at each limi
     expect(e.body()).toMatchObject({ code: "invalid_file", name: "bad.json", index: 1, reason: "base64" });
   }
   // the real defaults
-  expect(FILE_LIMITS).toEqual({ maxFiles: 10, maxFileBytes: 10 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024, sessionBytes: 250 * 1024 * 1024, retentionMs: 30 * 24 * 60 * 60_000 });
+  expect(FILE_LIMITS).toEqual({ maxFiles: 10, maxFileBytes: 10 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024, sessionBytes: 250 * 1024 * 1024, sessionImageBytes: 125 * 1024 * 1024, retentionMs: 30 * 24 * 60 * 60_000 });
   expect(parseFiles([{ name: "max.bin", mediaType: "", data: b64(Buffer.alloc(FILE_LIMITS.maxFileBytes)) }])[0]!.size).toBe(FILE_LIMITS.maxFileBytes);
   e = caught(() => parseFiles([{ name: "over.bin", mediaType: "", data: b64(Buffer.alloc(FILE_LIMITS.maxFileBytes + 1)) }]));
   expect(e.body()).toMatchObject({ code: "file_too_large", name: "over.bin", index: 0, limit: FILE_LIMITS.maxFileBytes });

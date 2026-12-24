@@ -1,0 +1,13 @@
+{
+  "id": "ci-management",
+  "name": "CI Lead",
+  "role": "ci-engineer",
+  "reportsTo": "orchestrator",
+  "skills": [
+    "implement-change",
+    "edit-agent-instructions"
+  ],
+  "permissions": {
+    "editPrompts": "direct-reports"
+  }
+}

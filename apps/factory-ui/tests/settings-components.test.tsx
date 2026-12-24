@@ -187,8 +187,8 @@ const API_KEY_SETUP = /Share an API key|share an API key|team API keys|shares a 
   assert.equal(html.split("Connect<span class=\"sr-only\"> a Codex account</span>").length - 1, 1, "Connect once, in the Codex header");
   assert.equal(html.split("Claude Code accounts don't report usage on request. Figures appear here if a run reports them.").length - 1, 1,
     "the group line appears once");
-  assert.equal(html.split("Each account runs only its holder's jobs. Accounts aren't shared with teammates.").length - 1, 1, "guidance once, at the end");
-  assert.ok(html.lastIndexOf("Each account runs only") > html.lastIndexOf('<li aria-labelledby="account-'));
+  assert.equal(html.split("Each account runs its holder's jobs. Other people's work runs on it only while its holder shares it.").length - 1, 1, "guidance once, at the end");
+  assert.ok(html.lastIndexOf("Each account runs its holder's jobs.") > html.lastIndexOf('<li aria-labelledby="account-'));
   assert.ok(!/mantine-/.test(html), "no Mantine in the Accounts tab");
   assert.ok(!/animate-/.test(html), "no spinner or animated fill on the tab (Checking… is text only)");
 
@@ -853,7 +853,7 @@ const API_KEY_SETUP = /Share an API key|share an API key|team API keys|shares a 
   // editable teammate (named by aria-label, no visible label), badges for the rest.
   const ownerHtml = render(<Teammates {...props(owner)}/>);
   noMantine(ownerHtml, "Teammates (owner)");
-  const capacity = labelled(ownerHtml, "How team jobs get capacity", "Team · team jobs run on the requester&#x27;s own connected accounts.");
+  const capacity = labelled(ownerHtml, "How team jobs get capacity", "Team · team jobs run on the requester&#x27;s own connected accounts, then on accounts shared with the team.");
   assert.doesNotMatch(capacity, /aria-describedby/, "no description for a real choice");
   const pooled = render(<Teammates {...props(payload("owner", "user:aakash", "pooled"))}/>);
   const note = labelled(pooled, "How team jobs get capacity", "Personal · each person&#x27;s jobs use only their own sign-ins. Team jobs are off.").match(/aria-describedby="([^"]+)"/)?.[1];
@@ -1107,7 +1107,7 @@ const API_KEY_SETUP = /Share an API key|share an API key|team API keys|shares a 
   // #1496: the notice is the shadcn Alert with its Dismiss button in the grid; Dismiss clears it.
   const noticeTag = notices(subFailed.after)[0];
   assert.match(noticeTag, /^<div data-slot="alert"/);
-  assert.ok(new RegExp(noticeTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '<div data-slot="alert-description"[^>]*>[^<]*</div><button [^>]*aria-label="Dismiss"').test(subFailed.after), "Dismiss sits in the notice");
+  assert.ok(new RegExp(noticeTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '<svg [^>]*lucide-lm-warning icon-bad.*?</svg><div data-slot="alert-description"[^>]*>[^<]*</div><button [^>]*aria-label="Dismiss"').test(subFailed.after), "Dismiss sits in the notice");
   control(legacy.tree, "Dismiss")!();
   await legacy.settle();
   assert.deepEqual(notices(render(legacy.tree)), [], "Dismiss clears the notice");

@@ -9,6 +9,9 @@ export type Monitor = {
   id:string; worker:string; reason:string; schedule:MonitorSchedule; scheduleText:string;
   state:"active" | "paused"; nextWakeAt:number | null; lastWakeAt:number | null; lastOutcome:MonitorOutcome | null;
   createdBy:{ kind:string; id:string }; createdAt:number; updatedAt:number; revision:number; caps:MonitorCaps;
+  // Task 668, absent on an older host. workerName: the agent's name as people see it, only in the list of all agents.
+  // self: the agent set it by itself. slowed: how many of its wake-ups in a row did nothing, while LM holds this one back.
+  workerName?:string; self?:true; slowed?:number;
 };
 // What the bridge returns for a list. Access problems are states, so the view can explain them.
 export type MonitorList =
@@ -46,6 +49,8 @@ export function decodeMonitor(value:unknown):Monitor | null {
     state:r.state, nextWakeAt:time(r.nextWakeAt), lastWakeAt:time(r.lastWakeAt), lastOutcome:outcome(r.lastOutcome),
     createdBy:{ kind:str(by.kind, 20), id:str(by.id, 200) }, createdAt:time(r.createdAt) ?? 0, updatedAt:time(r.updatedAt) ?? 0,
     revision, caps:{ canPause:caps.canPause === true, canResume:caps.canResume === true, canRemove:caps.canRemove === true },
+    ...(str(r.workerName, 200).trim() ? { workerName:str(r.workerName, 200).trim() } : {}),
+    ...(r.self === "idea" || r.self === "work" ? { self:true as const } : {}), ...(time(r.slowed) ? { slowed:r.slowed as number } : {}),
   };
 }
 export function decodeMonitors(value:unknown):Monitor[] {
@@ -70,8 +75,10 @@ export function absolute(at:number) {
   return new Date(at).toLocaleString(undefined, { dateStyle:"medium", timeStyle:"short" });
 }
 export const stateText = (m:Monitor) => (m.state === "paused" ? "Paused" : "Active");
+export const selfText = "Set by the agent itself";
+export const slowedText = (n:number) => "Slowed down, its last " + n + " wake-ups did nothing";
 export const scheduleWords = (m:Monitor) =>
-  m.schedule.kind === "once" ? m.scheduleText + " (" + absolute(m.schedule.at) + ")" : m.scheduleText;
+  m.schedule.kind === "once" ? "Once on " + absolute(m.schedule.at) : m.scheduleText;
 // A monitor the host keeps paused because it can't prove whose work created it (#489 rev 23). Its lastOutcome
 // is skipped_paused with a reason starting with this stable prefix; only the prefix is matched, never the rest
 // of the wording. The owner adopts it with Resume, which stamps the owner and starts a fresh interval.

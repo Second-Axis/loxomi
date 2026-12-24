@@ -24,7 +24,7 @@ installReact();
 // The hosted modules import the UI as "@factory-ui/..." (bundle-hosted resolves it to this app).
 const UI = resolve(import.meta.dir, "..");
 const HOSTED = resolve(UI, "../../packages/remote/hosted");
-for (const name of ["settings", "tasks"]) {
+for (const name of ["settings", "tasks", "team/member"]) {
   const real = await import(join(UI, "lib", name + ".ts"));
   mock.module("@factory-ui/lib/" + name, () => real);
 }
@@ -34,7 +34,7 @@ const hostedTransport = await import(join(HOSTED, "transport.ts"));
 mock.module(join(UI, "lib/transport.ts"), () => hostedTransport);
 const client = await import("../lib/client");
 const { feedFor, setChatScope } = await import("../lib/chat-memory");
-const { bridge } = await import("../lib/bridge");
+const { bridge } = await import("./as-owner");
 const { projects } = await import("../lib/projects");
 const { Sessions } = await import("../lib/session");
 type Entry = import("../lib/protocol").Entry;
@@ -287,13 +287,21 @@ await test("member: owner ops are refused by the member branch (403), and no own
   identity = "member";
   hostedTransport.choose({ id: project!.id, name: "Remote" }, null); // raw relay, as the gate's session call
   assert.deepEqual(await client.rpc({ op: "session" }), { mode: "member", principal: "user:member", project: project!.id });
-  for (const op of ["directory", "detail", "events", "send", "stop"]) {
-    const e = await client.rpc({ op, project: project!.id, session: sid, text: "x", requestKey: "k_m" }).then(() => null, (x: unknown) => x);
+  const refused = async (op: string, status: number, fields: object = {}) => {
+    const e = await client.rpc({ op, project: project!.id, ...fields }).then(() => null, (x: unknown) => x);
     assert.ok(e, op + " must fail");
     const failure = e as { status?: number; message: string };
-    assert.equal(failure.status, 403, op);
+    assert.equal(failure.status, status, op);
     assert.ok(!failure.message.includes(sid) && !failure.message.includes(other), op + " names no owner session");
-  }
+  };
+  for (const op of ["stop", "steer", "model", "effort-choice", "resolve", "branch", "new", "create", "host-stats"])
+    await refused(op, 403, { session: sid, text: "x" });
+  // A teammate's chat op takes its own fields only (task 317), and reaches the host on the member's own bearer. This
+  // host never issued that one, so it answers 401: nothing of the owner's is read in its place.
+  await refused("directory", 403, { session: sid });
+  await refused("send", 403, { session: sid, text: "x", files: [] });
+  await refused("detail", 401, { session: sid });
+  for (const op of ["directory", "events", "send"]) await refused(op, 401, op === "directory" ? {} : op === "send" ? { session: sid, text: "x", requestKey: "k_m" } : { session: sid });
 });
 
 await test("signed-out: 401, the kept token is cleared and auth flips to signed-out", async () => {
@@ -311,12 +319,15 @@ await test("signed-out: 401, the kept token is cleared and auth flips to signed-
 await test("the hosted transport never relays a remotely refused op", async () => {
   auth.setToken(tok(3600, "owner-final"));
   identity = "owner";
+  hostedTransport.choose({ id: project!.id, name: "Remote" }, "owner");
   const before = relayed.length;
   for (const op of ["remote-owner", "remote-owner-approve", "remote-connector-enable", "sign-in", "sign-out"]) {
     const e = await client.rpc({ op, project: project!.id }).then(() => null, (x: unknown) => x) as { status?: number } | null;
     assert.equal(e?.status, 403, op);
   }
-  assert.equal(relayed.length, before);
+  await settle(50);
+  // A 403 in owner mode asks who this is, quietly. Nothing else went out.
+  assert.deepEqual([...new Set(relayed.slice(before).map(r => r.op))].filter(op => op !== "session"), []);
 });
 
 server.stop?.();

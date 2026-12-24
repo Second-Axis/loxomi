@@ -1,6 +1,7 @@
 // Monitor operations for the bridge. Owner only: dispatch() calls this with the owner
 // bearer. The member path never lists these ops, so members get 403 and never a fallback.
-// Routes: GET/PATCH/DELETE /agents/:name/monitors[/:id] (backend-lead #432).
+// Routes: GET/PATCH/DELETE /agents/:name/monitors[/:id] (backend-lead #432), and GET /monitors for every
+// agent's at once: "monitors" without an agent.
 import { Failure } from "./projects";
 import {
   decodeMonitor, decodeMonitors, goneMonitor, staleMonitor, unknownAgentMonitors, unsupportedMonitors, type MonitorList,
@@ -34,16 +35,16 @@ const unsupported = (e: unknown) => e instanceof Failure && !e.code;
 export async function monitors(b: Input, api: Api) {
   const op = b.op as string;
   check(Object.keys(b).every(k => k === "op" || k === "project" || monitorOps[op]!.includes(k)));
-  const agent = agentName(b.agent);
   if (op === "monitors") {
-    try { return { status:"ok", monitors:decodeMonitors(await api<unknown>(path(agent))) } satisfies MonitorList; }
+    const from = b.agent === undefined ? "/monitors" : path(agentName(b.agent));
+    try { return { status:"ok", monitors:decodeMonitors(await api<unknown>(from)) } satisfies MonitorList; }
     catch (e) {
       if (unsupported(e)) return { status:"unsupported", message:unsupportedMonitors } satisfies MonitorList;
       if (e instanceof Failure && e.code === "agent_not_found") return { status:"agent_not_found", message:unknownAgentMonitors } satisfies MonitorList;
       throw e;
     }
   }
-  const id = monitorId(b.id);
+  const agent = agentName(b.agent), id = monitorId(b.id);
   try {
     if (op === "monitor-pause") {
       check(typeof b.paused === "boolean");

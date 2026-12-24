@@ -2,7 +2,7 @@
 // One write chokepoint enforcing every invariant; search with namespace
 // reachability + redaction inside retrieval; subject facets for drill-down.
 
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import type {
   MemoryRecord,
   MemoryType,
@@ -16,6 +16,7 @@ import { cosine, type Embedder } from "./embedder";
 import { isTypedUpdate } from "./typedDiff";
 import { canReach, redactForViewer, type ViewableMemory, type Viewer } from "./namespace";
 import { makeIdGen, type IdGen } from "../ids";
+import { openShared } from "../sqlite";
 
 export interface MemoryStoreOpts {
   embedder: Embedder;
@@ -121,42 +122,43 @@ export class MemoryStore {
   private orgBarred: Set<string>;
 
   constructor(path: string = ":memory:", opts: MemoryStoreOpts) {
-    this.db = new Database(path, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL");
-    // Databases written before the team -> namespace rename carry ns_team.
-    // CREATE TABLE IF NOT EXISTS won't touch them, so migrate in place; the
-    // ledger does the same for its stream_id column.
-    const cols = this.db.query<{ name: string }, []>("PRAGMA table_info(memories)").all();
-    if (cols.some((c) => c.name === "ns_team") && !cols.some((c) => c.name === "ns_namespace")) {
-      this.db.exec("ALTER TABLE memories RENAME COLUMN ns_team TO ns_namespace");
-    }
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS memories (
-        id TEXT PRIMARY KEY,
-        content TEXT NOT NULL,
-        memory_type TEXT NOT NULL,
-        subject TEXT NOT NULL,
-        ns_org TEXT NOT NULL,
-        ns_namespace TEXT,
-        ns_user TEXT,
-        ns_project TEXT,
-        always_inject INTEGER NOT NULL,
-        embedding BLOB NOT NULL,
-        valid_from TEXT NOT NULL,
-        valid_until TEXT,
-        supersedes TEXT,
-        superseded_by TEXT,
-        chain TEXT,
-        provenance TEXT NOT NULL,
-        author TEXT NOT NULL,
-        session_id TEXT,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS mem_ns ON memories(ns_org, ns_namespace, ns_user, ns_project);
-      CREATE INDEX IF NOT EXISTS mem_active ON memories(superseded_by, valid_until);
-      CREATE INDEX IF NOT EXISTS mem_created ON memories(created_at);
-      CREATE INDEX IF NOT EXISTS mem_chain ON memories(chain);
-    `);
+    // Every host on this computer opens this file.
+    this.db = openShared(path, (db) => {
+      // Databases written before the team -> namespace rename carry ns_team.
+      // CREATE TABLE IF NOT EXISTS won't touch them, so migrate in place; the
+      // ledger does the same for its stream_id column.
+      const cols = db.query<{ name: string }, []>("PRAGMA table_info(memories)").all();
+      if (cols.some((c) => c.name === "ns_team") && !cols.some((c) => c.name === "ns_namespace")) {
+        db.exec("ALTER TABLE memories RENAME COLUMN ns_team TO ns_namespace");
+      }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          memory_type TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          ns_org TEXT NOT NULL,
+          ns_namespace TEXT,
+          ns_user TEXT,
+          ns_project TEXT,
+          always_inject INTEGER NOT NULL,
+          embedding BLOB NOT NULL,
+          valid_from TEXT NOT NULL,
+          valid_until TEXT,
+          supersedes TEXT,
+          superseded_by TEXT,
+          chain TEXT,
+          provenance TEXT NOT NULL,
+          author TEXT NOT NULL,
+          session_id TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS mem_ns ON memories(ns_org, ns_namespace, ns_user, ns_project);
+        CREATE INDEX IF NOT EXISTS mem_active ON memories(superseded_by, valid_until);
+        CREATE INDEX IF NOT EXISTS mem_created ON memories(created_at);
+        CREATE INDEX IF NOT EXISTS mem_chain ON memories(chain);
+      `);
+    });
     this.embedder = opts.embedder;
     this.subjects = opts.subjects;
     this.now = opts.now ?? Date.now;

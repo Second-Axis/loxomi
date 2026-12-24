@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { account as decodeAccount, login, team } from "../lib/settings";
@@ -321,7 +321,8 @@ await test("member sign-in exchanges the enrollment code without the owner beare
   const auth = calls.find(c => c.url.endsWith("/auth"))!;
   assert.equal(auth.auth, null);
   assert.ok(!r.text.includes(MEMBER) && !r.text.includes(ENROLL));
-  assert.equal(r.cookies.length, 2);
+  assert.equal(r.cookies.length, 3);
+  assert.match(r.cookies[2], /^lxf_owner_3410=; .*Max-Age=0$/, "a teammate's browser keeps no owner key");
   for (const c of r.cookies) { assert.match(c, /HttpOnly/); assert.match(c, /SameSite=Strict/); assert.match(c, /Path=\/api\/factory/); assert.ok(!c.includes(MEMBER)); }
   const cookie = jar(r.cookies);
   assert.equal((await run("session", {}, cookie)).json.mode, "member");
@@ -337,7 +338,7 @@ await test("member browsers never reach owner routes, streams, other workspaces 
   store = new Sessions();
   const cookie = jar((await run("sign-in", { enrollmentToken: ENROLL })).cookies);
   calls.length = 0;
-  for (const op of ["directory", "events", "send", "new", "create", "resolve", "stop", "model"])
+  for (const op of ["new", "create", "configure", "stop", "steer", "branch", "merge", "model", "effort", "session-effort", "effort-choice", "resolve", "approvals", "approval-decide", "monitors", "host-stats"])
     assert.equal((await run(op, { session: "s", text: "hi" }, cookie)).status, 403, op);
   const other = await bridge(new Request("http://127.0.0.1:3410/api/factory", { method: "POST",
     body: JSON.stringify({ op: "team", project: beta.id, factory: "software-factory" }),
@@ -395,8 +396,10 @@ await test("sign-out, expired, unknown or revoked sessions and host restarts nev
   const again = jar((await run("sign-in", { enrollmentToken: ENROLL })).cookies);
   base = { [alpha.id]: "http://127.0.0.1:4199" };
   calls.length = 0;
-  assert.equal((await run("team", { factory: "software-factory" }, again)).status, 401);
-  assert.equal(calls.length, 0);
+  // The host came back on another port: the member stays signed in and still calls as themself.
+  assert.equal((await run("team", { factory: "software-factory" }, again)).status, 200);
+  assert.ok(calls.length > 0);
+  for (const c of calls) assert.equal(c.auth, "Bearer " + MEMBER, "never the owner's bearer");
   base = {};
 });
 

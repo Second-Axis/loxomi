@@ -1,0 +1,13 @@
+{
+  "id": "frontend-lead",
+  "name": "Frontend Lead",
+  "role": "ui-engineer",
+  "reportsTo": "orchestrator",
+  "skills": [
+    "define-contract",
+    "edit-agent-instructions"
+  ],
+  "permissions": {
+    "editPrompts": "direct-reports"
+  }
+}

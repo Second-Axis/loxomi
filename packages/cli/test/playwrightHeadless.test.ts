@@ -46,7 +46,8 @@ test("a spawned Claude agent gets PLAYWRIGHT_MCP_HEADLESS=1 and PLAYWRIGHT_MCP_I
     expect(env.LOXOMI_PLAYWRIGHT_HEADED).toBeUndefined();
     // The rest of the agent environment is unchanged.
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("fake-oauth");
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBe("3");
+    expect(Object.values(env)).not.toContain("fake-oauth");
   }
 });
 

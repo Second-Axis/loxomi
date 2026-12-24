@@ -422,7 +422,7 @@ test("after lm factory upgrade on a customized old install: delegated effort wor
     // Coordination is unchanged: dispatch is there, hands-on tools are not, on a peer's turn.
     const role = h.roles.forSession(h.session("orchestrator"))!;
     expect(role.tools.map((t) => t.spec.name)).toEqual(expect.arrayContaining(["factory_send", "factory_task_create", "factory_revise"]));
-    const allowed = role.turnPolicy!({ kind: "agent", id: "backend-lead", agentId: h.session("backend-lead") }, "Please run the tests", owner).allowed!;
+    const allowed = role.turnPolicy!({ kind: "agent", id: "backend-lead", agentId: h.session("backend-lead") }, "Please run the tests", owner)!.allowed!;
     expect(["factory_send", "factory_task_create", "effort"].every((n) => allowed.has(n))).toBe(true);
     expect(["bash", "write", "edit"].some((n) => allowed.has(n))).toBe(false);
   } finally { h.close(); }

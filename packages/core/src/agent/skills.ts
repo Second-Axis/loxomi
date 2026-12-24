@@ -185,7 +185,8 @@ export async function readSkillBody(skill: SkillDef): Promise<string> {
 }
 
 /** The pure `skill` tool: returns the full SKILL.md body on demand. */
-export function skillTool(skills: SkillDef[]): ToolDef {
+/** `project`: the skills that work gets which someone other than the owner started. The rest are the owner's own. */
+export function skillTool(all: SkillDef[], project = all): ToolDef {
   return {
     spec: {
       name: "skill",
@@ -195,8 +196,9 @@ export function skillTool(skills: SkillDef[]): ToolDef {
     grounded: false,
     intentExempt: true,
     capability: () => null,
-    run: async (input) => {
+    run: async (input, ctx) => {
       const { name } = input as { name: string };
+      const skills = ctx?.othersWork ? project : all;
       const skill = skills.find((s) => s.name === name);
       if (!skill) {
         return `unknown skill '${name}'. Available: ${skills.map((s) => s.name).join(", ") || "(none)"}`;

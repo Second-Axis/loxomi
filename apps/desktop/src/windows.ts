@@ -29,6 +29,25 @@ export function projectUrl(base: string, id: string) {
   return u.toString();
 }
 
+/** The page for a team's code. Its window becomes the project's when the person is in. */
+export const JOIN = "join", JOIN_TITLE = "Join a Team";
+export const joinUrl = (base: string) => new URL("/" + JOIN, base).toString();
+export const isJoin = (url: string) => { try { return new URL(url).pathname === "/" + JOIN; } catch { return false; } };
+/** leave: the project opens with the question whether to leave its team. */
+export function teamUrl(base: string, id: string, leave = false) {
+  const u = new URL(projectUrl(base, id));
+  if (leave) u.searchParams.set("leave", "1");
+  return u.toString();
+}
+
+/** The address a window loads: the page trades the one-time code after the # for its own key, or keeps the one it has
+ *  (apps/factory-ui/lib/transport.ts). */
+export function signedInUrl(url: string, code: string) {
+  const u = new URL(url);
+  u.hash = "open=" + code;
+  return u.toString();
+}
+
 /** A window's title: the project, then the machine when it isn't this Mac. */
 export function windowTitle(project: string, machine?: string) {
   return machine ? `${project} — ${machine}` : project;

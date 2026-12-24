@@ -6,9 +6,14 @@ struct ConversationView: View {
     let chat: ChatModel
     let project: ProjectModel
     let title: String
+    /// Opened from a link or a card: the message field is ready to type in.
+    var arrived = false
 
     @State private var draft = ""
     @FocusState private var focused: Bool
+    @State private var focusedOnce = false
+    @Environment(\.chatNames) private var names
+    @Environment(\.agentNames) private var agentNames
     @State private var answering: (id: String, text: String)?
     @State private var answerText = ""
 
@@ -53,9 +58,21 @@ struct ConversationView: View {
             .onChange(of: chat.rows.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             .onChange(of: chat.pending.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { ChatAsks(model: project, session: chat.session) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(draft: $draft, focused: $focused, running: running, canChat: chat.detail?.canChat ?? true,
-                     stopping: chat.stopping, send: send, stop: { Task { await chat.interrupt() } })
+            if let worker, worker.ended {
+                Text(worker.description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(.bar)
+                    .accessibilityIdentifier("chatEnded")
+            } else {
+                Composer(draft: $draft, focused: $focused, running: running, canChat: chat.detail?.canChat ?? true,
+                         stopping: chat.stopping, images: chat.draft, limits: chat.limits, canAttach: chat.detail?.isOwner ?? true,
+                         note: chat.hold(draft), ready: chat.canSend(draft), send: send, stop: { Task { await chat.interrupt() } })
+            }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -66,6 +83,7 @@ struct ConversationView: View {
                     HStack(spacing: 4) {
                         Circle().fill(chat.live ? Color.green : Color.orange).frame(width: 6, height: 6)
                         Text(statusText)
+                        if let job = worker?.jobLine { Text("· " + job).lineLimit(1) }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -74,19 +92,26 @@ struct ConversationView: View {
                 }
             }
         }
-        .task { chat.start() }
-        .onDisappear { chat.stop() }
+        .task { await chat.follow() }
+        .task {
+            guard arrived, !focusedOnce else { return }
+            // The field takes no focus while the screen slides in.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            focused = true
+            focusedOnce = true
+        }
         .alert("Conversation", isPresented: Binding(get: { chat.notice != nil }, set: { if !$0 { chat.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(chat.notice ?? "") }
         .alert("Answer", isPresented: Binding(get: { answering != nil }, set: { if !$0 { answering = nil } })) {
             TextField("Your answer", text: $answerText)
-            Button("Send") {
+            Button("Reply") {
                 if let a = answering, !answerText.isEmpty { let text = answerText; Task { await chat.answer(a.id, text) } }
                 answerText = ""
             }
             Button("Cancel", role: .cancel) { answerText = "" }
-        } message: { Text(answering?.text ?? "") }
+        } message: { Text(Markdown.plain(answering?.text ?? "", names: names)) }
     }
 
     private var emptyState: some View {
@@ -98,7 +123,7 @@ struct ConversationView: View {
                 Image(systemName: "bubble.left.and.text.bubble.right")
                     .font(.largeTitle)
                     .foregroundStyle(.tertiary)
-                Text("Ask \(title) a question or give it a task.")
+                Text(worker?.ended == true ? "No messages" : "Ask \(title) a question or give it a task.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -110,10 +135,20 @@ struct ConversationView: View {
     @ViewBuilder private func rowView(_ row: TimelineRow) -> some View {
         switch row {
         case .user(let e):
-            MessageBubble(text: e.payload.displayText, mine: true, author: nil, date: e.date)
+            let mine = chat.detail?.wrote(e.author) ?? true
+            let images = chat.images(of: e), text = e.payload.displayText
+            VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+                if !images.isEmpty { MessageImages(images: images, mine: mine, load: chat.picture) }
+                if !text.isEmpty || images.isEmpty {
+                    MessageBubble(text: text, mine: mine, author: mine ? nil : e.author.display, date: e.date)
+                } else if let date = e.date {
+                    Text(date, style: .time).font(.caption2).foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         case .agent(let e):
             MessageBubble(text: e.payload.displayText, mine: false,
-                          author: e.author.id == "main" || e.author.id == worker?.name ? nil : e.author.id, date: e.date)
+                          author: e.author.id == "main" || e.author.id == worker?.name ? nil : agentNames[e.author.id] ?? e.author.id, date: e.date, markdown: true)
         case .failure(_, let text):
             Label {
                 VStack(alignment: .leading, spacing: 2) {
@@ -139,6 +174,7 @@ struct ConversationView: View {
     }
 
     private func send() {
+        guard chat.canSend(draft) else { return }
         let text = draft
         draft = ""
         Task { await chat.send(text) }
@@ -150,16 +186,27 @@ struct MessageBubble: View {
     let mine: Bool
     let author: String?
     let date: Date?
+    /// Agents write Markdown. What a person typed shows as they typed it, as in the web UI.
+    var markdown = false
 
     var body: some View {
+        if markdown {
+            // Each part reads on its own: headings, list items, a table's cells with their column names.
+            bubble.accessibilityElement(children: .contain).accessibilityLabel(author ?? "Agent")
+        } else {
+            bubble.accessibilityElement(children: .combine)
+                .accessibilityLabel((mine ? "You: " : "\(author ?? "Agent"): ") + text)
+        }
+    }
+
+    private var bubble: some View {
         HStack(alignment: .bottom) {
             if mine { Spacer(minLength: 48) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
                 if let author {
                     Text(author).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                Text(Markdown.render(text))
-                    .textSelection(.enabled)
+                content
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .foregroundStyle(mine ? Color.white : Color.primary)
@@ -172,10 +219,12 @@ struct MessageBubble: View {
                     Text(date, style: .time).font(.caption2).foregroundStyle(.tertiary)
                 }
             }
-            if !mine { Spacer(minLength: 32) }
+            if !mine { Spacer(minLength: markdown && Markdown.of(text).isWide ? 0 : 32) }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel((mine ? "You: " : "\(author ?? "Agent"): ") + text)
+    }
+
+    @ViewBuilder private var content: some View {
+        if markdown { MarkdownView(text) } else { Text(text).textSelection(.enabled) }
     }
 }
 
@@ -188,18 +237,38 @@ struct PendingBubble: View {
         HStack {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 4) {
-                Text(pending.text)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .foregroundStyle(.white)
-                    .background(Color.accentColor.opacity(pending.failed == nil ? 0.6 : 0.35),
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                if !pending.images.isEmpty {
+                    ImageTiles(count: pending.images.count, mine: true) { i in
+                        ZStack {
+                            Color(.secondarySystemBackground)
+                            if let preview = pending.previews[i] { Color.clear.overlay { Image(uiImage: preview).resizable().scaledToFill() }.clipped() }
+                        }
+                    }
+                    .opacity(0.6)
+                    .accessibilityElement()
+                    .accessibilityLabel(pending.images.count == 1 ? "1 image" : "\(pending.images.count) images")
+                    .accessibilityIdentifier("pendingImages")
+                }
+                if !pending.text.isEmpty {
+                    Text(pending.text)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .foregroundStyle(.white)
+                        .background(Color.accentColor.opacity(pending.failed == nil ? 0.6 : 0.35),
+                                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
                 if let failed = pending.failed {
                     HStack(spacing: 12) {
                         Text(failed).font(.caption).foregroundStyle(.red)
                         Button("Retry", action: retry).font(.caption.weight(.semibold))
-                        Button("Discard", role: .destructive, action: discard).font(.caption)
+                        Button("Remove", role: .destructive, action: discard).font(.caption)
                     }
+                } else if let part = pending.uploaded {
+                    ProgressView(value: part) {
+                        Text(part < 1 ? "Uploading \(Int(part * 100))%" : "Sending").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .frame(width: 160)
+                    .accessibilityIdentifier("uploadProgress")
                 } else {
                     Label(pending.accepted ? "Waiting for the agent" : "Sending", systemImage: "clock")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -239,7 +308,7 @@ struct ApprovalCard: View {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Approval for \(Timeline.readableTool(tool))").font(.subheadline.weight(.semibold))
-                    if let summary, !summary.isEmpty { Text(summary).font(.footnote).foregroundStyle(.secondary) }
+                    if let summary, !summary.isEmpty { MarkdownView(summary, keepLines: true, small: true).font(.footnote).foregroundStyle(.secondary) }
                 }
             } icon: {
                 Image(systemName: resolution == "approved" ? "checkmark.shield.fill" : resolution == "denied" ? "xmark.shield.fill" : "shield.lefthalf.filled")
@@ -253,7 +322,7 @@ struct ApprovalCard: View {
                 HStack {
                     Button("Deny", role: .destructive) { decide(false) }
                         .buttonStyle(.bordered)
-                    Button("Approve") { decide(true) }
+                    Button("Approve Once") { decide(true) }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("inlineApprove")
                     if busy { ProgressView() }
@@ -279,16 +348,16 @@ struct QuestionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(text, systemImage: "questionmark.bubble.fill")
+            Label { MarkdownView(text, keepLines: true, small: true) } icon: { Image(systemName: "questionmark.bubble.fill") }
                 .font(.subheadline)
             if open {
                 if options.isEmpty {
-                    Button("Answer…", action: reply).buttonStyle(.borderedProminent)
+                    Button("Reply", action: reply).buttonStyle(.borderedProminent)
                 } else {
                     ForEach(options, id: \.self) { o in
                         Button(o) { choose(o) }.buttonStyle(.bordered)
                     }
-                    Button("Other answer…", action: reply).font(.footnote)
+                    Button("Your Answer…", action: reply).font(.footnote)
                 }
             } else {
                 Text("Answered").font(.footnote).foregroundStyle(.secondary)
@@ -304,31 +373,51 @@ struct QuestionCard: View {
 /// What the composer's one round button does.
 enum ComposerButton: Equatable {
     case send, stop
-    /// Stop while the agent runs and the field is empty; send otherwise (sending while it runs is allowed).
-    static func state(running: Bool, draft: String) -> ComposerButton {
-        running && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .stop : .send
+    /// Stop while the agent runs and there is nothing to send; send otherwise (sending while it runs is allowed).
+    static func state(running: Bool, draft: String, images: Bool = false) -> ComposerButton {
+        running && !images && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .stop : .send
     }
     var label: String { self == .stop ? "Stop" : "Send" }
     var symbol: String { self == .stop ? "stop.circle.fill" : "arrow.up.circle.fill" }
 }
 
-/// The message field and one round button: send when idle or when text is typed, stop while the
-/// agent runs and the field is empty.
+/// Attach Images, the message field and one round button: send when idle or when there is something to send, stop
+/// while the agent runs and there is nothing. The images that go with the message show above the field.
 struct Composer: View {
     @Binding var draft: String
     var focused: FocusState<Bool>.Binding
     let running: Bool
     let canChat: Bool
     let stopping: Bool
+    let images: ImageDraft
+    let limits: ImageLimits
+    /// Teammates send text; attachments are the owner's.
+    let canAttach: Bool
+    /// Why Send is off, when the reason isn't plain to see.
+    let note: String?
+    let ready: Bool
     let send: () -> Void
     let stop: () -> Void
 
-    private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var button: ComposerButton { .state(running: running, draft: draft) }
+    private var button: ComposerButton { .state(running: running, draft: draft, images: !images.isEmpty) }
     private var showsStop: Bool { button == .stop }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !images.isEmpty { DraftImages(draft: images) }
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("composerNote")
+            }
+            row
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var row: some View {
         HStack(alignment: .bottom, spacing: 10) {
+            if canChat && canAttach { AttachButton(draft: images, limits: limits) }
             TextField(canChat ? "Message" : "View only", text: $draft, axis: .vertical)
                 .lineLimit(1...6)
                 .focused(focused)
@@ -337,7 +426,7 @@ struct Composer: View {
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .disabled(!canChat)
                 .accessibilityIdentifier("composer")
-                .onSubmit { if hasText { send() } }
+                .onSubmit { if ready { send() } }
             Button {
                 showsStop ? stop() : send()
             } label: {
@@ -346,19 +435,9 @@ struct Composer: View {
                     .symbolRenderingMode(.hierarchical)
                     .contentTransition(.symbolEffect(.replace))
             }
-            .disabled(!canChat || (showsStop ? stopping : !hasText))
+            .disabled(!canChat || (showsStop ? stopping : !ready))
             .accessibilityLabel(button.label)
             .accessibilityIdentifier("composerButton")
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-}
-
-enum Markdown {
-    /// Inline Markdown (bold, code, links) with line breaks kept; plain text when it doesn't parse.
-    static func render(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 }

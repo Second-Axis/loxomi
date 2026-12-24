@@ -1,0 +1,22 @@
+#!/bin/zsh -f
+# The `lm` and `loxomi` commands of the npm package. npm replaces this package's folder on every update,
+# while LM's hosts keep running, so LM never runs from here. Each version is copied once to ~/.loxomi/npm
+# and runs from its copy (unpack.ts).
+set -eu
+umask 077
+pkg=${0:A:h:h}
+versions=$HOME/.loxomi/npm
+versions=${versions:A}
+run=$versions/@ID@
+if [[ ! -f $run/bundle.json ]]; then
+  dir=$pkg
+  until bun=$dir/node_modules/@BUN@/bin/bun; [[ -x $bun ]]; do
+    if [[ $dir == / ]]; then
+      print -ru2 -- "lm: this install is incomplete: npm left out @BUN@. Run: npm install -g loxomi"
+      exit 1
+    fi
+    dir=${dir:h}
+  done
+  "$bun" --no-env-file "$pkg/bin/unpack.js" "$pkg/lm" "$versions"
+fi
+exec "$run/loxomi" "$@"

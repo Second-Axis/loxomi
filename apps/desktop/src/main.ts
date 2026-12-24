@@ -13,19 +13,23 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { BuiltinLm, hostPort, processes } from "./builtin";
 import { readJson, writePrivate } from "./files";
-import { Hosts, startArgs, toolPath, type HostState } from "./lm";
+import { builtinPath, Hosts, launcher, startArgs, toolPath, type HostState } from "./lm";
 import {
   Link, MachineFailure, Machines, testSummary, type ConnectStepId, type MachineError, type MachineTest, type MachineView,
   type OpenProject, type Proc, type SshKey,
 } from "./machines";
 import { menuTemplate } from "./menu";
 import { Projects } from "./projects";
-import { Settings, type BuildInfo } from "./settings";
+import { earlierCheckout, isCheckout, Settings, type BuildInfo } from "./settings";
+import { Teams, type TeamView } from "./teams";
+import { TOOL_IDS, Tools, type ToolId } from "./tools";
 import { WebServer, type ServerStatus } from "./webServer";
-import { addressProject, externalLink, projectUrl, sameOrigin, windowTitle } from "./windows";
+import { addressProject, externalLink, isJoin, JOIN, JOIN_TITLE, joinUrl, projectUrl, sameOrigin, signedInUrl, teamUrl, windowTitle } from "./windows";
+import { ownerKeys } from "../../factory-ui/lib/owner-keys";
 
 const NAME = "LM";
 // Test runs (LM_DESKTOP_TEST=1) never show a window, so nobody can drive a test instance by accident,
@@ -40,12 +44,18 @@ const appRoot = app.getAppPath();
 const data = () => app.getPath("userData");
 const build: BuildInfo = readJson(join(appRoot, "build-info.json")) as BuildInfo
   ?? { lmRoot: join(appRoot, "..", "..", ".."), commit: "dev", builtAt: "", version: app.getVersion() };
+/** Tests: the exact PATH the built-in LM and its tools get, so nothing installed on this Mac is found. */
+const testPath = TEST ? process.env.LM_DESKTOP_TOOL_PATH : undefined;
 
 let settings: Settings;
+let builtin: BuiltinLm;
+let tools: Tools;
 let projects: Projects;
 let hosts: Hosts;
 let machines: Machines;
 let web: WebServer;
+let teams: Teams;
+let teamError = "";
 let home: BrowserWindow | undefined;
 let homeView: "projects" | "machines" | "settings" = "projects";
 let quitting = false;
@@ -74,24 +84,112 @@ let keysCache: SshKey[] = [];
 const CONNECT_STEPS: ConnectStepId[] = ["connect", "check", "setup", "start", "open"];
 const projectWindows = new Map<number, { win: BrowserWindow; kind: "local" | "remote"; id: string; remote?: string }>();
 
+/** The PATH for LM's hosts and commands. A checkout gets what it always got. */
+const hostPath = () => settings.checkout ? toolPath() : testPath ?? builtinPath(undefined, homedir(), tools.extraDirs);
 const env = (): NodeJS.ProcessEnv => {
-  const e: NodeJS.ProcessEnv = { ...process.env, PATH: toolPath() };
+  const e: NodeJS.ProcessEnv = { ...process.env, PATH: hostPath() };
   delete e.ELECTRON_RUN_AS_NODE;
   delete e.FACTORY_PROJECTS;
   return e;
 };
 
+// ---------------------------------------------------------------- which LM
+
+/** The LM folder commands run from. */
+function lmRoot() {
+  const root = settings.checkout ?? (builtin.isReady ? builtin.root : undefined);
+  if (!root) throw new Error(lmError || "LM is still getting ready. Try again in a moment.");
+  return root;
+}
+let lmError = "";
+let lmPreparing = false;
+/** Resolves once lmRoot() works: at once for a checkout, after the first copy for the built-in LM. */
+async function lmReady() {
+  if (settings.checkout || builtin.isReady) return;
+  lmPreparing = true;
+  lmError = "";
+  push();
+  try { await builtin.ready(); }
+  catch (e) { lmError = (e as Error).message; throw e; }
+  finally { lmPreparing = false; push(); }
+}
+
+/** The checkout an app from before the built-in LM ran here (settings.ts). */
+async function findEarlierCheckout() {
+  const links = [];
+  for (const dir of (testPath ?? toolPath()).split(":")) for (const name of ["lm", "loxomi"])
+    try { links.push(realpathSync(join(dir, name))); } catch { /* not there */ }
+  return earlierCheckout(await processes().catch(() => []), new Set(projects.list().map(p => hostPort(p.id))), links);
+}
+
+/** Projects whose host still runs the LM of an earlier version of the app. */
+const outdated = new Set<string>();
+/** After an app update: move idle hosts to this version. A host with work in progress keeps running and is
+ *  offered as Restart Host. Agents, tasks and conversations are in ~/.loxomi and stay. */
+async function updateHosts(left?: string) {
+  if (settings.checkout || !builtin.isReady) return;
+  const older = await builtin.olderHosts(left).catch(() => new Map<number, string>());
+  outdated.clear();
+  for (const p of projects.list()) if (older.has(hostPort(p.id))) outdated.add(p.id);
+  for (const id of [...outdated]) await updateHost(id);
+  push();
+  await builtin.prune().catch(() => []);
+}
+const updating = new Map<string, Promise<void>>();
+function updateHost(id: string, ask = true): Promise<void> {
+  const now = updating.get(id) ?? moveHost(id, ask).finally(() => updating.delete(id));
+  updating.set(id, now);
+  return now;
+}
+async function moveHost(id: string, ask: boolean) {
+  const p = projects.find(id);
+  if (!p || busy.has(id) || (ask && !await hosts.idle(p.path))) return;
+  busy.set(id, { state: "starting", detail: "Updating the LM host…" });
+  push();
+  try {
+    await hosts.stop(p.path);
+    await hosts.start(p.path);
+    outdated.delete(id);
+    errors.delete(id);
+  } catch (e) { errors.set(id, (e as Error).message); }
+  busy.delete(id);
+  await refreshHost(id);
+}
+
+/** A folder waiting for Claude Code or Codex to be installed. */
+let waitingFolder: string | undefined;
+async function installTool(id: ToolId) {
+  if (settings.checkout) return;
+  await tools.install(id);
+  const path = waitingFolder;
+  if (path && tools.hasEngine) { waitingFolder = undefined; await openLocal(path); }
+}
+
+/** After the LM in use changed in Settings, or on launch. */
+async function useLm(left?: string) {
+  try { await lmReady(); } catch { push(); return; }
+  if (!settings.checkout) await tools.refresh();
+  await updateHosts(left);
+  await Promise.all([refreshAllHosts(), refreshMachines()]);
+}
+
 // ---------------------------------------------------------------- state pushed to the Home window
 
 function snapshot() {
+  const joined = teams.list(), shown = (id: string) => [...projectWindows.values()].some(w => w.kind === "local" && w.id === id);
   return {
     view: homeView,
+    teams: joined.map(t => ({ ...t, open: shown(t.id) })),
+    teamError,
     projects: projects.list().map(p => ({
       ...p,
       host: hostStates.get(p.id),
       busy: busy.get(p.id),
       error: errors.get(p.id),
-      open: [...projectWindows.values()].some(w => w.kind === "local" && w.id === p.id),
+      open: shown(p.id),
+      outdated: outdated.has(p.id),
+      // This folder is a checkout of a team's project, so Open shows the team's factory.
+      team: joined.length ? teams.forFolder(p.path) : undefined,
     })),
     machines: machineList,
     machineError,
@@ -104,17 +202,34 @@ function snapshot() {
     attention,
     tests: Object.fromEntries(lastTests),
     server: web.status,
-    settings: { lmRoot: settings.lmRoot, lmRootSource: settings.lmRootSource, dataDir: data(), build: settings.buildInfo, port: settings.port },
+    settings: { checkout: settings.checkout, lmSource: settings.lmSource, builtin: builtin.bundle, dataDir: data(), build: settings.buildInfo, port: settings.port },
+    lm: { preparing: lmPreparing, error: lmError },
+    // Only the built-in LM looks after its tools.
+    tools: settings.checkout ? null : tools.list(),
+    waitingFor: waitingFolder && basename(waitingFolder),
   };
 }
 export type Snapshot = ReturnType<typeof snapshot>;
 
 let pushQueued = false;
+/** The web app's server runs `lm` for "Bring your agents", also after another LM was chosen (apps/factory-ui/lib/study.ts). */
+const commandFile = () => join(data(), "lm-command.json");
+let commandNow = "";
+function saveCommand() {
+  let command: string;
+  try { command = launcher(lmRoot()); } catch { return; /* still getting ready, or the checkout is gone: Home says so */ }
+  const now = JSON.stringify({ command, path: hostPath() });
+  if (now === commandNow) return;
+  writePrivate(commandFile(), now);
+  commandNow = now;
+}
+
 function push() {
   if (pushQueued) return;
   pushQueued = true;
   setImmediate(() => {
     pushQueued = false;
+    saveCommand();
     if (home && !home.isDestroyed()) home.webContents.send("lm:state", snapshot());
     buildMenu();
   });
@@ -129,12 +244,21 @@ function savedBounds(): Electron.Rectangle | undefined {
   return b.width >= 720 && b.height >= 480 && b.x >= area.x - 40 && b.y >= area.y - 40 ? b : undefined;
 }
 
+/** The window that last sent the person to the browser. It comes forward when Google sends them back. */
+let sentOut: BrowserWindow | undefined;
+/** Test runs open nothing in the owner's browser; the test reads the address here and plays the browser. */
+const testLinks: string[] = [];
+function openOutside(win: BrowserWindow, url: string) {
+  sentOut = win;
+  if (TEST) testLinks.push(url); else void shell.openExternal(url);
+}
+
 function guard(win: BrowserWindow, allowed: () => string | undefined) {
   const contents = win.webContents;
   contents.setWindowOpenHandler(({ url }) => {
     const base = allowed();
     const out = externalLink(url);
-    if (out && !(base && sameOrigin(url, base))) void shell.openExternal(out);
+    if (out && !(base && sameOrigin(url, base))) openOutside(win, out);
     return { action: "deny" };
   });
   contents.on("will-navigate", (event, url) => {
@@ -142,7 +266,7 @@ function guard(win: BrowserWindow, allowed: () => string | undefined) {
     if (base && sameOrigin(url, base)) return;
     event.preventDefault();
     const out = externalLink(url);
-    if (out) void shell.openExternal(out);
+    if (out) openOutside(win, out);
   });
   contents.on("will-attach-webview", e => e.preventDefault());
 }
@@ -164,17 +288,22 @@ function projectWindow(url: string, title: string, kind: "local" | "remote", id:
   win.once("ready-to-show", () => { if (!TEST) win.show(); });
   const entry = { win, kind, id, ...(remote ? { remote } : {}) };
   projectWindows.set(win.id, entry);
-  // The web app keeps ?project= in step when the owner picks another workspace in the page.
-  win.webContents.on("did-navigate-in-page", (_e, next) => {
-    const now = addressProject(next);
+  // The web app keeps ?project= in step when the owner picks another workspace in the page. The page for a team's code
+  // loads the project once the person is in.
+  const arrived = (next: string) => {
+    const now = isJoin(next) ? JOIN : addressProject(next);
     if (!now || now === entry.id) return;
     entry.id = now;
     if (kind === "local") {
-      const p = projects.find(now);
-      if (p) { win.setTitle(windowTitle(p.name)); win.setRepresentedFilename(p.path); }
+      const p = projects.find(now), team = p ? undefined : teams.find(now);
+      if (p || team) win.setTitle(windowTitle((p ?? team)!.name));
+      else if (now === JOIN) win.setTitle(JOIN_TITLE);
+      win.setRepresentedFilename(p?.path ?? "");
     }
     push();
-  });
+  };
+  win.webContents.on("did-navigate-in-page", (_e, next) => arrived(next));
+  win.webContents.on("did-navigate", (_e, next) => arrived(next));
   const save = () => { if (!win.isFullScreen() && !win.isMaximized()) writePrivate(join(data(), "window.json"), win.getBounds()); };
   win.on("resized", save);
   win.on("moved", save);
@@ -187,7 +316,8 @@ function projectWindow(url: string, title: string, kind: "local" | "remote", id:
     }
     push();
   });
-  void win.loadURL(url);
+  // The page takes only a browser with the owner's key, so each window brings a code for one.
+  void win.loadURL(signedInUrl(url, ownerKeys().code(Number(new URL(url).port))));
   push();
   return win;
 }
@@ -232,7 +362,7 @@ function webReady(): Promise<string> {
 
 async function refreshHost(id: string) {
   const p = projects.find(id);
-  if (!p) return;
+  if (!p || (!settings.checkout && !builtin.isReady)) return;
   hostStates.set(id, await hosts.status(p.path));
   push();
 }
@@ -243,11 +373,22 @@ async function refreshAllHosts() {
 }
 
 /** Open a folder on This Mac: list it, start its LM host or attach to the running one, then show it. */
-async function openLocal(path: string) {
+async function openLocal(path: string, withoutTools = false) {
   let p;
   try {
     const real = realpathSync(path);
     if (TEST && !real.startsWith(realpathSync(homedir()) + "/")) throw new Error("A test run opens folders only inside its own HOME.");
+    // The team works on this project in the owner's factory. A second one here would have other agents and another Queue.
+    const team = teams.forFolder(real);
+    if (team) {
+      // On Home the project's row says so already.
+      if (!TEST && !projects.list().some(l => l.path === real)) {
+        const r = await dialog.showMessageBox({ type: "info", message: `This folder is your team's project ${team.name}`, buttons: ["Open Team Project", "Cancel"], defaultId: 0, cancelId: 1,
+          detail: `It opens on ${team.owner}'s Mac, with the team's agents and Queue. LM starts no agents of its own in this folder.` });
+        if (r.response !== 0) return;
+      }
+      return await openTeam(team.id);
+    }
     p = projects.add(real);
   }
   catch (e) {
@@ -259,10 +400,18 @@ async function openLocal(path: string) {
   errors.delete(p.id);
   const existing = windowFor("local", p.id);
   if (existing) { if (!TEST) existing.focus(); push(); return existing; }
+  await updating.get(p.id);
   if (busy.get(p.id)?.state === "starting") return;
-  busy.set(p.id, { state: "starting", detail: "Connecting to the LM host…" });
+  waitingFolder = undefined;
+  if (!settings.checkout && !withoutTools) {
+    await tools.refresh();
+    if (!tools.hasEngine) { waitingFolder = p.path; showHome("projects"); push(); return; }
+  }
+  busy.set(p.id, { state: "starting", detail: builtin.isReady || settings.checkout ? "Connecting to the LM host…" : "Getting LM ready…" });
   push();
   try {
+    await lmReady();
+    if (outdated.has(p.id) && await hosts.idle(p.path)) { await hosts.stop(p.path); outdated.delete(p.id); }
     // Attach to a host that already answers; start one only when it doesn't.
     const before = await hosts.status(p.path);
     if (before.state !== "running") await hosts.start(p.path);
@@ -281,6 +430,46 @@ async function openLocal(path: string) {
     showHome("projects");
     push();
   }
+}
+
+// ---------------------------------------------------------------- teams (task 993)
+
+/** A window on the app's own web page that has no LM host behind it on this Mac. */
+async function teamWindow(id: string, title: string, url: (base: string) => string, again = false) {
+  const existing = windowFor("local", id);
+  if (existing && !again) { if (!TEST) existing.focus(); push(); return existing; }
+  let base: string;
+  try { base = await webReady(); teamError = ""; }
+  catch (e) { teamError = (e as Error).message; showHome("projects"); push(); return; }
+  if (!existing) return projectWindow(url(base), title, "local", id);
+  void existing.loadURL(signedInUrl(url(base), ownerKeys().code(Number(new URL(base).port))));
+  if (!TEST) existing.focus();
+  return existing;
+}
+const joinTeam = () => teamWindow(JOIN, JOIN_TITLE, joinUrl);
+/** A team's project runs on its owner's Mac, so this starts nothing here. */
+async function openTeam(id: string, leave = false) {
+  const t = teams.find(id);
+  return t && teamWindow(id, windowTitle(t.name), base => teamUrl(base, id, leave), leave);
+}
+
+let known: TeamView[] = [];
+/** The web server joined, left or lost a team. */
+function teamsChanged() {
+  const before = known;
+  known = teams.list();
+  for (const gone of before.filter(t => !known.some(k => k.id === t.id))) {
+    const windows = [...projectWindows.values()].filter(w => w.kind === "local" && w.id === gone.id);
+    if (windows.length) showHome("projects");
+    for (const w of windows) w.win.close();
+  }
+  push();
+}
+function backFromBrowser() {
+  if (TEST || !sentOut || sentOut.isDestroyed()) return;
+  if (sentOut.isMinimized()) sentOut.restore();
+  sentOut.show();
+  app.focus({ steal: true });
 }
 
 async function chooseFolder() {
@@ -311,6 +500,7 @@ async function stopHost(id: string) {
 // ---------------------------------------------------------------- machines
 
 async function refreshMachines() {
+  if (!settings.checkout && !builtin.isReady) return;
   try { machineList = await machines.list(); machineError = ""; }
   catch (e) { machineError = (e as Error).message; }
   push();
@@ -540,9 +730,18 @@ function registerIpc() {
   handle("lm:view", v => { if (v === "projects" || v === "machines" || v === "settings") homeView = v; push(); });
   handle("lm:open-folder", () => chooseFolder());
   handle("lm:open-project", id => { const p = str(id) && projects.find(id as string); if (p) void openLocal(p.path); });
+  handle("lm:join-team", () => void joinTeam());
+  handle("lm:open-team", id => { if (str(id, 80)) void openTeam(id as string); });
+  handle("lm:leave-team", id => { if (str(id, 80)) void openTeam(id as string, true); });
   handle("lm:remove-project", id => { if (str(id)) { projects.remove(id as string); hostStates.delete(id as string); push(); } });
   handle("lm:stop-host", id => str(id) && stopHost(id as string));
-  handle("lm:refresh", () => Promise.all([refreshAllHosts(), refreshMachines()]));
+  handle("lm:refresh", () => useLm());
+  const tool = (v: unknown) => TOOL_IDS.find(id => id === v);
+  handle("lm:install-tool", id => { const t = tool(id); if (t) void installTool(t); });
+  handle("lm:cancel-install", id => { const t = tool(id); if (t) tools.cancel(t); });
+  handle("lm:show-install-log", id => { const t = tool(id); if (t && existsSync(tools.log(t))) return shell.openPath(tools.log(t)); });
+  handle("lm:open-waiting", () => { const path = waitingFolder; if (path) void openLocal(path, true); });
+  handle("lm:restart-host", id => str(id, 80) ? updateHost(id as string, false) : undefined);
   handle("lm:reveal", id => { const p = str(id) && projects.find(id as string); if (p) shell.showItemInFolder(p.path); });
   handle("lm:add-machine", form => {
     const f = (form ?? {}) as Record<string, unknown>;
@@ -661,16 +860,24 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(home!, { title: "Choose the LM checkout", properties: ["openDirectory"] });
     const dir = r.filePaths[0];
     if (r.canceled || !dir) return;
-    if (!existsSync(join(dir, "loxomi")) || !existsSync(join(dir, "packages", "cli", "src", "main.ts"))) {
+    if (!isCheckout(dir)) {
       await dialog.showMessageBox(home!, { type: "warning", message: "That folder isn't an LM checkout",
         detail: "Choose the folder that has the loxomi launcher and packages/cli." });
       return;
     }
-    settings.setLmRoot(dir);
+    settings.setCheckout(dir);
     push();
-    void refreshAllHosts();
+    void useLm();
   });
-  handle("lm:reset-lm-root", () => { settings.setLmRoot(undefined); push(); void refreshAllHosts(); });
+  handle("lm:reset-lm-root", () => { settings.useBuild(); push(); void useLm(); });
+  handle("lm:use-builtin", () => {
+    if (!builtin.bundle) return;
+    let left = settings.checkout;
+    try { left = left && realpathSync(left); } catch { /* the folder is gone; its hosts keep the path they started with */ }
+    settings.useBuiltin();
+    push();
+    void useLm(left);
+  });
   handle("lm:show-data", () => shell.openPath(data()));
   handle("lm:restart-web", async () => { await web.stop(); await webReady().catch(() => {}); push(); });
 }
@@ -681,11 +888,12 @@ function buildMenu() {
   const focused = BrowserWindow.getFocusedWindow();
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(NAME, projects.list(), {
     openFolder: () => void chooseFolder(),
+    joinTeam: () => void joinTeam(),
     openRecent: id => { const p = projects.find(id); if (p) void openLocal(p.path); },
     clearRecent: () => { for (const p of projects.list()) if (!windowFor("local", p.id)) projects.remove(p.id); app.clearRecentDocuments(); push(); },
     newWindow: () => {
       const w = focused && projectWindows.get(focused.id);
-      if (w?.kind === "local") { const p = projects.find(w.id); if (p && web.url) projectWindow(projectUrl(web.url, p.id), windowTitle(p.name), "local", p.id); }
+      if (w?.kind === "local") { const p = projects.find(w.id) ?? teams.find(w.id); if (p && web.url) projectWindow(projectUrl(web.url, p.id), windowTitle(p.name), "local", p.id); }
       else showHome("projects");
     },
     showHome: v => void showHome(v),
@@ -710,14 +918,23 @@ else {
   app.on("open-file", (e, path) => { e.preventDefault(); if (app.isReady()) void openLocal(path); else pending.push(path); });
 
   app.whenReady().then(async () => {
+    const earlier = existsSync(join(data(), "projects.json"));
     settings = new Settings(join(data(), "settings.json"), build);
+    builtin = new BuiltinLm(join(process.resourcesPath, "lm"), join(data(), "runtime"));
+    tools = new Tools({ home: homedir(), path: () => testPath ?? builtinPath(undefined, homedir()), logDir: join(data(), "logs"), onChange: push,
+      ...(TEST && process.env.LM_DESKTOP_INSTALLERS ? { stubs: process.env.LM_DESKTOP_INSTALLERS, pollMs: 500 } : {}) });
     projects = new Projects(join(data(), "projects.json"), join(data(), "web-projects.json"), join(homedir(), ".loxomi"));
+    teams = new Teams(join(data(), "teams"));
+    known = teams.list();
+    teams.watch(teamsChanged, backFromBrowser);
     const childEnv = env;
-    hosts = new Hosts(() => settings.lmRoot, () => startArgs(), undefined, childEnv);
-    machines = new Machines(() => settings.lmRoot, childEnv);
+    await settings.start(earlier, findEarlierCheckout);
+    hosts = new Hosts(lmRoot, () => startArgs(), undefined, childEnv);
+    machines = new Machines(lmRoot, childEnv);
     web = new WebServer({
       appDir: join(appRoot, "web"), node: process.execPath, preferredPort: settings.port,
-      env: () => ({ home: homedir(), path: toolPath(), projectsFile: join(data(), "web-projects.json"),
+      env: () => ({ home: homedir(), path: hostPath(), projectsFile: join(data(), "web-projects.json"), commandFile: commandFile(),
+        teamsDir: teams.dir, ...(TEST ? { teamsGoogle: process.env.LM_TEAMS_GOOGLE, teamsSecurity: process.env.LM_TEAMS_SECURITY } : {}),
         ...(process.env.LANG ? { lang: process.env.LANG } : {}), ...(process.env.TMPDIR ? { tmpdir: process.env.TMPDIR } : {}) }),
       onStatus: (_s: ServerStatus) => push(),
     });
@@ -734,8 +951,7 @@ else {
     buildMenu();
     showHome();
     void webReady().catch(() => push());
-    void refreshAllHosts();
-    void refreshMachines();
+    void useLm();
     for (const p of pending.splice(0)) void openLocal(p);
   });
 
@@ -751,9 +967,11 @@ else {
     e.preventDefault();
     const running = [...ops.values()];
     ops.clear();
+    tools?.cancelAll();
+    teams?.stop();
     void Promise.allSettled([...running.map(o => o.proc.close()), web?.stop()]).finally(() => { cleaned = true; app.quit(); });
   });
 }
 
 // The end-to-end test reads state through Playwright's evaluate in this (main) process only.
-if (process.env.LM_DESKTOP_TEST === "1") (globalThis as Record<string, unknown>).__lm = { snapshot: () => snapshot() };
+if (process.env.LM_DESKTOP_TEST === "1") (globalThis as Record<string, unknown>).__lm = { snapshot: () => snapshot(), links: () => [...testLinks] };

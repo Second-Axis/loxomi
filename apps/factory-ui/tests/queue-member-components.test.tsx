@@ -27,18 +27,18 @@ function controls(caps:unknown, status = "blocked") {
   return render(<TaskControls task={task} caps={effectiveCaps(task, b)} workers={workers} pending={false} update={() => {}}/>);
 }
 const has = (html:string, labels:string[], present = true) => labels.forEach(l =>
-  (present ? assert.match : assert.doesNotMatch)(html, new RegExp(">" + l + "<|label[^>]*>" + l), (present ? "missing " : "unexpected ") + l));
+  (present ? assert.match : assert.doesNotMatch)(html, new RegExp("(?:>|</svg> )" + l + "<|label[^>]*>" + l), (present ? "missing " : "unexpected ") + l));
 
 {
   const user = controls({ canComment:true, canCancel:true, canRetry:true, canEdit:true, canShare:false, canReassign:false, canResolve:false, futureCap:true });
   has(user, ["Urgency", "Retry task", "Cancel task"]);
-  has(user, ["Status", "Assignee", "Share with team", "Flag for owner"], false);
+  has(user, ["Status", "Assignee", "Let others reply", "Flag for owner"], false);
   has(controls({ canRetry:true }, "in_progress"), ["Retry task"], false);
   const admin = controls({ canComment:true, canCancel:true, canEdit:true, canShare:true });
-  has(admin, ["Share with team", "Cancel task", "Urgency"]);
+  has(admin, ["Let others reply", "Cancel task", "Urgency"]);
   has(admin, ["Retry task", "Status", "Assignee"], false);
   const owner = controls(all(true), "in_progress");
-  has(owner, ["Status", "Assignee", "Urgency", "Flag for owner", "Share with team", "Cancel task"]);
+  has(owner, ["Status", "Assignee", "Urgency", "Flag for owner", "Let others reply", "Cancel task"]);
   has(owner, ["Tags"], false);
   assert.equal(controls({}), "", "no caps, no controls");
   assert.equal(controls(undefined), "", "a member response without caps is all-denied");
@@ -105,7 +105,7 @@ const has = (html:string, labels:string[], present = true) => labels.forEach(l =
 {
   const home = render(<MemberHome project="alpha" workspace="Alpha"/>);
   assert.match(home, /role="radiogroup"[^>]*aria-label="Member view"|aria-label="Member view"[^>]*role="radiogroup"/);
-  const radio = (label:string) => home.match(new RegExp('<[^>]*role="radio"[^>]*>' + label + '<'))?.[0] ?? "";
+  const radio = (label:string) => home.match(new RegExp('<[^>]*role="radio"[^>]*><svg (?:(?!</svg>).)*</svg>' + label + '<'))?.[0] ?? "";
   assert.match(radio("Settings"), /role="radio"/);
   assert.match(radio("Settings"), /aria-checked="true"/, "Settings selected by default");
   assert.match(radio("Queue"), /aria-checked="false"/);
@@ -121,7 +121,7 @@ const has = (html:string, labels:string[], present = true) => labels.forEach(l =
   assert.equal(owner.visibility, "private");
   const ownerControls = render(<TaskControls task={owner} caps={effectiveCaps(owner, { canEdit:false })} workers={workers}
     pending={false} update={() => {}}/>);
-  has(ownerControls, ["Status", "Assignee", "Urgency", "Share with team", "Cancel task"]);
+  has(ownerControls, ["Status", "Assignee", "Urgency", "Let others reply", "Cancel task"]);
   assert.deepEqual(member.caps, { ...all(false), canComment:true });
   assert.equal(render(<TaskControls task={member} caps={effectiveCaps(member, { canEdit:true })} workers={workers}
     pending={false} update={() => {}}/>), "", "comment-only caps show no edit controls, even beside an owner-ish viewer");
@@ -138,8 +138,12 @@ const has = (html:string, labels:string[], present = true) => labels.forEach(l =
   const caps = effectiveCaps(member, { canEdit:true });
   const html = render(<DetailBody detail={{ task:member, request:null, activity:[], result:null }} known={[]} workers={workers}
     caps={caps} pending={false} notice={null} conflict={null} draft={newDraft()} open={() => {}} update={() => {}}
-    reapply={() => {}} dismiss={() => {}} setDraft={() => {}} reply={() => {}}/>);
-  has(html, ["Reply"]);
-  has(html, ["Status", "Assignee", "Urgency", "Retry task", "Cancel task", "Flag for owner", "Share with team", "Add follow-up task"], false);
+    reapply={() => {}} dismiss={() => {}} setDraft={() => {}} reply={() => {}} parts={["details"]}/>);
+  assert.match(html, /<textarea[^>]*data-reply/);
+  assert.match(html, />Reply to Backend Lead<\/button>|>Reply to [^<]+<\/button>|>Send reply<\/button>/);
+  assert.match(html, />Waiting for the owner<|>Waiting for other work<|>Working</, "a member isn't told that it waits for them");
+  assert.doesNotMatch(html, /Waiting for you/);
+  assert.doesNotMatch(html, /<label[^>]*>(Status|Assignee|Urgency)/);
+  has(html, ["Retry task", "Cancel task", "Flag for owner", "Let others reply", "Add follow-up task"], false);
   console.log("PASS Member detail is caps-driven: reply only, no owner operations");
 }

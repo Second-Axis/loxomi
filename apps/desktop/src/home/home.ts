@@ -4,6 +4,7 @@
 // clears the field as soon as it is sent and never stores it.
 import type { OpView, Snapshot } from "../main";
 import type { HostKeyChange, MachineError, MachineFix, ProjectView, SshConfigHost, SshKey } from "../machines";
+import { ICONS, type IconName } from "./icons";
 
 type Result = { ok: boolean; error?: string; code?: string; machineError?: MachineError };
 type Api = {
@@ -11,6 +12,9 @@ type Api = {
   setView(v: string): Promise<void>;
   openFolder(): Promise<void>;
   openProject(id: string): Promise<void>;
+  joinTeam(): Promise<void>;
+  openTeam(id: string): Promise<void>;
+  leaveTeam(id: string): Promise<void>;
   removeProject(id: string): Promise<void>;
   stopHost(id: string): Promise<void>;
   reveal(id: string): Promise<void>;
@@ -40,6 +44,12 @@ type Api = {
   replaceHostKey(id: string, fingerprint: string): Promise<Result & { backup?: string }>;
   chooseLmRoot(): Promise<void>;
   resetLmRoot(): Promise<void>;
+  useBuiltin(): Promise<void>;
+  installTool(id: string): Promise<void>;
+  cancelInstall(id: string): Promise<void>;
+  showInstallLog(id: string): Promise<void>;
+  openWaiting(): Promise<void>;
+  restartHost(id: string): Promise<void>;
   showData(): Promise<void>;
   restartWeb(): Promise<void>;
   onState(fn: (s: Snapshot) => void): void;
@@ -66,21 +76,70 @@ function h(tag: string, attrs: Record<string, unknown> = {}, ...children: (Child
   for (const c of children.flat()) if (c !== false && c !== null && c !== undefined) el.append(c);
   return el;
 }
-const svg = (d: string) => {
+/** An icon the web page and the iPhone app show for the same thing (icons.ts). It is decoration: the words beside it say it. */
+function icon(name: IconName) {
+  const { shape, tone }: { shape: string; tone?: string } = ICONS[name];
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "0 0 16 16");
+  s.setAttribute("viewBox", "0 0 24 24");
   s.setAttribute("aria-hidden", "true");
-  s.innerHTML = d;
+  s.setAttribute("class", "lm-icon" + (tone ? " icon-" + tone : ""));
+  s.dataset.icon = name;
+  s.innerHTML = shape;
   return s;
-};
-const FOLDER = '<path d="M1.5 4.5v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1H8L6.5 3.5h-4a1 1 0 0 0-1 1Z"/>';
-const MACHINE = '<rect x="1.5" y="2.5" width="13" height="8.5" rx="1"/><path d="M5.5 13.5h5M8 11v2.5"/>';
-const LAPTOP = '<rect x="3" y="3" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/>';
+}
 const tilde = (p: string, home?: string) => home && p.startsWith(home + "/") ? "~" + p.slice(home.length) : p;
 const plural = (n: number, one: string, many = one + "s") => n + " " + (n === 1 ? one : many);
 
 function status(text: string, kind: "ok" | "busy" | "bad" | "off") {
   return h("span", { class: "status" }, h("span", { class: "dot " + kind }), text);
+}
+
+// ---------------------------------------------------------------- tools LM needs
+
+type Tool = NonNullable<Snapshot["tools"]>[number];
+/** What each tool is for, and exactly what its button does. */
+const TOOL_TEXT: Record<Tool["id"], { about: string; action: string }> = {
+  claude: { about: "Anthropic's coding agent, for a Claude plan that includes it.",
+    action: "Downloads and runs Anthropic's installer from claude.ai. It installs into your home folder." },
+  codex: { about: "OpenAI's coding agent, for a ChatGPT plan that includes it.",
+    action: "Downloads and runs OpenAI's installer from chatgpt.com. It installs into your home folder." },
+  git: { about: "Agents use it to commit, branch and work side by side.",
+    action: "Opens Apple's installer for the Command Line Tools, which include Git." },
+};
+
+function toolRow(t: Tool, primary: boolean) {
+  const text = TOOL_TEXT[t.id];
+  const line = t.state === "found" ? status("Installed", "ok") : t.state === "installing" ? status("Installing…", "busy")
+    : t.state === "failed" ? status("Couldn't install", "bad") : t.state === "checking" ? status("Checking…", "off") : status("Not installed", "off");
+  return h("li", { class: "row tool", "data-tool": t.id, "data-state": t.state },
+    h("div", { class: "main" }, h("div", { class: "name" }, t.name),
+      h("div", { class: "about" }, text.about, t.state === "missing" || t.state === "failed" ? " " + text.action : "")),
+    line,
+    h("div", { class: "actions" },
+      t.state === "installing" && h("button", { class: "link", type: "button", onclick: () => void lm.cancelInstall(t.id), "aria-label": "Cancel installing " + t.name }, "Cancel"),
+      (t.state === "missing" || t.state === "failed") && h("button", { class: primary ? "primary" : "secondary", type: "button", onclick: () => void lm.installTool(t.id) },
+        (t.state === "failed" ? "Try Again" : "Install " + t.name))),
+    t.state === "found" && h("p", { class: "note path" }, homeTilde(t.path!)),
+    t.state === "installing" && h("p", { class: "note muted", role: "status" }, t.detail ?? ""),
+    t.state === "failed" && h("p", { class: "note error-text", role: "alert" }, icon("warning"), t.detail ?? "",
+      t.hasLog ? h("button", { class: "link", type: "button", onclick: () => void lm.showInstallLog(t.id) }, "Show Log") : null));
+}
+
+/** Shown on Projects while something the first project needs is missing. */
+function setupCard(s: Snapshot) {
+  const tools = s.tools;
+  if (!tools || tools.some(t => t.state === "checking")) return null;
+  const agents = tools.filter(t => t.id !== "git"), git = tools.find(t => t.id === "git")!;
+  const ready = agents.some(t => t.state === "found");
+  const rows = [...(ready ? agents.filter(t => t.state === "installing" || t.state === "failed") : agents), ...(git.state === "found" ? [] : [git])];
+  if (!rows.length) return null;
+  return h("section", { class: "setup", "aria-labelledby": "setup-title" },
+    h("h2", { id: "setup-title" }, ready ? "One more tool for your agents" : "LM needs Claude Code or Codex"),
+    h("p", { class: "muted" }, ready ? "Your agents can answer without it, but they can't commit their work or work side by side."
+      : "LM's agents run on one of these two, with your own subscription. Neither is on this Mac yet. Install the one your plan includes, or both."),
+    h("ul", { class: "list" }, rows.map(t => toolRow(t, t.id !== "git" || ready))),
+    s.waitingFor && h("p", { class: "waiting", role: "status" }, `${s.waitingFor} opens as soon as one of them is installed.`,
+      h("button", { class: "link", type: "button", onclick: () => void lm.openWaiting() }, "Open It Without One")));
 }
 
 // ---------------------------------------------------------------- projects
@@ -90,36 +149,64 @@ function hostLine(p: Snapshot["projects"][number]) {
   if (p.error) return status("Couldn't start", "bad");
   const host = p.host;
   if (!host) return status("Checking…", "off");
-  if (host.state === "running") return status(p.open ? "Open" : "Host running", "ok");
+  if (host.state === "running") return status(p.outdated ? "Runs the previous LM" : p.open ? "Open" : "Host running", p.outdated ? "busy" : "ok");
   if (host.state === "stopped") return status("Host stopped", "off");
   return status("Unknown", "bad");
 }
 
+const joinButton = (kind: "secondary" | "link") => h("button", { class: kind, type: "button", onclick: () => void lm.joinTeam() }, "Join a Team…");
+
+/** A team's project. It runs on its owner's Mac, so there is no host here to show or stop. */
+function teamRow(t: Snapshot["teams"][number]) {
+  return h("li", { class: "row", "data-team": t.id },
+    h("div", { class: "icon" }, icon("teammates")),
+    h("div", { class: "main" }, h("div", { class: "name" }, t.name), h("div", { class: "path" }, `Team project on ${t.owner}'s Mac`)),
+    t.ended ? status("Access ended", "bad") : status(t.open ? "Open" : "Joined", "ok"),
+    h("div", { class: "actions" },
+      h("div", { class: "more" }, !t.ended && h("button", { class: "link", type: "button", onclick: () => void lm.leaveTeam(t.id), "aria-label": "Leave " + t.name }, "Leave…")),
+      h("button", { class: t.open || t.ended ? "secondary" : "primary", type: "button", onclick: () => void lm.openTeam(t.id), "aria-label": (t.open ? "Show " : "Open ") + t.name }, t.open ? "Show" : t.ended ? "Details" : "Open")),
+    t.ended && h("p", { class: "note error-text" }, icon("warning"), t.ended));
+}
+
 function projectsView(s: Snapshot) {
   const home = homeDir(s);
-  const toolbar = h("header", { class: "toolbar" }, h("h1", {}, "Projects"), h("span", { class: "sub" }, "This Mac"),
+  const toolbar = h("header", { class: "toolbar" }, h("h1", {}, "Projects"), !s.teams.length && h("span", { class: "sub" }, "This Mac"),
     h("div", { class: "grow" }),
-    h("button", { class: "link", type: "button", onclick: () => void lm.refresh(), title: "Check every host again" }, "Refresh"),
+    h("button", { class: "link", type: "button", onclick: () => void lm.refresh(), title: "Check every host again" }, icon("retry"), "Refresh"),
+    joinButton("secondary"),
     h("button", { class: "primary", type: "button", onclick: () => void lm.openFolder() }, "Open Folder…"));
-  if (!s.projects.length) return [toolbar, h("div", { class: "empty" },
+  // A team's agents run on the owner's Mac, so someone who only works there needs none of the tools here.
+  const teamOnly = s.teams.length > 0 && !s.projects.length && !s.waitingFor;
+  const top = [toolbar, s.lm.preparing && h("p", { class: "banner", role: "status" }, status("Getting LM ready. This happens once after an install or update.", "busy")),
+    s.lm.error && h("p", { class: "banner error-text", role: "alert" }, icon("warning"), s.lm.error,
+      h("button", { class: "link", type: "button", onclick: () => void lm.refresh() }, icon("retry"), "Try Again")),
+    s.teamError && h("p", { class: "banner error-text", role: "alert" }, icon("warning"), s.teamError),
+    !teamOnly && setupCard(s)].filter((n): n is HTMLElement => !!n);
+  if (!s.projects.length && !s.teams.length) return [...top, h("div", { class: "empty" },
     h("h2", {}, "Open a project to start"),
     h("p", {}, "Choose a folder on this Mac. LM starts its host there, or uses the one already running, and opens it in a window."),
-    h("button", { class: "primary", type: "button", onclick: () => void lm.openFolder() }, "Open Folder…"))];
+    h("button", { class: "primary", type: "button", onclick: () => void lm.openFolder() }, "Open Folder…"),
+    h("p", { class: "or" }, "Did someone send you a code for their project? Work with them in it."),
+    joinButton("secondary"))];
   const rows = s.projects.map(p => h("li", { class: "row", "data-project": p.id },
-    h("div", { class: "icon" }, svg(FOLDER)),
+    h("div", { class: "icon" }, icon("folder")),
     h("div", { class: "main" }, h("div", { class: "name" }, p.name), h("div", { class: "path", title: p.path }, tilde(p.path, home))),
-    hostLine(p),
+    p.team ? status("Team project", "off") : hostLine(p),
     h("div", { class: "actions" },
       h("div", { class: "more" },
         h("button", { class: "link", type: "button", onclick: () => void lm.reveal(p.id), "aria-label": "Show " + p.name + " in Finder" }, "Show in Finder"),
+        p.outdated && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.restartHost(p.id),
+          title: "Its agents are busy. LM updates the host by itself once they are done. Restarting now interrupts them." }, "Restart Host"),
         p.host?.state === "running" && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.stopHost(p.id) }, "Stop Host"),
         !p.open && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.removeProject(p.id), "aria-label": "Remove " + p.name + " from the list" }, "Remove")),
       h("button", { class: p.open ? "secondary" : "primary", type: "button", disabled: !!p.busy, onclick: () => void lm.openProject(p.id) },
         p.open ? "Show" : "Open")),
-    p.error && h("p", { class: "note error-text", role: "alert" }, p.error)));
-  return [toolbar, h("ul", { class: "list", "aria-label": "Projects on This Mac" }, rows),
-    h("p", { class: "hint", style: "margin-top:10px" },
-      "Opening a project starts its LM host, or attaches to the one already running. Hosts keep running after you quit LM, so scheduled agents keep working.")];
+    p.team && h("p", { class: "note muted" }, `Your copy of ${p.team.name}, which your team works on. Open shows it on ${p.team.owner}'s Mac.`
+      + (p.host?.state === "running" ? " Your own agents still run here until you stop the host." : "")),
+    p.error && h("p", { class: "note error-text", role: "alert" }, icon("warning"), p.error)));
+  return [...top, h("ul", { class: "list", "aria-label": s.teams.length ? "Projects" : "Projects on This Mac" }, s.teams.map(teamRow), rows),
+    rows.length > 0 && h("p", { class: "hint", style: "margin-top:10px" },
+      "Opening a project starts its LM host, or attaches to the one already running. Hosts keep running after you quit LM, so scheduled agents keep working.")].filter((n): n is HTMLElement => !!n);
 }
 
 function homeDir(s: Snapshot) {
@@ -198,19 +285,19 @@ function problem(m: Machine, err: MachineError, op?: OpView) {
   // The owner's own Cancel or Don't Trust isn't a fault: said plainly, with Retry, not as an alert.
   const quiet = err.code === "cancelled";
   return h("div", { class: "problem" + (quiet ? " quiet" : ""), role: quiet ? "status" : "alert", "data-code": err.code },
-    h("p", { class: quiet ? "" : "error-text" }, err.message),
-    fix ? h("div", { class: "fix" }, h("button", { class: "primary", type: "button", "data-fix": fix, onclick: () => void runFix(m, fix, err, op) }, FIX_LABEL[fix]))
+    h("p", { class: quiet ? "" : "error-text" }, !quiet && icon("warning"), err.message),
+    fix ? h("div", { class: "fix" }, h("button", { class: "primary", type: "button", "data-fix": fix, onclick: () => void runFix(m, fix, err, op) }, fix === "retry" && icon("retry"), FIX_LABEL[fix]))
       : err.command ? h("div", { class: "command" }, h("code", {}, err.command),
-        h("button", { class: "link", type: "button", onclick: (e: Event) => copyText(err.command!, e.currentTarget as HTMLButtonElement) }, "Copy")) : null);
+        h("button", { class: "link", type: "button", onclick: (e: Event) => copyText(err.command!, e.currentTarget as HTMLButtonElement) }, icon("copy"), "Copy")) : null);
 }
 
 function copyText(text: string, button: HTMLButtonElement) {
   void navigator.clipboard.writeText(text).then(() => flash(button, "Copied"), () => flash(button, "Couldn't copy"));
 }
 function flash(button: HTMLButtonElement, text: string) {
-  const was = button.textContent;
+  const was = [...button.childNodes];
   button.textContent = text;
-  setTimeout(() => { button.textContent = was; }, 1500);
+  setTimeout(() => button.replaceChildren(...was), 1500);
 }
 
 /** Run what an error's fix button says. `op` is the operation that failed, when there is one. */
@@ -272,12 +359,12 @@ function machinesView(s: Snapshot) {
   const m = selected ? s.machines?.find(x => x.id === selected && x.kind === "ssh") : undefined;
   if (m) return machineDetail(s, m);
   const toolbar = h("header", { class: "toolbar" }, h("h1", {}, "Machines"), h("div", { class: "grow" }),
-    h("button", { class: "link", type: "button", onclick: () => void lm.refresh() }, "Refresh"),
+    h("button", { class: "link", type: "button", onclick: () => void lm.refresh() }, icon("retry"), "Refresh"),
     h("button", { class: "secondary", type: "button", onclick: () => keysSheet() }, "SSH Keys…"),
-    h("button", { class: "primary", type: "button", onclick: () => addMachineSheet() }, "Add Computer…"));
+    h("button", { class: "primary", type: "button", onclick: () => addMachineSheet() }, icon("add"), "Add Computer…"));
   const local = h("section", { class: "machine", "data-machine": "local", "aria-label": "This Mac" },
     h("header", {},
-      h("div", { class: "row-icon icon" }, svg(LAPTOP)),
+      h("div", { class: "row-icon icon" }, icon("thisComputer")),
       h("div", {}, h("div", { class: "name" }, "This Mac"),
         h("div", { class: "path" }, plural(s.projects.length, "project") + " · "
           + plural(s.projects.filter(p => p.host?.state === "running").length, "host") + " running")),
@@ -293,7 +380,7 @@ function machinesView(s: Snapshot) {
     const links = linkRows(s, m.id);
     return h("section", { class: "machine", "data-machine": m.id, "aria-label": m.name },
       h("header", {},
-        h("div", { class: "icon" }, svg(MACHINE)),
+        h("div", { class: "icon" }, icon("machine")),
         h("button", { class: "title", type: "button", onclick: () => select(m.id), "aria-label": "Details for " + m.name },
           h("span", { class: "name" }, m.name), h("span", { class: "path" }, m.target ?? "")),
         busy ? status(busy, "busy") : op ? status(opLabel(op), "busy") : machineState(m),
@@ -301,18 +388,18 @@ function machinesView(s: Snapshot) {
           op ? h("button", { class: "link", type: "button", onclick: () => showOp(op.key) }, "Show Progress")
             : h("button", { class: "link", type: "button", onclick: () => select(m.id) }, "Details"),
           h("button", { class: "primary", type: "button", disabled: !!busy || !!op, onclick: () => openRemoteSheet(m) },
-            m.state === "connected" ? "Open Project…" : "Connect…"))),
-      note ? h("p", { class: "detail" + (note.bad ? " error-text" : ""), role: note.bad ? "alert" : "status" }, note.text)
+            m.state === "connected" ? "Open Project…" : [icon("connectMachine"), "Connect…"]))),
+      note ? h("p", { class: "detail" + (note.bad ? " error-text" : ""), role: note.bad ? "alert" : "status" }, note.bad && icon("warning"), note.text)
         : m.lastError && !op ? h("div", { class: "detail" }, problem(m, m.lastError))
         : (m.detail && !["connected", "disconnected"].includes(m.state)) ? h("p", { class: "detail", role: "status" }, m.detail) : null,
       links.length ? h("ul", { class: "projects" }, links) : null);
   });
   const body: Node[] = [toolbar, local];
   if (s.machineError) body.push(h("div", { class: "empty small" },
-    h("p", { class: "error-text" }, "Couldn't list SSH machines: " + s.machineError)));
+    h("p", { class: "error-text" }, icon("warning"), "Couldn't list SSH machines: " + s.machineError)));
   else if (s.machines && !ssh.length) body.push(h("div", { class: "empty small" },
     h("p", {}, "Add a computer you reach over SSH to run LM there and open its projects in a window here."),
-    h("button", { class: "primary", type: "button", onclick: () => addMachineSheet() }, "Add Computer…")));
+    h("button", { class: "primary", type: "button", onclick: () => addMachineSheet() }, icon("add"), "Add Computer…")));
   body.push(...cards);
   return body;
 }
@@ -340,17 +427,17 @@ function machineDetail(s: Snapshot, m: Machine): Node[] {
   const toolbar = h("header", { class: "toolbar" },
     h("button", { class: "link back", type: "button", onclick: () => select(undefined), "aria-label": "Back to Machines" }, "‹ Machines"),
     h("div", { class: "grow" }),
-    h("button", { class: "link", type: "button", disabled: off, onclick: () => editSheet(m) }, "Edit…"),
-    h("button", { class: "link", type: "button", disabled: off, onclick: () => removeMachineSheet(m) }, "Remove…"),
-    m.state === "connected" && h("button", { class: "link", type: "button", disabled: off, onclick: () => void disconnect(m) }, "Disconnect"),
+    h("button", { class: "link", type: "button", disabled: off, onclick: () => editSheet(m) }, icon("rename"), "Edit…"),
+    h("button", { class: "link", type: "button", disabled: off, onclick: () => removeMachineSheet(m) }, icon("remove"), "Remove…"),
+    m.state === "connected" && h("button", { class: "link", type: "button", disabled: off, onclick: () => void disconnect(m) }, icon("disconnectMachine"), "Disconnect"),
     h("button", { class: "secondary", type: "button", disabled: off, onclick: () => start(m, "test") }, "Test Connection"),
-    h("button", { class: "primary", type: "button", disabled: off, onclick: () => openRemoteSheet(m) }, m.state === "connected" ? "Open Project…" : "Connect…"));
+    h("button", { class: "primary", type: "button", disabled: off, onclick: () => openRemoteSheet(m) }, m.state === "connected" ? "Open Project…" : [icon("connectMachine"), "Connect…"]));
   const head = h("section", { class: "detail-head", "data-machine-detail": m.id },
-    h("div", { class: "icon big" }, svg(MACHINE)),
+    h("div", { class: "icon big" }, icon("machine")),
     h("div", { class: "grow" }, h("h1", {}, m.name), h("div", { class: "path" }, m.target ?? "")),
     busy ? status(busy, "busy") : op ? h("button", { class: "link", type: "button", onclick: () => showOp(op.key) }, status(opLabel(op), "busy")) : machineState(m));
   const parts: Node[] = [toolbar, head];
-  if (note) parts.push(h("p", { class: "note-line" + (note.bad ? " error-text" : ""), role: note.bad ? "alert" : "status" }, note.text));
+  if (note) parts.push(h("p", { class: "note-line" + (note.bad ? " error-text" : ""), role: note.bad ? "alert" : "status" }, note.bad && icon("warning"), note.text));
   if (m.lastError && !op) parts.push(h("section", { class: "card" }, h("h2", {}, m.lastError.code === "cancelled" ? "Not connected" : "Problem"), problem(m, m.lastError)));
   else if (m.detail && !["connected", "disconnected"].includes(m.state)) parts.push(h("p", { class: "note-line", role: "status" }, m.detail));
 
@@ -371,7 +458,7 @@ function machineDetail(s: Snapshot, m: Machine): Node[] {
   parts.push(h("section", { class: "card" }, h("h2", {}, "LM on this computer"), facts(lmRows),
     (m.updateAvailable || (check && !check.lm.current)) ? h("div", { class: "buttons" },
       h("button", { class: "primary", type: "button", disabled: off, onclick: () => setupSheet(m, !!check?.lm.installedCommit || !!m.updateAvailable) },
-        check?.lm.installedCommit || m.updateAvailable ? "Update LM on This Computer…" : "Install LM…")) : null));
+        check?.lm.installedCommit || m.updateAvailable ? "Update LM on This Computer…" : [icon("install"), "Install LM…"])) : null));
 
   const links = linkRows(s, m.id);
   const known = remoteProjectRows(s, m, knownProjects(m));
@@ -380,7 +467,7 @@ function machineDetail(s: Snapshot, m: Machine): Node[] {
     h("h2", {}, "Projects", h("span", { class: "badge" }, m.state === "connected" ? "on the computer" : "opened before")),
     (links.length || known.length) ? h("ul", { class: "projects", "aria-label": "Projects on " + m.name }, links, known)
       : h("p", {}, m.state === "connected" ? (cache?.loading ? "Looking for projects…" : "No LM projects there yet.") : "No projects opened there yet."),
-    cache?.error && h("p", { class: "hint error-text" }, cache.error),
+    cache?.error && h("p", { class: "hint error-text" }, icon("warning"), cache.error),
     h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", disabled: off, onclick: () => openRemoteSheet(m) }, "Open Another Folder…"))));
   return parts;
 }
@@ -482,7 +569,7 @@ function renderOp() {
     parts.push(h("p", { class: "hint", role: "status" }, h("span", { class: "dot busy" }), " ", op.detail || opLabel(op)));
   if (op.result) parts.push(h("p", { class: "result", role: "status" }, op.result));
   if (op.error && m) parts.push(keep(body, "error:" + op.error.code + ":" + op.error.message, () => problem(m, op.error!, op)));
-  else if (op.error) parts.push(h("p", { class: "error-text", role: "alert" }, op.error.message));
+  else if (op.error) parts.push(h("p", { class: "error-text", role: "alert" }, icon("warning"), op.error.message));
   body.replaceChildren(...parts);
 
   const buttons = $(".op-buttons", d);
@@ -549,7 +636,7 @@ function planPart(check: Check, update: boolean) {
     h("p", { class: "hint" }, (update ? "LM on this computer is older than this Mac's. " : "This computer doesn't have LM yet. ") + "Nothing has changed on it so far. Setting up runs:"),
     h("ol", { class: "steps" }, check.steps.map(st => h("li", {}, st.description))),
     check.blockers.length ? h("div", { class: "blockers" }, h("p", { class: "error-text" }, "LM can't set up this computer until these are fixed:"),
-      h("ul", {}, check.blockers.map(b => h("li", {}, b.message)))) : null,
+      h("ul", {}, check.blockers.map(b => h("li", {}, icon("stopsSetup"), b.message)))) : null,
     h("p", { class: "hint" }, `${check.os} ${check.arch}` + (check.diskFreeMb !== undefined ? ` · ${Math.round(check.diskFreeMb / 1024 * 10) / 10} GB free` : "")
       + ` · LM ${check.lm.localCommit.slice(0, 10)} from this Mac` + (check.lm.installedCommit ? ` · now ${check.lm.installedCommit.slice(0, 10)}` : "")),
   ];
@@ -806,7 +893,7 @@ function setupSheet(m: Machine, update: boolean) {
     $(".steps", d).replaceChildren(...(check?.steps ?? []).map(st => h("li", {}, st.description)));
     const blockers = $(".blockers", d);
     blockers.hidden = !check?.blockers.length;
-    $("ul", blockers).replaceChildren(...(check?.blockers ?? []).map(b => h("li", {}, b.message)));
+    $("ul", blockers).replaceChildren(...(check?.blockers ?? []).map(b => h("li", {}, icon("stopsSetup"), b.message)));
     $(".facts", d).textContent = check ? `${check.os} ${check.arch} · LM ${check.lm.localCommit.slice(0, 10)} from this Mac` + (check.lm.installedCommit ? ` · now ${check.lm.installedCommit.slice(0, 10)}` : " · not installed") : "";
     const ok = $<HTMLButtonElement>("button.primary", d);
     ok.textContent = update ? "Update LM" : "Install LM";
@@ -826,7 +913,7 @@ function keysSheet() {
         h("button", { class: "secondary", type: "button", onclick: async (e: Event) => {
           const b = e.currentTarget as HTMLButtonElement;
           flash(b, (await lm.copyPublicKey(k.path)).ok ? "Copied" : "Couldn't copy");
-        } }, "Copy"));
+        } }, icon("copy"), "Copy"));
       return h("li", { class: "key", "data-key": k.path },
         h("div", { class: "key-head" },
           h("div", { class: "grow" }, h("div", { class: "name" }, `${k.type}${k.bits ? " " + k.bits : ""} · ${homeTilde(k.path)}`,
@@ -937,18 +1024,34 @@ function removeMachineSheet(m: Machine) {
 
 // ---------------------------------------------------------------- settings
 
+/** Which LM runs: the one built into the app, or a checkout. */
+function lmCard(s: Snapshot) {
+  const st = s.settings;
+  const badge = { build: "from this build", settings: "your choice", adopted: "kept from your earlier install", environment: "set by LM_DESKTOP_LM_ROOT", builtin: "built in" }[st.lmSource];
+  const head = h("h2", {}, "LM checkout", h("span", { class: "badge" }, badge));
+  if (!st.checkout) return h("section", { class: "card", "data-card": "lm" }, head,
+    h("p", {}, "Hosts on this Mac and SSH machines run the LM built into this app. Updating the app updates it. To run LM's code from a folder instead, choose a checkout."),
+    h("div", { class: "value" }, st.builtin ? `Built-in LM ${st.builtin.commit.slice(0, 12)} · Bun ${st.builtin.bun}` : "This copy of the app has no built-in LM."),
+    h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => void lm.chooseLmRoot() }, "Choose a Checkout…"),
+      st.build.lmRoot && h("button", { class: "link", type: "button", onclick: () => void lm.resetLmRoot() }, "Use the Build's Checkout")));
+  return h("section", { class: "card", "data-card": "lm" }, head,
+    h("p", {}, "Hosts on this Mac and SSH machines run the LM code in this folder, the same code `lm` runs in Terminal."),
+    h("div", { class: "value" }, st.checkout),
+    h("div", { class: "buttons" },
+      h("button", { class: "secondary", type: "button", onclick: () => void lm.chooseLmRoot() }, "Change…"),
+      st.lmSource === "settings" && st.build.lmRoot && h("button", { class: "link", type: "button", onclick: () => void lm.resetLmRoot() }, "Use the Build's Checkout"),
+      st.builtin && st.lmSource !== "environment" && h("button", { class: "link", type: "button", onclick: () => void lm.useBuiltin() }, "Use the Built-in LM")));
+}
+
 function settingsView(s: Snapshot) {
   const st = s.settings;
-  const source = { build: "from this build", settings: "your choice", environment: "set by LM_DESKTOP_LM_ROOT" }[st.lmRootSource];
   const server = s.server;
   return [h("header", { class: "toolbar" }, h("h1", {}, "Settings")),
     h("div", { class: "settings" },
-      h("section", { class: "card" }, h("h2", {}, "LM checkout", h("span", { class: "badge" }, source)),
-        h("p", {}, "Hosts on this Mac and SSH machines run the LM code in this folder, the same code `lm` runs in Terminal."),
-        h("div", { class: "value" }, st.lmRoot),
-        h("div", { class: "buttons" },
-          h("button", { class: "secondary", type: "button", onclick: () => void lm.chooseLmRoot() }, "Change…"),
-          st.lmRootSource === "settings" && h("button", { class: "link", type: "button", onclick: () => void lm.resetLmRoot() }, "Use the Build's Checkout"))),
+      lmCard(s),
+      s.tools && h("section", { class: "card", "data-card": "tools" }, h("h2", {}, "Tools"),
+        h("p", {}, "LM's agents run Claude Code or Codex, and use Git."),
+        h("ul", { class: "list flat" }, s.tools.map(t => toolRow(t, false)))),
       h("section", { class: "card" }, h("h2", {}, "Web app"),
         h("p", {}, "This app runs its own copy of the LM web app, only on this Mac's loopback address. It doesn't use or change `lm web start`."),
         h("div", { class: "value" }, server.port ? `http://127.0.0.1:${server.port}` : "Not running", server.detail ? " — " + server.detail : ""),
@@ -994,6 +1097,8 @@ function render() {
   document.title = { projects: "Projects", machines: "Machines", settings: "Settings" }[s.view] + " — LM";
 }
 
+const NAV_ICON: Record<string, IconName> = { projects: "folder", machines: "machine", settings: "settings" };
+for (const b of document.querySelectorAll<HTMLButtonElement>(".nav")) b.prepend(icon(NAV_ICON[b.dataset.view!]!));
 for (const b of document.querySelectorAll<HTMLButtonElement>(".nav")) b.addEventListener("click", () => {
   if (state) state.view = b.dataset.view as Snapshot["view"];
   render();

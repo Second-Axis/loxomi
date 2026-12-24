@@ -25,6 +25,10 @@ export default {
   // Its server runs from inside the signed LM.app, so Next keeps its page cache in memory instead of
   // writing route-cache files into .next/server, which would break the bundle's signature.
   ...(process.env.FACTORY_STANDALONE === "1" ? { output: "standalone", experimental: { isrFlushToDisk: false } } : {}),
+  // The page answers on 127.0.0.1 only: a browser keeps its sign-in per address. The # part survives the redirect.
+  async redirects() {
+    return [{ source: "/:path*", has: [{ type: "host", value: "localhost" }], destination: "http://127.0.0.1:" + port + "/:path*", permanent: false }];
+  },
   async headers() {
     return [{ source: "/:path*", headers: [
       { key: "Content-Security-Policy", value: policy },

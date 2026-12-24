@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UIProvider } from "../app/ui";
 import Approvals, { ApprovalDetails, ApprovalsView, mergeRows, type RowState } from "../app/approvals";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { decodeApprovalList, settledCode, type ApprovalList, type PendingApproval } from "../lib/approvals";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
@@ -145,7 +145,7 @@ await test("deciding disables both buttons; already decided, no longer waiting a
   assert.doesNotMatch(second, /<button[^>]*disabled=""/, "the row can be tried again");
   for (const [code, words] of [["already_resolved", "Already decided"], ["stale", "No longer waiting"], ["not_pending", "Already decided or no longer waiting"]]) {
     const out = view(ok([a!]), { states:{ apr_1:{ kind:"settled", code } } });
-    assert.match(out, new RegExp('role="status"[^>]*>' + words + "\\.<"), code);
+    assert.match(out, new RegExp('role="status"[^>]*><svg [^>]*lucide-info.*?</svg>' + words + "\\.<"), code);
     assert.doesNotMatch(out, />Approve</, "a settled row offers no decision");
     assert.match(out, /aria-label="0 pending"/);
   }

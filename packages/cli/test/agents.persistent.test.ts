@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   AgentLoop,
   AutoEngine,
@@ -15,7 +15,7 @@ import {
 } from "@secondaxis/core";
 import { HarnessServer } from "@secondaxis/server";
 import { service, hostArgs } from "../src/agentService";
-import { APPROVAL_RULE, Roles, localSession, agentSessions } from "../src/roles";
+import { APPROVAL_RULE, Roles, localSession, agentSessions, location } from "../src/roles";
 import { nativeAction } from "../src/approvalRelay";
 import { AgentStore } from "../src/agentStore";
 import { interrupt, sendMessage, steer, subscribe } from "../src/attach";
@@ -584,9 +584,11 @@ for (const engine of ["claude", "codex"] as const) {
       h.send("orchestrator", "dispatch");
       await until(() => !!waitingId(h) && seen.tool.length === 2);
       const id = waitingId(h)!;
+      // The coordinator makes no call for this yes, and the unclear message after it replaces it.
+      h.send("orchestrator", "yes " + id);
       h.send("orchestrator", "don't approve " + id);
       await until(() => seen.tool.length === 4);
-      expect(seen.tool[2]).toStartWith("no owner decision");
+      expect(seen.tool[2]).toStartWith("no owner decision for " + id + " in this chat: the owner's latest message about it is unclear.");
       expect(waitingId(h)).toBe(id);
       h.send("orchestrator", "deny " + id);
       await h.idle();
@@ -866,7 +868,7 @@ test("#986 R1 without a Factory: a failed push answers 503 with nothing recorded
   }
 });
 
-test("queued deliveries survive interruption, uncertain active work is flagged instead of replayed", async () => {
+test("queued deliveries survive a restart, one the last host took but never gave its agent starts normally, and lost images are flagged", async () => {
   const root = empty();
   let h = host(root);
   const worker = h.create();
@@ -882,9 +884,11 @@ test("queued deliveries survive interruption, uncertain active work is flagged i
   try {
     await h.idle();
     expect(h.view().session).toBe(worker.session);
-    expect(h.attempts).toHaveLength(1);
-    expect(h.attempts[0]!.prompt).toContain("still waiting");
-    expect(h.view().interrupted).toBe(2);
+    expect(h.attempts).toHaveLength(2);
+    expect(h.attempts[0]!.prompt).toContain("already started");
+    expect(h.attempts[0]!.prompt).not.toContain("cut off your last turn");
+    expect(h.attempts[1]!.prompt).toContain("still waiting");
+    expect(h.view().interrupted).toBe(1);
     const other = new AgentStore(root, root);
     expect(() => other.claim()).toThrow("already running");
     other.close();
@@ -926,7 +930,55 @@ test("optional login service uses a unique label, escaped literal paths, and val
   }
 });
 
-test("agents stop interrupts the whole busy workspace, detaches clients and is idempotent", async () => {
+// The command itself, with a temporary home. launchd never loaded this service, so only its file is at stake.
+test.if(process.platform === "darwin")("agents uninstall removes the login service only when it knows that no agent is working", async () => {
+  const home = realpathSync(empty()), root = join(home, ".loxomi"), saved = service(root, [], home);
+  mkdirSync(root);
+  mkdirSync(dirname(saved.path), { recursive: true });
+  const uninstall = async () => {
+    writeFileSync(saved.path, saved.text, { mode: 0o600 });
+    const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../src/main.ts"), "agents", "uninstall"], {
+      cwd: root, env: { HOME: home, PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
+    });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code, text: out + err, kept: existsSync(saved.path) };
+  };
+  const removed = { code: 0, text: expect.stringContaining("Login service removed"), kept: false };
+  const unknown = (what: string) => ({ code: 1, text: expect.stringMatching(new RegExp("Could not check whether agents are working.*" + what + ".*Nothing was removed", "s")), kept: true });
+  // Never started here.
+  expect(await uninstall()).toEqual(removed);
+
+  let finish = () => {};
+  const h = host(root, () => new Promise<void>((done) => { finish = done; }));
+  try {
+    h.send("orchestrator", "a task");
+    await until(() => h.attempts.length === 1);
+    expect(await uninstall()).toEqual({ code: 1, text: expect.stringContaining("Finish active work before uninstalling."), kept: true });
+    finish();
+    await h.idle();
+    expect(await uninstall()).toEqual(removed);
+  } finally { finish(); h.close(); }
+  // Stopped: its registration stays, and nothing listens there.
+  expect(existsSync(location(root, root))).toBeTrue();
+  expect(await uninstall()).toEqual(removed);
+
+  // Something listens there, and what it says does not tell.
+  const registered = JSON.parse(readFileSync(location(root, root), "utf8"));
+  let answer: () => Response | Promise<Response> = () => new Promise<Response>(() => {});
+  const other = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: () => answer() });
+  try {
+    writeFileSync(location(root, root), JSON.stringify({ ...registered, base: "http://127.0.0.1:" + other.port }));
+    expect(await uninstall()).toEqual(unknown("did not answer within 3 seconds"));
+    answer = () => Response.json({ error: "Database is locked" }, { status: 500 });
+    expect(await uninstall()).toEqual(unknown("Database is locked"));
+    answer = () => Response.json({ agents: [] });
+    expect(await uninstall()).toEqual(unknown("unexpected answer"));
+  } finally { other.stop(true); }
+  writeFileSync(location(root, root), "{");
+  expect(await uninstall()).toEqual(unknown(location(root, root)));
+}, 60_000);
+
+test("agents stop interrupts the whole busy workspace, detaches clients and is idempotent, and the next host goes on with each turn once", async () => {
   const home = realpathSync(empty());
   const root = join(home, ".loxomi");
   mkdirSync(root);
@@ -973,11 +1025,46 @@ test("agents stop interrupts the whole busy workspace, detaches clients and is i
   try {
     expect(next.view().session).toBe(worker.session);
     expect(next.view("orchestrator").session).toBe(manager.sessionId);
-    expect(next.view().interrupted).toBe(1);
-    expect(next.view("orchestrator").interrupted).toBe(1);
-    expect(next.attempts).toHaveLength(0);
+    await next.idle();
+    expect(next.view().interrupted + next.view("orchestrator").interrupted).toBe(0);
+    // Each goes on in the same conversation and is told what it was doing.
+    expect(next.attempts.map((t) => [!!t.resume, t.prompt.includes("cut off your last turn"), /first task|second task/.exec(t.prompt)?.[0]]).sort())
+      .toEqual([[true, true, "first task"], [true, true, "second task"]]);
+    for (const [name, words] of [["orchestrator", "first task"], [worker.name, "second task"]] as const) {
+      const events = next.ledger.events(next.view(name).session);
+      // The owner's words are in the chat once, and so is the answer.
+      expect(events.filter((e) => e.kind === "message.user" && e.payload === words)).toHaveLength(1);
+      expect(events.slice(events.findIndex((e) => e.kind === "turn.completed")).filter((e) => e.kind === "message.agent" && !e.internal).map((e) => e.payload))
+        .toEqual(["test reply"]);
+    }
   } finally { next.close(); }
+  const last = host(root);
+  try {
+    await last.idle();
+    expect(last.attempts).toHaveLength(0);
+  } finally { last.close(); }
 }, 15000);
+
+test("work that a coordinator hands out after a restart still carries the owner's own words", async () => {
+  const root = empty();
+  let h = host(root, async (t) => { await new Promise<void>((done) => t.signal.addEventListener("abort", () => done(), { once: true })); });
+  h.create();
+  h.send("orchestrator", "Fix the login page");
+  await until(() => h.attempts.length === 1);
+  await h.server.shutdown();
+  h.close();
+  const requests: unknown[] = [];
+  h = host(root, async (t) => {
+    const call = (tool: string, input: unknown) => t.call({ id: crypto.randomUUID(), tool, input });
+    if (t.prompt.includes("cut off your last turn")) expect(await call("message", { to: spec.name, text: "take the login page" })).toContain("submitted");
+  });
+  const verify = (h.roles as unknown as { verifyAssignment: (...a: unknown[]) => { request?: string } | undefined }).verifyAssignment.bind(h.roles);
+  Object.assign(h.roles, { verifyAssignment: (...a: unknown[]) => { const found = verify(...a); if (found) requests.push(found.request); return found; } });
+  try {
+    await h.idle();
+    expect(requests).toContain("Fix the login page");
+  } finally { h.close(); }
+});
 
 test("one effort choice per agent (#727): listed view, owner PATCH, the engine-native argument sent, legacy echo and restart", async () => {
   const root = empty();

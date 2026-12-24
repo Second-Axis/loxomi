@@ -33,7 +33,8 @@ final class SigninUITests: LMUITestCase {
         if !isPad { tap(project) }
         tap(any("accountsRow"))
         let add = app.buttons["signInWithClaude"]
-        XCTAssert(add.waitForExistence(timeout: 20), "Accounts offers Sign in with Claude")
+        XCTAssert(any("account-ci-runner").waitForExistence(timeout: 20), "Accounts lists the Mac's accounts")
+        XCTAssert(reach(add), "Accounts offers Sign in with Claude below the list")
         settle()
         shot("signin-\(path)-1-accounts")
 
@@ -70,11 +71,12 @@ final class SigninUITests: LMUITestCase {
         settle()
         shot("signin-\(path)-6-signed-in")
         tap(app.buttons["signinDone"])
-        XCTAssert(any("added-" + account).waitForExistence(timeout: 10), "Accounts shows the sign-in added from this device")
+        XCTAssert(reach(any("account-" + account)), "Accounts lists the new sign-in")
         settle()
         shot("signin-\(path)-7-added")
 
         // A code from another sign-in fails with its typed error.
+        XCTAssert(reach(add))
         tap(add)
         type(app.textFields["signinName"], "Work")
         tap(app.buttons["startSignin"])

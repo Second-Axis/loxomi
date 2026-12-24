@@ -52,10 +52,10 @@ button, input, select { font: inherit; color: inherit; }
 nav { display: flex; flex-direction: column; gap: 2px; }
 .nav { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; border-radius: 6px;
   padding: 6px 8px; text-align: left; font-weight: 500; }
-.nav svg { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.nav svg { color: var(--muted); }
 .nav:hover { background: var(--fill); }
 .nav[aria-current="page"] { background: var(--fill-strong); }
-.nav[aria-current="page"] svg { stroke: var(--accent); }
+.nav[aria-current="page"] svg { color: var(--accent); }
 .grow { flex: 1; }
 .server { margin: 8px 8px 0; color: var(--muted); font-size: 11px; display: flex; gap: 6px; align-items: baseline; }
 
@@ -81,7 +81,7 @@ button.primary:active, button.secondary:active { filter: brightness(0.95); }
 .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 10px 14px; }
 .row + .row { box-shadow: inset 0 0.5px 0 var(--fill-strong); }
 .icon { width: 28px; height: 28px; border-radius: 7px; background: var(--fill); display: grid; place-items: center; }
-.icon svg { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linejoin: round; }
+.icon svg { color: var(--muted); }
 .row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .path { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .row .actions { display: flex; gap: 4px; align-items: center; }
@@ -98,6 +98,31 @@ button.primary:active, button.secondary:active { filter: brightness(0.95); }
 @media (prefers-reduced-motion: reduce) { .dot.busy { animation: none; } }
 .error-text { color: var(--bad); }
 
+/* Icons (icons.ts). In a line of text or a button they sit on the text's middle and take its color, except where a color
+   has a meaning: orange waits for someone, green went well, red went wrong. */
+.lm-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+button .lm-icon, p .lm-icon { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; }
+button.nav .lm-icon { width: 16px; height: 16px; margin: 0; }
+.icon-attention { color: var(--warn); }
+.icon-ok { color: var(--ok); }
+.icon-bad { color: var(--bad); }
+button.primary .lm-icon { color: inherit; }
+.blockers ul { list-style: none; padding: 0; }
+.blockers .lm-icon { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; }
+
+/* Tools LM needs before the first project, and how each one gets installed */
+.setup { margin: 0 0 22px; }
+.setup h2 { font-size: 15px; margin: 0 0 4px; }
+.setup > p { margin: 0 0 12px; max-width: 62ch; }
+.setup .waiting { margin: 10px 0 0; font-weight: 500; }
+.row.tool { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 4px; }
+.row.tool .about { color: var(--muted); font-size: 12px; max-width: 58ch; }
+.row.tool .note { grid-column: 1 / -1; margin: 0; }
+.row.tool .actions:empty { display: none; }
+.list.flat { background: none; box-shadow: none; border-radius: 0; overflow: visible; }
+.list.flat .row { padding: 10px 0; }
+.banner { margin: 0 0 14px; }
+
 .section { margin: 22px 0 8px; display: flex; align-items: baseline; gap: 10px; }
 .section h2 { font-size: 13px; font-weight: 600; margin: 0; }
 .section .sub { color: var(--muted); font-size: 12px; }
@@ -106,6 +131,8 @@ button.primary:active, button.secondary:active { filter: brightness(0.95); }
 .empty { text-align: center; padding: 56px 24px; color: var(--muted); background: var(--surface); border-radius: 10px; box-shadow: var(--shadow); }
 .empty h2 { color: var(--ink); font-size: 15px; margin: 0 0 6px; }
 .empty p { margin: 0 0 16px; }
+.empty button.secondary { color: var(--ink); }
+.empty p.or { margin: 24px 0 10px; }
 .empty.small { padding: 22px; text-align: left; }
 .empty.small p { margin: 0; }
 

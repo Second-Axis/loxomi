@@ -3,7 +3,7 @@
 // requests reach the host without it. The bridge runs against a fake host that records each request's headers.
 // Synthetic ids and tokens only; no host is reached.
 import assert from "node:assert/strict";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 

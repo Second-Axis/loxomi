@@ -39,6 +39,20 @@ final class AddressTests: XCTestCase {
     }
 }
 
+final class AuthorshipTests: XCTestCase {
+    func testOnlyThisPersonsMessagesAreMine() {
+        let detail = SessionDetail(role: "owner", questions: [], approvals: [], you: "user:owner")
+        XCTAssertTrue(detail.wrote(owner))
+        XCTAssertFalse(detail.wrote(Principal(kind: "user", id: "kabir@corp.example.com")))
+        XCTAssertFalse(detail.wrote(Principal(kind: "agent", id: "owner")))
+        XCTAssertEqual(Principal(kind: "user", id: "kabir@corp.example.com").display, "kabir@corp.example.com")
+        XCTAssertEqual(Principal(kind: "user", id: "k1", name: "Kabir").display, "Kabir")
+    }
+    func testAHostThatDoesNotSayWhoIsAskingKeepsMessagesOnTheOwnersSide() {
+        XCTAssertTrue(SessionDetail(role: "owner", questions: [], approvals: []).wrote(owner))
+    }
+}
+
 final class ComposerTests: XCTestCase {
     func testOneButtonSendsOrStops() {
         XCTAssertEqual(ComposerButton.state(running: false, draft: ""), .send)
@@ -46,6 +60,7 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(ComposerButton.state(running: true, draft: ""), .stop)
         XCTAssertEqual(ComposerButton.state(running: true, draft: "  \n"), .stop, "whitespace is an empty field")
         XCTAssertEqual(ComposerButton.state(running: true, draft: "more"), .send, "typing while it runs turns it back into send")
+        XCTAssertEqual(ComposerButton.state(running: true, draft: "", images: true), .send, "so does an image")
         XCTAssertEqual(ComposerButton.stop.label, "Stop")
         XCTAssertEqual(ComposerButton.send.label, "Send")
     }
@@ -57,6 +72,9 @@ final class AdmissionTests: XCTestCase {
         XCTAssertNotNil(a.admit(.event(entry("1", "message.user", "hi"))))
         XCTAssertNil(a.admit(.event(entry("2", "ext.queue.delivered"))), "queue bookkeeping is hidden")
         XCTAssertNil(a.admit(.event(entry("3", "message.user", "wake", author: agent))), "a non-person's message.user is hidden")
+        let outside = Principal(kind: "agent", id: "mcp:0123456789abcdef", name: "Sam, through Second Axis")
+        XCTAssertEqual(a.admit(.event(entry("35", "message.user", "Add search", author: outside)))?.author.display, "Sam, through Second Axis",
+                       "a message over MCP shows whose connection it came through")
         XCTAssertNil(a.admit(.event(entry("4", "tool.call", hidden: true))), "internal work is hidden")
         XCTAssertNotNil(a.admit(.event(entry("5", "approval.requested", hidden: true))), "a decision stays visible in an internal turn")
         XCTAssertNil(a.admit(.event(entry("5", "approval.requested"))), "a replayed event is shown once")
@@ -125,13 +143,119 @@ final class BoardTests: XCTestCase {
         if case .unavailable = Board(json: json(#"{"access":"unsupported","message":"Old host"}"#)) {} else { XCTFail("unsupported board") }
     }
 
+    func testAnAgentGoesByItsLastingNameWithItsJobBeside() throws {
+        func worker(_ fields: String) throws -> Worker {
+            try XCTUnwrap(Worker(json: json(#"{"name":"worker-8b1c","agentId":"S1",\#(fields)}"#)))
+        }
+        let open = try worker(#""general":true,"label":"Heron","description":"Fix the login page","jobTitle":"Fix the login page","jobOpen":true"#)
+        XCTAssertEqual([open.title, open.jobLine], ["Heron", "on: Fix the login page"])
+        XCTAssertEqual(try worker(#""general":true,"label":"Heron","jobTitle":"Fix the login page""#).jobLine, "last: Fix the login page")
+        // A teammate's row has no job.
+        let member = try worker(#""general":true,"label":"Heron","description":"""#)
+        XCTAssertEqual([member.title, member.jobLine], ["Heron", nil])
+        // An older host has no names: the job stands in, and the id where there is no job.
+        XCTAssertEqual(try worker(#""general":true,"description":"Fix the login page""#).title, "Fix the login page")
+        XCTAssertEqual(try worker(#""general":true"#).title, "worker-8b1c")
+        XCTAssertNil(try worker(#""general":true,"description":"Fix the login page""#).jobLine)
+        let lead = try XCTUnwrap(Worker(json: json(#"{"name":"orchestrator","agentId":"S2","label":"Lead"}"#)))
+        XCTAssertEqual(lead.title, "Lead")
+    }
+
+    func testEveryoneHasTheirOwnOrchestratorAndAnEndedOneIsNamed() {
+        let rows = #"""
+        {"sessions":[],"workers":[{"name":"orchestrator","agentId":"S1","label":"Orchestrator"},
+         {"name":"orchestrator-riya","agentId":"S2","label":"Orchestrator · Riya","you":true},
+         {"name":"orchestrator-kabir-singh","agentId":"S3","label":"Orchestrator · Kabir Singh","description":"Kabir Singh left the project.","ended":true,"activity":{"state":"offline"}}]}
+        """#
+        let riya = Directory(json: json(rows))
+        XCTAssertEqual(riya.orchestrator?.agentId, "S2")
+        XCTAssertEqual(riya.agents.map(\.title), ["Orchestrator", "Orchestrator · Kabir Singh"])
+        XCTAssertEqual(riya.agents.map(\.status), ["Idle", "Ended"])
+        // An older host has one for everybody.
+        let owner = Directory(json: json(rows.replacingOccurrences(of: ",\"you\":true", with: "")))
+        XCTAssertEqual(owner.orchestrator?.agentId, "S1")
+        XCTAssertEqual(owner.agents.map(\.agentId), ["S2", "S3"])
+    }
+
+    func testATaskSaysWhoAskedForIt() {
+        XCTAssertEqual(TaskSummary(json: json(#"{"id":1,"askedBy":"Riya"}"#))?.askedBy, "Riya")
+        XCTAssertNil(TaskSummary(json: json(#"{"id":1}"#))?.askedBy)
+        XCTAssertNil(TaskSummary(json: json(#"{"id":1,"askedBy":""}"#))?.askedBy)
+    }
+
+    func testTheQueueNamesAgentsAndKeepsPeopleAsTheyAre() throws {
+        let board = Board(json: json(#"{"access":"ready","workers":[],"tasks":[],"names":{"docs-2":"Docs lead","bad":7}}"#))
+        XCTAssertEqual(board.names, ["docs-2": "Docs lead"])
+        XCTAssertEqual(Board(json: json(#"{"access":"ready","workers":[],"tasks":[]}"#)).names, [:])
+        let names = ["worker-8b1c": "Heron", "pat": "Wrong"]
+        XCTAssertEqual(Principal(kind: "agent", id: "worker-8b1c").display(names), "Heron")
+        XCTAssertEqual(Principal(kind: "agent", id: "worker-9").display(names), "worker-9")
+        XCTAssertEqual(Principal(kind: "user", id: "pat").display(names), "pat")
+        let assigned = try XCTUnwrap(TaskActivity(json: json(#"{"id":1,"kind":"assigned","to":"worker-8b1c"}"#)))
+        XCTAssertEqual(assigned.summary(names), "assigned it to Heron")
+        XCTAssertEqual(assigned.summary, "assigned it to worker-8b1c")
+    }
+
     func testColumnsLeaveOutChatsAndPutUrgentAndNeedsYouFirst() {
         let board = Board(json: json(#"{"access":"ready","tasks":\#(tasks)}"#))
         let cols = BoardModel.columns(board.tasks)
-        XCTAssertEqual(cols[.queued]?.map(\.id), [6, 1], "urgent first; the conversation task is not work")
-        XCTAssertEqual(cols[.progress]?.map(\.id), [2])
-        XCTAssertEqual(cols[.blocked]?.map(\.id), [3])
+        XCTAssertEqual(cols[.waiting]?.map(\.id), [6, 1], "urgent first; the conversation task is not work, and what needs the owner has its own group")
+        XCTAssertEqual(cols[.working]?.map(\.id), [2])
+        XCTAssertEqual(BoardModel.needsYou(board.tasks).map(\.id), [3])
         XCTAssertEqual(BoardModel.closed(board.tasks).map(\.id), [5])
+    }
+
+    /// The desktop's card rules (apps/factory-ui/tests/board-work.test.ts, task 391).
+    private func task(_ id: Int, parent: Int? = nil, _ status: String = "in_progress", needs: Bool = false) -> TaskSummary {
+        var t = TaskSummary(json: json(#"{"id":\#(id),"status":"\#(status)","needsOwner":\#(needs),"updatedAt":"2026-12-22T10:00:0\#(id)Z"}"#))!
+        t.parent = parent
+        return t
+    }
+    private func ids(_ tasks: [TaskSummary]?) -> [Int] { (tasks ?? []).map(\.id) }
+
+    func testAWaitingOrBlockedSubTaskHasItsOwnCard() {
+        let waiting = [task(1), task(2, parent: 1, needs: true)]
+        XCTAssertEqual(ids(BoardModel.needsYou(waiting)), [2])
+        XCTAssertEqual(ids(BoardModel.columns(waiting)[.working]), [1])
+        let blocked = [task(1), task(2, parent: 1, "blocked")]
+        XCTAssertEqual(ids(BoardModel.columns(blocked)[.waiting]), [2])
+        XCTAssertEqual(ids(BoardModel.needsYou(blocked)), [], "blocked work alone doesn't need the owner")
+        let both = [task(1), task(2, parent: 1, "blocked", needs: true)]
+        XCTAssertEqual(ids(BoardModel.needsYou(both)), [2])
+        XCTAssertEqual(ids(BoardModel.columns(both)[.waiting]), [], "one card, never two")
+        for status in ["queued", "in_progress", "in_review", "paused"] {
+            let healthy = [task(1), task(2, parent: 1, status)]
+            XCTAssertEqual(BoardModel.columns(healthy).values.flatMap(ids), [1], "a \(status) sub-task stays in its parent")
+        }
+        XCTAssertEqual(ids(BoardModel.needsYou([task(1), task(2, needs: true)])), [2], "a waiting task without a parent")
+    }
+
+    func testATeammateHasNoNeedsYouGroup() {
+        let open = [task(1), task(2, parent: 1, needs: true)]
+        XCTAssertEqual(BoardModel.needsYou(open, owner: false), [])
+        XCTAssertEqual(ids(BoardModel.columns(open, owner: false)[.working]), [1])
+        XCTAssertEqual(ids(BoardModel.columns(open, owner: false)[.waiting]), [2])
+        XCTAssertEqual(BoardModel.stalled(open[0], open, owner: false), "1 part waits for the owner")
+    }
+
+    func testAParentCountsItsBlockedAndWaitingSubTasks() {
+        let p = task(1)
+        XCTAssertNil(BoardModel.stalled(p, [p, task(2, parent: 1, "in_progress")]))
+        XCTAssertNil(BoardModel.stalled(p, [p, task(2, parent: 1, "cancelled", needs: true)]))
+        XCTAssertEqual(BoardModel.stalled(p, [p, task(2, parent: 1, "blocked", needs: true)]), "1 part needs you", "counted once")
+        XCTAssertEqual(BoardModel.stalled(p, [p, task(2, parent: 1, "in_progress"), task(3, parent: 2, "blocked"), task(4, parent: 2, "in_progress", needs: true), task(5, parent: 3, "queued", needs: true)]),
+                       "2 parts need you, 1 part is stopped", "at any depth")
+        XCTAssertEqual(BoardModel.stalled(p, [p, task(2, parent: 1, "paused")]), "1 part is stopped")
+    }
+
+    func testTheWaitingAgentIsTheOneThatGetsAReply() {
+        let flagged = TaskSummary(json: json(#"{"id":1,"assignee":"hosting","message":{"state":"you","label":"Waiting for you","headline":"Lead needs you","text":"Confirm.","replyTo":{"id":"lead","name":"Lead"}}}"#))!
+        XCTAssertEqual(BoardModel.waitingAgent(flagged), "lead")
+        XCTAssertEqual(BoardModel.waitingAgent({ var t = task(1); t.assignee = "hosting"; return t }()), "hosting")
+        var t = task(1); t.requester = Principal(kind: "agent", id: "lead")
+        XCTAssertEqual(BoardModel.waitingAgent(t), "lead")
+        t.requester = Principal(kind: "user", id: "anna")
+        XCTAssertNil(BoardModel.waitingAgent(t))
     }
 
     func testTheOwnerMayMoveATaskToAnyOtherStatus() {
@@ -218,7 +342,7 @@ private final class FakeTransport: OpsTransport, @unchecked Sendable {
     var bodies: [JSONValue] { lock.withLock { _bodies } }
     let answer: @Sendable (JSONValue) throws -> JSONValue
     init(answer: @escaping @Sendable (JSONValue) throws -> JSONValue) { self.answer = answer }
-    func post(_ body: JSONValue) async throws -> JSONValue {
+    func post(_ body: JSONValue, progress: (@Sendable (Double) -> Void)?) async throws -> JSONValue {
         lock.withLock { _bodies.append(body) }
         return try answer(body)
     }

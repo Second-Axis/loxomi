@@ -24,7 +24,7 @@ export type Subscription = {
 export type Model = { provider: string; id: string; default: boolean; available: boolean; sources: string[] };
 export type Agent = { name: string; description: string };
 export type Capacity = "personal" | "team" | "pooled";
-// Accounts (backend-lead #383). Each account runs only its holder's jobs; pool says whether it can now.
+// Accounts (backend-lead #383). Each account runs its holder's jobs; pool says whether it can now. shared: others' work too.
 export type AccountSource = "setup-token" | "device-login" | "codex-login" | "env";
 // #489 rev 28, all optional (older hosts omit them). usage is the host's own statement about this source.
 export type UsageStatement = "reported" | "not_reported" | "unsupported";
@@ -48,11 +48,17 @@ export type Account = {
   // #2137/#2442, usage sign-in rows only (owner only): the Claude account that sign-in reads, each part only when the host
   // names it. null today; the host fills it later (#2189). Never shown for any other row.
   account?: { email?: string; plan?: string } | null;
+  // Task 455, optional. shared: its holder shares it with the team. canShare: for the holder only, whether they can.
+  // shareRefusal: why not. "keychain": Codex keeps the login there. "organization": its plan is one an organization sets up.
+  shared?: true; canShare?: boolean; shareRefusal?: "keychain" | "organization";
 };
+// One turn someone else ran on a shared account. Only its holder ever gets these.
+export type AccountUse = { person: string; agent: string; at: number };
 // Steps are owner-only host instructions. Only `command` is ever copied.
 export type AddStep = { text: string; command?: string };
 // usageSignin (#2442 r10/r11): this host lets its owner add usage sign-ins. Only its presence counts, never its value.
-export type CanAdd = { claude?: { method: "cli"; hint: string; steps?: AddStep[] }; codex?: { method: "device" }; usageSignin?: true };
+// claudeSignin (task 453): this host lets the viewer, a teammate, sign in with their own Claude. Presence only.
+export type CanAdd = { claude?: { method: "cli"; hint: string; steps?: AddStep[] }; codex?: { method: "device" }; usageSignin?: true; claudeSignin?: true };
 export type Team = {
   status: "ok"; factory: string; viewer: Viewer; capacity: Capacity; revision: number | null;
   members: Member[]; credentials: Credential[]; subscriptions: Subscription[]; models: Model[]; agents: Agent[];
@@ -61,6 +67,8 @@ export type Team = {
   // #2442: the owner's usage sign-ins (source "usage-signin"), kept apart from accounts so they're never agent accounts,
   // teammates' accounts or job capacity. Absent or [] for everyone else.
   usageSignins?: Account[];
+  // Task 455: engines of the accounts other people share with the viewer now. Absent on older hosts.
+  sharedEngines?: string[];
 };
 // #2137/#2442 usage sign-in progress, as the bridge passes it on. url only while waiting and only on an allowed host;
 // badUrl when the host sent a link that isn't allowed (said as an error, never shown as a link). error only when failed.
@@ -68,10 +76,15 @@ export type Team = {
 // only to a request from the host's machine and offered only when this page is served from that machine too.
 export type UsageSigninState = "waiting" | "signed_in" | "failed" | "cancelled";
 // invalid_code and conflict come from Sign in with Claude (task 38): a code from another sign-in, or another account on Sign in again.
-export type UsageSigninFailure = "did_not_start" | "login_failed" | "not_signed_in" | "expired" | "invalid_code" | "conflict";
-// account: signed_in only, the id of the Claude sign-in it made or signed in again (task 38), for focus.
+// duplicate: a teammate's own sign-in (task 453) to an account that is already connected in this Factory.
+export type UsageSigninFailure = "did_not_start" | "login_failed" | "not_signed_in" | "expired" | "invalid_code" | "conflict" | "duplicate";
+// account: signed_in only, the id of the Claude sign-in it made or signed in again (task 38), for focus. ms_…: a teammate's own.
 export type UsageSignin = { id: string; label: string; state: UsageSigninState; url?: string; localUrl?: string; badUrl?: true; error?: UsageSigninFailure;
   account?: string };
+// A teammate's own remote MCP server (task 317): only its holder ever gets these rows. The host never sends the full
+// address or the token.
+export type MemberMcp = { id: string; name: string; host: string; hasToken: boolean; tools: number; problem?: string };
+export type MemberMcps = { status: "ok"; servers: MemberMcp[] } | { status: "unsupported" };
 export type LoginStatus = "pending" | "completed" | "expired" | "cancelled" | "failed" | "duplicate";
 export type Login = { id: string; status: LoginStatus; verificationUrl?: string; userCode?: string; expiresAt: number | null };
 // Membership comes from the host. "unauthorized" and "unsupported" are host answers, not guesses.
@@ -95,7 +108,10 @@ export const routes = {
   subscription: (factory: string, id: string) => base(factory) + "/subscriptions/" + id,
   refresh: (factory: string, id: string) => base(factory) + "/subscriptions/" + id + "/refresh",
   jobs: (factory: string) => base(factory) + "/jobs",
+  mcps: (factory: string) => base(factory) + "/mcp",
+  mcp: (factory: string, id: string) => base(factory) + "/mcp/" + id,
   account: (factory: string, id: string) => base(factory) + "/accounts/" + id,
+  accountUses: (factory: string, id: string) => base(factory) + "/accounts/" + id + "/uses",
   accountRefresh: (factory: string, id: string) => base(factory) + "/accounts/" + id + "/refresh",
   // #2137 usage sign-ins: owner-only and local; never relayed.
   usageSignins: (factory: string) => base(factory) + "/usage-signins",
@@ -267,7 +283,16 @@ export function account(v: unknown): Account | undefined {
     ...(r.checking === true ? { checking: true as const } : {}), ...(typeof r.stale === "boolean" ? { stale: r.stale } : {}),
     ...(typeof r.live === "boolean" ? { live: r.live } : {}),
     ...(source === "usage-signin" || source === "claude-signin" ? { account: signedInAs(r.account) } : {}),
+    ...(r.shared === true ? { shared: true as const } : {}), ...(typeof r.canShare === "boolean" ? { canShare: r.canShare } : {}),
+    ...(r.shareRefusal === "keychain" || r.shareRefusal === "organization" ? { shareRefusal: r.shareRefusal } : {}),
   };
+}
+export function accountUses(v: unknown): AccountUse[] {
+  const r = (v && typeof v === "object" ? v : {}) as { uses?: unknown };
+  return rows(r.uses).flatMap(u => {
+    const person = principal(u.person), agent = text(u.agent, 80), at = instant(u.at);
+    return person && agent && at !== null ? [{ person, agent, at }] : [];
+  });
 }
 // A usage sign-in's Claude account: an email and a plan name, each only when the host sends a plain one.
 function signedInAs(v: unknown): Account["account"] {
@@ -279,7 +304,7 @@ function signedInAs(v: unknown): Account["account"] {
 }
 
 const signinStates: UsageSigninState[] = ["waiting", "signed_in", "failed", "cancelled"];
-const signinFailures: UsageSigninFailure[] = ["did_not_start", "login_failed", "not_signed_in", "expired", "invalid_code", "conflict"];
+const signinFailures: UsageSigninFailure[] = ["did_not_start", "login_failed", "not_signed_in", "expired", "invalid_code", "conflict", "duplicate"];
 // One usage sign-in's progress, allowlisted. Runs in the bridge on the host's reply and again in the browser, so it
 // also accepts its own output (badUrl). A url outside the sign-in hosts becomes badUrl and is never passed on.
 export function usageSignin(v: unknown): UsageSignin | undefined {
@@ -293,7 +318,7 @@ export function usageSignin(v: unknown): UsageSignin | undefined {
   // Only alongside a code page, which every browser can use: the loopback page is an extra for this machine.
   const localUrl = url ? loopbackSigninUrl(r.localUrl) : undefined;
   const error = state === "failed" && signinFailures.includes(r.error as UsageSigninFailure) ? r.error as UsageSigninFailure : undefined;
-  const account = state === "signed_in" && typeof r.account === "string" && /^signin-[0-9a-f]{16}$/.test(r.account) ? r.account : undefined;
+  const account = state === "signed_in" && typeof r.account === "string" && /^(?:signin-|ms_)[0-9a-f]{16}$/.test(r.account) ? r.account : undefined;
   return { id, label, state, ...(url ? { url } : {}), ...(localUrl ? { localUrl } : {}), ...(bad ? { badUrl: true as const } : {}),
     ...(error ? { error } : {}), ...(account ? { account } : {}) };
 }
@@ -314,6 +339,7 @@ function canAdd(v: unknown): CanAdd {
   if (r.codex?.method === "device") out.codex = { method: "device" };
   // Presence only (#2442 r11): the value is not read.
   if (r.usageSignin && typeof r.usageSignin === "object") out.usageSignin = true;
+  if (r.claudeSignin && typeof r.claudeSignin === "object") out.claudeSignin = true;
   return out;
 }
 
@@ -339,6 +365,7 @@ export function team(v: unknown): Team {
     // never see them. They're listed apart, for the owner's own group on Accounts.
     accounts: all ? all.filter(a => a.source !== "usage-signin") : null,
     usageSignins: all ? all.filter(a => a.source === "usage-signin") : [],
+    ...(Array.isArray(r.sharedEngines) ? { sharedEngines: r.sharedEngines.flatMap(e => safeId(e) ?? []).slice(0, 10) } : {}),
     canAdd: canAdd(r.canAdd),
     agents: rows(r.agents).flatMap(a => {
       const name = text(a.name, 40);
@@ -408,6 +435,10 @@ export const sourceLabel = (s: string) => ({
   "claude-code-login": "Claude Code sign-in on this host", "usage-signin": "Claude usage sign-in on this Mac",
   "claude-signin": "Sign in with Claude, kept on this Mac",
 } as Record<string, string>)[s] ?? "Other source";
+// A sign-in a person made for their own work (Codex or, task 453, Claude), listed with its holder. The holder can turn it
+// off and on and delete it anywhere they can open Settings.
+export const personal = (a: Account) => /^ms_[0-9a-f]+$/.test(a.id);
+export const accountSource = (a: Account) => a.source === "claude-signin" && personal(a) ? "Sign in with Claude, kept on the owner's Mac" : sourceLabel(a.source);
 // Rows agents never use (env variables, Claude Code's own host sign-in). Owner-only at the host.
 export const notUsed = (a: Account) => a.reason === "not_used_by_agents" || a.pool.reason === "not_used_by_agents";
 export function envBadge(a: Account) {
@@ -418,7 +449,7 @@ export function envBadge(a: Account) {
 }
 const reasons: Record<string, string> = {
   missing_secret: "Token missing on the host", signed_out: "Signed out", probe_failed: "Couldn't check this account",
-  not_checked: "Not checked yet", duplicate: "Same account as another row", disabled: "Disabled", removed: "Holder removed",
+  not_checked: "Not checked yet", duplicate: "Same account as another row", disabled: "Turned off", removed: "Holder removed",
   not_used_by_agents: "Not used by agents", managed_on_host: "Managed on the host", unavailable: "Account unavailable",
   capacity_not_team: "Team jobs are off in this Factory", usage_only: "Usage only",
   sign_in_again: "Login ended", refresh_failing: "Can't refresh right now",
@@ -447,7 +478,7 @@ export function checkedText(at: number | null, now = Date.now()) {
   if (at === null) return "Not checked yet";
   return now - at < 60000 ? "Checked just now" : "Checked " + duration(now - at) + " ago";
 }
-// Exactly the host's pool flag: eligible means it serves its holder's jobs now. Never "shared".
+// Exactly the host's pool flag: eligible means it serves its holder's jobs now. Whether it is shared is a.shared.
 export function poolText(a: Account) {
   return a.pool.eligible ? "Used for this Factory's jobs" : "Not used for jobs" + (a.pool.reason ? ": " + reasonLabel(a.pool.reason).toLowerCase() : "");
 }
@@ -464,6 +495,7 @@ export function deleteText(a: Account): string {
     ? "LM will ignore the " + a.label + " variable in every project on this Mac. LM can't unset it, so to remove it completely, also delete it "
       + (a.env?.file ? "from " + a.env.file + " in this project." : "where you set it, such as your shell profile.")
     : a.source === "codex-login" ? "Agents stop using the Codex CLI's login on this Mac. The CLI stays signed in. To use it here again, run lm accounts add codex codex-local."
+    : a.source === "claude-signin" && personal(a) ? "LM deletes this Claude login from the owner's Mac. " + (a.mine ? "Your" : "Its holder's") + " messages stop using it."
     : a.source === "claude-signin" ? "LM deletes this Claude sign-in from this Mac. Agents here and on your SSH machines stop using it."
     : a.source === "usage-signin" ? "LM signs this usage sign-in out on this Mac and deletes it. Its usage stops showing here."
     : a.source === "setup-token" ? "LM deletes this setup token from this Mac, and agents stop using it."
@@ -673,4 +705,16 @@ export function checkingLoop(fetch: () => void, timers: Timers = realTimers) {
     stop() { stopped = true; cancel(); },
     get attempts() { return attempts; },
   };
+}
+
+export function memberMcp(v: unknown): MemberMcp | undefined {
+  const r = v as Record<string, unknown> | null;
+  if (!r || typeof r !== "object" || typeof r.id !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(r.id) || typeof r.name !== "string" || typeof r.host !== "string") return undefined;
+  return { id: r.id, name: r.name.slice(0, 40), host: r.host.slice(0, 260), hasToken: r.hasToken === true,
+    tools: Number.isSafeInteger(r.tools) ? r.tools as number : 0,
+    ...(typeof r.problem === "string" && r.problem ? { problem: r.problem.slice(0, 400) } : {}) };
+}
+export function memberMcps(v: unknown): MemberMcps {
+  const list = (v as { servers?: unknown } | null)?.servers;
+  return Array.isArray(list) ? { status: "ok", servers: list.flatMap(r => memberMcp(r) ?? []) } : { status: "unsupported" };
 }

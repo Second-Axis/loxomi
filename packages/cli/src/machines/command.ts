@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { Accounts } from "../accounts";
 import { workspaceId } from "../agentStore";
+import { underAgent } from "../underAgent";
 import { WebService } from "../webService";
 import { Machines, type ConnectHooks } from "./api";
 import {
@@ -475,7 +476,7 @@ async function connect(api: Machines, flags: Flags): Promise<number> {
   }
   if (!flags.json) {
     opened = true;
-    const where = ui === "local" ? "\nOpen " + conn.url + " (LM's web app on this Mac lists it; start it with lm web start if it isn't running)"
+    const where = ui === "local" ? "\nOpen " + conn.url + " (LM's web app on this Mac lists it; lm web open signs a browser in)"
       : ui === "remote" ? "\nOpen " + conn.url : "";
     console.log(where + "\nCtrl-C detaches" + (flags.bools.has("--stop-remote-on-exit") ? " and stops the remote LM." : "; remote work keeps running."));
     if (offer && process.stdin.isTTY) await offerKeyLoginInTerminal(api, machineId, offer.keys, offer.suggested);
@@ -541,8 +542,10 @@ export async function up(root: string, raw: string, withWeb = true) {
   }
   const project = { id, path, name: basename(path) || path };
   if (!withWeb) return { project, web: null };
-  const web = await new WebService({ root: path }).run("start");
-  return { project, web: { ok: web.ok, state: web.state, detail: web.detail } };
+  const service = new WebService({ root: path }), web = await service.run("start");
+  // For the browser at the other end of the SSH connection (link.ts): opens this page once, within two minutes. Never for an agent here.
+  const code = web.ok && !(service.owners && underAgent()) ? { code: service.keys.code(service.port) } : {};
+  return { project, web: { ok: web.ok, state: web.state, detail: web.detail, ...code } };
 }
 
 /** Stops the LM host for one project, and with web the shared web UI. */

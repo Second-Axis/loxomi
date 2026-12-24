@@ -95,6 +95,13 @@ await test("a human message with notice-like text and no flag is shown", async (
   assert.equal(rows[0].payload, notice);
 });
 
+await test("a message over MCP is shown under its person's connection; any other agent's stays hidden (task 884)", async () => {
+  const outside = { ...human("e1", "Add search"), author:{ kind:"agent", id:"mcp:0123456789abcdef", name:"Sam, through Second Axis", secret:"x" } };
+  const { store } = await wire([outside, { ...internal("e2", undefined), author:{ kind:"agent", id:"backend-lead", name:"Sam, through Second Axis" } }]);
+  assert.deepEqual(store.map(e => [e.id, e.author]), [["e1", { kind:"agent", id:"mcp:0123456789abcdef", name:"Sam, through Second Axis" }]]);
+  assert.equal(streamActivity(store, "s", "main").rows.length, 1);
+});
+
 await test("mixed sequence keeps human and agent order; the approval stays in the store, never a row", async () => {
   const { store } = await wire([human("e1"), internal("e2"), reply("e3"), internal("e4"), human("e5", "next"), approval("e6")]);
   assert.deepEqual(store.map(e => e.id), ["e1", "e3", "e5", "e6"]);

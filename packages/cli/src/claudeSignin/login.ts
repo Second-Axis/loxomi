@@ -31,7 +31,9 @@ type Attempt = {
 
 export class ClaudeLogins implements ClaudeLoginFlow {
   private attempts = new Map<string, Attempt>();
-  constructor(private signins: ClaudeSignins, private o: { ttlMs?: number; fetch?: typeof fetch } = {}) {}
+  /** `save` (task 453) takes the grant instead of the store's add(): a teammate's sign-in is recorded for its holder first. */
+  constructor(private signins: ClaudeSignins, private o: { ttlMs?: number; fetch?: typeof fetch;
+    save?: (input: { label: string; grant: ClaudeSigninGrant; replace?: string }) => Promise<{ id: string }> } = {}) {}
   private get oauth(): ClaudeOAuthClient { return this.signins.oauth; }
 
   private page(redirect: string, challenge: string, state: string) {
@@ -122,6 +124,11 @@ export class ClaudeLogins implements ClaudeLoginFlow {
     return this.view(a, local);
   }
 
+  /** Ends every waiting sign-in. One already exchanging its code is refused by `save` instead. */
+  cancelAll() {
+    for (const a of this.attempts.values()) this.end(a, "cancelled");
+  }
+
   /** The authorization_code grant, then the hand-off to the store. Runs once per login. */
   private async exchange(a: Attempt, code: string, redirect: string) {
     if (a.state !== "waiting" || a.busy) return;
@@ -143,6 +150,8 @@ export class ClaudeLogins implements ClaudeLoginFlow {
       if (!res.ok || !body || typeof body.access_token !== "string" || typeof body.refresh_token !== "string" ||
         typeof body.expires_in !== "number" || body.expires_in <= 0)
         return this.end(a, "failed", res.status === 400 ? "invalid_code" : "login_failed");
+      // Cancelled, or its person removed, while the code was being exchanged: nothing is kept.
+      if (a.state !== "waiting") return;
       const grant: ClaudeSigninGrant = {
         accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: Date.now() + body.expires_in * 1000,
         scopes: typeof body.scope === "string" ? body.scope.split(" ").filter(Boolean) : [],
@@ -151,13 +160,14 @@ export class ClaudeLogins implements ClaudeLoginFlow {
         ...(body.organization ? { organization: body.organization } : {}),
       };
       try {
-        const saved = await this.signins.add({ label: a.label, grant, ...(a.replace !== undefined ? { replace: a.replace } : {}) });
+        const input = { label: a.label, grant, ...(a.replace !== undefined ? { replace: a.replace } : {}) };
+        const saved = await (this.o.save ? this.o.save(input) : this.signins.add(input));
         a.account = saved.id;
         this.end(a, "signed_in");
         // Task 186: the row shows the plan's usage right away, not at the refresher's next due read.
         void this.signins.usage.poll(saved.id, { maxAgeMs: 0 });
       } catch (e) {
-        this.end(a, "failed", e instanceof ClaudeSigninError && e.code === "conflict" ? "conflict" : "login_failed");
+        this.end(a, "failed", e instanceof ClaudeSigninError && (e.code === "conflict" || e.code === "duplicate") ? e.code : "login_failed");
       }
     } finally {
       a.busy = false;

@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Settings › Accounts for one project's Factory. The owner adds a Claude account with Sign in with Claude when
-/// the team answer offers it (canAdd.usageSignin). The Mac lists and removes the sign-ins.
+/// Settings › Accounts for one project's Factory: the accounts the Mac lists, by provider, with the plan usage its host
+/// keeps. The owner adds a Claude account with Sign in with Claude when the team answer offers it (canAdd.usageSignin).
+/// Accounts are deleted on the Mac.
 struct AccountsView: View {
     let model: ProjectModel
     @State private var flow: SigninFlow?
@@ -19,49 +20,150 @@ struct AccountsView: View {
                 ContentUnavailableView("No Access to This Factory", systemImage: "person.crop.circle.badge.exclamationmark", description: Text(text))
             case .unsupported(let text):
                 ContentUnavailableView("Team Settings Aren't Available", systemImage: "person.crop.circle.badge.exclamationmark", description: Text(text))
-            case .ok(let canSignIn):
-                Section {
-                    if canSignIn && model.signinUnavailable == nil {
-                        Button {
-                            flow = model.signinFlow()
-                        } label: {
-                            Label("Sign in with Claude", systemImage: "person.crop.circle.badge.plus")
-                        }
-                        .accessibilityIdentifier("signInWithClaude")
-                    } else {
-                        Label(model.signinUnavailable ?? "LM on this Mac can't add Claude sign-ins. Update LM on your Mac.",
-                              systemImage: "info.circle")
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("signinNotOffered")
-                    }
-                } header: {
-                    Text("Claude")
-                } footer: {
-                    Text("Sign in once per Claude account. Agents on your Mac and on your SSH machines use it. LM on your Mac lists your sign-ins and removes them.")
-                }
-                if !model.signedIn.isEmpty {
-                    Section("Added From This Device") {
-                        ForEach(model.signedIn, id: \.id) { s in
-                            LabeledContent {
-                                Text("Signed in")
-                            } label: {
-                                Label {
-                                    Text(s.label)
-                                } icon: {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                }
-                            }
-                            .accessibilityIdentifier("added-\(s.label)")
-                        }
+            case .ok(let canSignIn, let accounts):
+                if let error = model.teamError {
+                    Section {
+                        Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.red)
+                    } footer: {
+                        Text("Showing the last accounts this device received.")
                     }
                 }
+                if let accounts {
+                    ForEach(AccountGroup.groups(accounts)) { AccountSection(group: $0, stalled: model.teamStalled) }
+                } else {
+                    Section { Text(AccountText.unreported).foregroundStyle(.secondary) }
+                }
+                signIn(offered: canSignIn)
             }
         }
         .navigationTitle("Accounts")
         .refreshable { await model.refreshTeam() }
-        .task { await model.refreshTeam() }
+        .task { await model.followTeam() }
         .sheet(item: $flow) { flow in
             SigninSheet(flow: flow)
+        }
+    }
+
+    private func signIn(offered: Bool) -> some View {
+        Section {
+            if offered && model.signinUnavailable == nil {
+                Button {
+                    flow = model.signinFlow()
+                } label: {
+                    Label("Sign in with Claude", systemImage: "person.crop.circle.badge.plus")
+                }
+                .accessibilityIdentifier("signInWithClaude")
+            } else {
+                Label(model.signinUnavailable ?? "LM on this Mac can't add Claude sign-ins. Update LM on your Mac.",
+                      systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("signinNotOffered")
+            }
+        } footer: {
+            Text("Sign in once per Claude account. Agents on your Mac and on your SSH machines use it.")
+        }
+    }
+}
+
+/// One provider's accounts.
+private struct AccountSection: View {
+    let group: AccountGroup
+    let stalled: Bool
+
+    var body: some View {
+        Section {
+            if group.accounts.isEmpty {
+                Text(group.emptyText)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("no-accounts-\(group.provider)")
+            }
+            ForEach(group.accounts) { AccountRow(account: $0, stalled: stalled) }
+        } header: {
+            Text(group.title)
+        } footer: {
+            if let note = group.note { Text(note) }
+        }
+    }
+}
+
+/// One account: its name and status, then each plan window with what is left and when it resets.
+private struct AccountRow: View {
+    let account: ConnectedAccount
+    let stalled: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // Ages and resets are read against the clock, so they move on between refreshes.
+        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            content(AccountUsage(account, now: timeline.date, stalled: stalled), now: timeline.date)
+        }
+    }
+
+    private func content(_ usage: AccountUsage, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                pair {
+                    Text(account.label).font(.headline)
+                } trailing: {
+                    Text(account.statusText)
+                        .font(.subheadline)
+                        .foregroundStyle(account.connected ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                }
+                ForEach([account.holderText, usage.statement, usage.note].compactMap { $0 }, id: \.self) { line in
+                    Text(line).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if let empty = usage.empty {
+                Text(empty).font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(Array(zip(usage.windows, UsageWindow.labels(usage.windows)).enumerated()), id: \.offset) { _, item in
+                window(item.0, label: item.1, now: now)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("account-\(account.label)")
+    }
+
+    private func window(_ w: UsageWindow, label: String, now: Date) -> some View {
+        let left = w.remaining.map { "\($0)% left" } ?? w.unmeasuredWords
+        let reset = w.resetText(now: now)
+        let limited = w.limitReached && w.remaining != nil
+        return VStack(alignment: .leading, spacing: 4) {
+            pair {
+                Text(label)
+            } trailing: {
+                Text(left)
+                    .monospacedDigit()
+                    .foregroundStyle(w.remaining != nil ? AnyShapeStyle(.primary) : left == "Limited" ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            }
+            .font(.subheadline)
+            if let remaining = w.remaining {
+                ProgressView(value: Double(remaining), total: 100)
+            }
+            if limited || reset != nil {
+                HStack(spacing: 4) {
+                    if limited { Text("Limited").foregroundStyle(.red) }
+                    if let reset { Text(limited ? "· " + reset : reset) }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue([left, limited ? "limited" : nil, reset].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// Side by side, or stacked at the accessibility text sizes.
+    private func pair(@ViewBuilder leading: () -> some View, @ViewBuilder trailing: () -> some View) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            leading().fixedSize(horizontal: false, vertical: true)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            trailing().fixedSize(horizontal: false, vertical: true)
         }
     }
 }

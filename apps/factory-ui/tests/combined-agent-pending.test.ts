@@ -17,7 +17,7 @@ import WebSocket from "ws";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import PendingList from "../app/pending-list";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import type { Socket } from "../lib/events";
 import { connectLedger } from "../lib/client";
 import { feedFor, setChatScope, type Feed } from "../lib/chat-memory";

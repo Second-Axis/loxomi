@@ -24,6 +24,11 @@ export function workspacePath(root: string, value: string): string | undefined {
 }
 
 export const protectedPath = /(?:^|\/)(?:\.env(?:\.|$)|\.(?:git|loxomi|secondaxis|codex|claude|sah|ssh|aws|gnupg|npmrc|netrc)(?:\/|$))/i;
+/** What stays closed in work that a teammate started: the rest of the project is open to it (task 858). */
+export const gitPath = /(?:^|\/)\.git(?:\/|$)/i;
+/** Settings there start programs or change what an agent is told, for whoever works in the project next. A linked worktree
+ *  holds its own, as Git checked them out. */
+export const setupPath = /^(?!\.worktrees\/[^/]+\/)(?:.*\/)?\.(?:git|loxomi|secondaxis|codex|claude|sah|ssh|aws|gnupg|npmrc|netrc)(?:\/|$)|(?:^|\/)\.git(?:\/|$)/i;
 const basic = /^(?:pwd|test -w \.|git (?:status(?: --short(?: --branch)?|-s|-sb)?|log -1 --oneline|diff(?: --stat| --name-only)?|branch --show-current|rev-parse --show-toplevel|ls-files))$/;
 
 // Only literal words or whole quoted arguments. No expansion,
@@ -47,6 +52,7 @@ export function inspectRead(
   root: string,
   command: string,
   check: (tool: "ls" | "read", path: string) => Decision = () => "allow",
+  closed = protectedPath,
 ): Decision | undefined {
   if (basic.test(command)) return "allow";
   const search = /^git grep(?: -[nEFiHivcw]+)? '(?!-)[^'\r\n]+' -- ([a-zA-Z0-9_./{}, -]+)$/.exec(command);
@@ -59,7 +65,7 @@ export function inspectRead(
         for (const name of group[2]!.split(",")) files.push(group[1] + name + group[3]);
       } else files.push(path);
     }
-    return inspectFiles(root, "read", files, check);
+    return inspectFiles(root, "read", files, check, closed);
   }
   const args = words(command);
   if (!args) return;
@@ -91,19 +97,19 @@ export function inspectRead(
     default:
       return;
   }
-  return inspectFiles(root, tool === "ls" ? "ls" : "read", args, check);
+  return inspectFiles(root, tool === "ls" ? "ls" : "read", args, check, closed);
 }
 
 function inspectFiles(
   root: string, tool: "read" | "ls", args: string[],
-  check: (tool: "ls" | "read", path: string) => Decision,
+  check: (tool: "ls" | "read", path: string) => Decision, closed: RegExp,
 ): Decision {
   let result: Decision = "allow";
   for (const arg of args) {
     if (!arg || arg.startsWith("-")) return "ask";
     const path = workspacePath(root, arg);
     if (!path) return "ask";
-    if (protectedPath.test(path)) return "deny";
+    if (closed.test(path)) return "deny";
     try {
       const stat = lstatSync(resolve(root, path));
       if (!stat.isFile() && !(tool === "ls" && stat.isDirectory())) return "ask";
@@ -119,13 +125,13 @@ function inspectFiles(
 
 /** A policy may allow a simple command outside the read grammar, but
  *  shell evaluation and sensitive paths always require a separate check. */
-export function shellLimit(root: string, command: string, factoryGit = false): Decision {
+export function shellLimit(root: string, command: string, factoryGit = false, closed = protectedPath): Decision {
   const parts = splitCommand(command);
   if (!parts.length) return "ask";
   let result: Decision = /[\r\n]/.test(command) ? "ask" : "allow";
   for (const part of parts) {
     if (!factoryGit && /^git\s+push\b.*(?:--force\b|\s-f\b)/.test(part)) return "deny";
-    const read = inspectRead(root, part);
+    const read = inspectRead(root, part, undefined, closed);
     if (read === "deny") return "deny";
     if (read === "ask" || (!read && !/^[a-zA-Z0-9_./~:@%+,= -]+$/.test(part))) result = "ask";
   }

@@ -129,7 +129,7 @@ export interface SigninUsageOptions {
 
 let agent: string | undefined;
 /** Loaded on the first read: claude.ts imports accounts.ts, which imports this module's store. */
-async function defaultUserAgent() {
+export async function defaultUserAgent() {
   if (agent) return agent;
   const [{ claudeCodeVersion }, { hostClaudeBinary }] = await Promise.all([import("../claude"), import("../claudeUsage")]);
   return agent = "claude-code/" + (claudeCodeVersion(hostClaudeBinary())?.join(".") ?? "unknown");

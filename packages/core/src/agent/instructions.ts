@@ -31,15 +31,16 @@ const IMPORT = /^[ \t]*@(?:\.\/)?AGENTS\.md[ \t]*$/gm;
  * each directory from the top of the walk down to cwd. Outer files come first so inner ones override by
  * proximity, matching how models weight later context. Text both files share by an import, a link or a
  * plain copy is listed once. Synchronous, so reading them never delays the start of a turn.
+ * `projectOnly` leaves out what lies outside the project's repository: those are the owner's own (task 858).
  */
 export function loadInstructions(
   cwd: string,
-  opts: { globalDir?: string; stopAt?: string } = {},
+  opts: { globalDir?: string; stopAt?: string; projectOnly?: boolean } = {},
 ): InstructionFile[] {
   const out: InstructionFile[] = [];
   const globalFile = join(opts.globalDir ?? join(homedir(), ".secondaxis"), "AGENTS.md");
   const everywhere = read(globalFile);
-  if (everywhere) out.push({ path: globalFile, content: everywhere });
+  if (everywhere && !opts.projectOnly) out.push({ path: globalFile, content: everywhere });
 
   const stop = resolve(opts.stopAt ?? homedir());
   const chain: string[] = [];
@@ -54,6 +55,7 @@ export function loadInstructions(
   const repo = [...chain].reverse().find((d) => existsSync(join(d, ".git")));
   const codexFrom = repo ? chain.indexOf(repo) : chain.length - 1;
   for (const [i, d] of chain.entries()) {
+    if (opts.projectOnly && i < codexFrom) continue;
     const agents = read(join(d, "AGENTS.md"));
     const claude = read(join(d, "CLAUDE.md"));
     const own = agents ? claude.replace(IMPORT, "").trim() : claude;

@@ -14,11 +14,12 @@
     "canDisconnect": false,
     "canDelete": true,
     "canRefresh": true,
+    "live": true,
     "windows": null,
     "checkedAt": null,
     "usage": "not_reported",
     "checking": true,
-    "live": true
+    "canShare": true
   },
   "owner": {
     "canAdd": {
@@ -55,6 +56,7 @@
         "canDisconnect": false,
         "canDelete": true,
         "canRefresh": false,
+        "live": false,
         "windows": [
           {
             "name": "observed",
@@ -84,7 +86,7 @@
         ],
         "checkedAt": "2026-12-14T09:00:00.000Z",
         "usage": "reported",
-        "live": false
+        "canShare": true
       },
       {
         "id": "acc_c7e3abc04390152d",
@@ -100,6 +102,7 @@
         "canDisconnect": false,
         "canDelete": true,
         "canRefresh": false,
+        "live": false,
         "windows": [
           {
             "name": "observed",
@@ -113,7 +116,7 @@
         "checkedAt": "2026-12-14T08:40:00.000Z",
         "usage": "reported",
         "stale": true,
-        "live": false
+        "canShare": true
       },
       {
         "id": "acc_8772ae273b1bbfee",
@@ -129,10 +132,11 @@
         "canDisconnect": false,
         "canDelete": true,
         "canRefresh": false,
+        "live": false,
         "windows": null,
         "checkedAt": null,
         "usage": "not_reported",
-        "live": false
+        "canShare": true
       },
       {
         "id": "acc_e83c5dadc4fd276c",
@@ -148,6 +152,7 @@
         "canDisconnect": false,
         "canDelete": true,
         "canRefresh": true,
+        "live": true,
         "windows": [
           {
             "name": "primary",
@@ -168,7 +173,7 @@
           "at": "2026-12-14T09:00:00.000Z",
           "ok": true
         },
-        "live": true
+        "canShare": true
       },
       {
         "id": "login_claude",
@@ -204,8 +209,9 @@
           "reason": "capacity_not_team"
         },
         "canDisconnect": true,
-        "canDelete": true,
         "canRefresh": false,
+        "live": true,
+        "canDelete": true,
         "windows": [
           {
             "name": "primary",
@@ -216,8 +222,7 @@
         ],
         "checkedAt": "2026-12-14T08:30:00.000Z",
         "usage": "reported",
-        "stale": true,
-        "live": true
+        "stale": true
       }
     ]
   },
@@ -235,6 +240,7 @@
     "canDisconnect": false,
     "canDelete": true,
     "canRefresh": true,
+    "live": true,
     "windows": [
       {
         "name": "primary",
@@ -256,7 +262,7 @@
       "ok": false,
       "code": "rate_limited"
     },
-    "live": true
+    "canShare": true
   },
   "member": {
     "canAdd": {
@@ -278,6 +284,7 @@
         },
         "canDisconnect": false,
         "canRefresh": false,
+        "live": false,
         "windows": [
           {
             "name": "observed",
@@ -306,8 +313,7 @@
           }
         ],
         "checkedAt": "2026-12-14T09:00:00.000Z",
-        "usage": "reported",
-        "live": false
+        "usage": "reported"
       },
       {
         "id": "acc_c7e3abc04390152d",
@@ -322,6 +328,7 @@
         },
         "canDisconnect": false,
         "canRefresh": false,
+        "live": false,
         "windows": [
           {
             "name": "observed",
@@ -334,8 +341,7 @@
         ],
         "checkedAt": "2026-12-14T08:40:00.000Z",
         "usage": "reported",
-        "stale": true,
-        "live": false
+        "stale": true
       },
       {
         "id": "acc_8772ae273b1bbfee",
@@ -350,10 +356,10 @@
         },
         "canDisconnect": false,
         "canRefresh": false,
+        "live": false,
         "windows": null,
         "checkedAt": null,
-        "usage": "not_reported",
-        "live": false
+        "usage": "not_reported"
       },
       {
         "id": "acc_e83c5dadc4fd276c",
@@ -368,6 +374,7 @@
         },
         "canDisconnect": false,
         "canRefresh": false,
+        "live": true,
         "windows": [
           {
             "name": "primary",
@@ -388,8 +395,7 @@
           "at": "2026-12-14T09:01:00.000Z",
           "ok": false,
           "code": "rate_limited"
-        },
-        "live": true
+        }
       },
       {
         "id": "ms_000000000001",
@@ -404,8 +410,9 @@
           "reason": "capacity_not_team"
         },
         "canDisconnect": true,
-        "canDelete": true,
         "canRefresh": true,
+        "live": true,
+        "canDelete": true,
         "windows": [
           {
             "name": "primary",
@@ -420,7 +427,8 @@
           "at": "2026-12-14T09:01:00.000Z",
           "ok": true
         },
-        "live": true
+        "canShare": false,
+        "shareRefusal": "keychain"
       }
     ]
   },
@@ -620,7 +628,8 @@
         ],
         "checkedAt": "2026-12-14T09:00:00.000Z",
         "usage": "reported",
-        "live": false
+        "live": false,
+        "canShare": true
       }
     },
     "c": {
@@ -659,7 +668,8 @@
             "at": "2026-12-14T09:02:00.000Z",
             "ok": true
           },
-          "live": true
+          "live": true,
+          "canShare": true
         }
       },
       "codexReads": 1
@@ -699,6 +709,7 @@
       "canDisconnect": false,
       "canDelete": true,
       "canRefresh": false,
+      "live": false,
       "windows": [
         {
           "name": "observed",
@@ -712,7 +723,7 @@
       ],
       "checkedAt": "2026-12-14T09:00:00.000Z",
       "usage": "reported",
-      "live": false
+      "canShare": true
     }
   },
   "detail": {

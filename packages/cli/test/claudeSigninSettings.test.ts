@@ -1,6 +1,6 @@
 // Task 38 in Settings: the one "Sign in with Claude" runs LM's own login flow
 // through the usage sign-in routes task 33 opened to the relayed owner. Rows of
-// LM-held sign-ins are agent accounts for the local owner only; remove stays local.
+// LM-held sign-ins are agent accounts for the owner only, without the email on a relayed read; remove stays local.
 // Everything runs against FakeClaudeOAuth. No real credential or endpoint is used.
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -97,9 +97,10 @@ test("Settings offers one Sign in with Claude, and it runs LM's own flow; the ro
     account: { email: "work@example.com", plan: null }, canDisconnect: false, canRefresh: false,
   })]);
   expect(((await w.call(owner, "GET", "/team")).json.accounts as AccountView[]).filter((a) => a.source === "usage-signin")).toEqual([]);
-  // Never to a member, and never on a relayed read: the email stays on this Mac.
+  // Never to a member. A relayed read lists it for the owner (task 370), but the email stays on this Mac.
   expect(await w.held(kabir)).toEqual([]);
-  expect(await w.held(owner, remote)).toEqual([]);
+  expect(await w.held(kabir, remote)).toEqual([]);
+  expect(await w.held(owner, remote)).toEqual([expect.objectContaining({ id, label: "Work", state: "connected", account: null })]);
   expect(JSON.stringify((await w.call(owner, "GET", "/team")).json)).not.toMatch(/fake-(at|rt)-/);
 });
 

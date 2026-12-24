@@ -91,10 +91,10 @@ final class SigninDecodingTests: XCTestCase {
     }
 
     func testTheTeamAnswerOffersSigninByPresence() {
-        XCTAssertEqual(TeamAnswer(json: json(#"{"status":"ok","canAdd":{"codex":{"method":"device"},"usageSignin":true}}"#)), .ok(canSignIn: true))
-        XCTAssertEqual(TeamAnswer(json: json(#"{"factory":"f","canAdd":{"usageSignin":{"method":"signin"}}}"#)), .ok(canSignIn: true), "the host's own view")
-        XCTAssertEqual(TeamAnswer(json: json(#"{"status":"ok","canAdd":{"codex":{"method":"device"}}}"#)), .ok(canSignIn: false))
-        XCTAssertEqual(TeamAnswer(json: json(#"{"status":"ok","canAdd":{"usageSignin":false}}"#)), .ok(canSignIn: false))
+        XCTAssertEqual(TeamAnswer(json: json(#"{"status":"ok","canAdd":{"codex":{"method":"device"},"usageSignin":true}}"#)), .ok(canSignIn: true, accounts: nil))
+        XCTAssertEqual(TeamAnswer(json: json(#"{"factory":"f","canAdd":{"usageSignin":{"method":"signin"}}}"#)), .ok(canSignIn: true, accounts: nil), "the host's own view")
+        XCTAssertEqual(TeamAnswer(json: json(#"{"status":"ok","canAdd":{"codex":{"method":"device"}}}"#)), .ok(canSignIn: false, accounts: nil))
+        XCTAssertEqual(TeamAnswer(json: json(#"{"status":"ok","canAdd":{"usageSignin":false}}"#)), .ok(canSignIn: false, accounts: nil))
         XCTAssertEqual(TeamAnswer(json: json(#"{"status":"unauthorized","message":"No access."}"#)), .unauthorized("No access."))
         XCTAssertEqual(TeamAnswer(json: json(#"{"status":"unsupported","message":"Too old."}"#)), .unsupported("Too old."))
     }
@@ -337,7 +337,7 @@ final class SigninOpsTests: XCTestCase {
         var bodies: [JSONValue] = []
         let answer: @Sendable (JSONValue) throws -> JSONValue
         init(_ answer: @escaping @Sendable (JSONValue) throws -> JSONValue) { self.answer = answer }
-        func post(_ body: JSONValue) async throws -> JSONValue { lock.withLock { bodies.append(body) }; return try answer(body) }
+        func post(_ body: JSONValue, progress: (@Sendable (Double) -> Void)?) async throws -> JSONValue { lock.withLock { bodies.append(body) }; return try answer(body) }
         func lines(_ body: JSONValue) -> AsyncThrowingStream<String, Error> { AsyncThrowingStream { $0.finish() } }
     }
 
@@ -352,7 +352,7 @@ final class SigninOpsTests: XCTestCase {
         let client = OpsClient(transport: t, gateway: "gw", served: ["gw"])
         let p = ProjectRef(machine: "local", project: "gw")
         let team = try await client.team(p, factory: "f1")
-        XCTAssertEqual(team, .ok(canSignIn: true))
+        XCTAssertEqual(team, .ok(canSignIn: true, accounts: nil))
         let s = try await client.signinStart(p, factory: "f1", label: "Work")
         XCTAssertEqual(s.url?.absoluteString, page)
         _ = try await client.signinStatus(p, factory: "f1", id: "cl_1")

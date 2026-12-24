@@ -9,18 +9,20 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import MessageMarkdown from "./message-markdown";
+import { useAgentName } from "./chat-links";
 import { AttachmentChips } from "./attachment-chips";
-import { Copy, Check, AlertCircle, ArrowDown, LoaderCircle } from "lucide-react";
+import { MessageImages } from "./message-images";
+import { Icon } from "@/components/icons";
 import {
   emptyTranscript, failureText, freshActivity, hiddenTurn, useActivityLine, useAnnounced, useNewFailures, type streamActivity,
 } from "../lib/activity";
-import type { AgentJob, Entry, Worker } from "../lib/protocol";
+import { authorName, throughMcp, type AgentJob, type Entry, type Worker } from "../lib/protocol";
 import type { Act } from "../lib/client";
 import "./timeline.css";
 
 // The transcript holds only the rows streamActivity keeps (#1675): messages and failed turns.
 type ThreadRows = {
-  byId:Map<string,Entry>; dates:Map<string,string>; target:string; announce:(id:string) => boolean;
+  byId:Map<string,Entry>; dates:Map<string,string>; target:string; self?:string; announce:(id:string) => boolean; you?:string; scope?:Act["scope"];
 };
 const Rows = createContext<ThreadRows>({ byId:new Map(), dates:new Map(), target:"Loxomi", announce:() => false });
 const clock = new Intl.DateTimeFormat(undefined, { hour:"numeric", minute:"2-digit" });
@@ -48,7 +50,7 @@ function CopyText({ text }: { text:string }) {
       try { await navigator.clipboard.writeText(text); setState("Copied"); }
       catch { setState("Select text to copy"); }
       setTimeout(() => setState(""), 1800);
-    }}>{state === "Copied" ? <Check/> : <Copy/>}</Button>;
+    }}><Icon name={state === "Copied" ? "confirm" : "copy"}/></Button>;
 }
 
 type Activity = ReturnType<typeof streamActivity>;
@@ -60,7 +62,7 @@ export function Failure({ row, announce }:{ row:Entry; announce:boolean }) {
   const message = failureText(row);
   // my-5 keeps it in the transcript's rhythm (articles have 22px block margins in globals.css).
   return <Alert variant="destructive" className="my-5" role={announce ? "alert" : undefined}>
-    <AlertCircle aria-hidden="true"/>
+    <Icon name="warning"/>
     <AlertTitle>Turn failed</AlertTitle>
     {message && <AlertDescription className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message}</AlertDescription>}
   </Alert>;
@@ -68,21 +70,29 @@ export function Failure({ row, announce }:{ row:Entry; announce:boolean }) {
 
 function Row() {
   const id = useMessage(message => message.id);
-  const { byId, dates, target, announce } = useContext(Rows);
+  const { byId, dates, target, self, announce, you, scope } = useContext(Rows);
+  const named = useAgentName();
   const row = byId.get(id);
   if (!row) return null;
   const user = row.kind === "message.user";
   const text = row.kind.startsWith("message.") ? print(row.payload) : "";
-  const name = !user && row.author.id === "main" ? target : row.author.id;
+  const name = !user && (row.author.id === "main" || row.author.id === self) ? target
+    : row.author.kind === "agent" && !row.author.name ? named(row.author.id) : authorName(row.author);
+  // Task 317: another person's message sits on the left under their name, never as the viewer's own bubble. A host
+  // from before `you` has one person in a chat, so every message there is the viewer's.
+  // So does a message over MCP (task 884).
+  const other = user && (throughMcp(row.author) || !!you && row.author.kind + ":" + row.author.id !== you);
   return <MessagePrimitive.Root className="entry">
     {dates.has(id) && <div className="day">{dates.get(id)}</div>}
-    {user || row.kind === "message.agent" ? <article className={user ? "human" : "agent"} aria-label={user ? "User message" : name} tabIndex={-1}>
-      {!user && name !== target && <strong className="speaker">{name}</strong>}
-      {user && <AttachmentChips files={row.files} className="mb-1.5 justify-end"/>}
-      {user ? (text || !row.files?.length) && <Paper className="plain" radius="xl" bg="gray.1">{text}</Paper> : <MessageMarkdown text={text}/>}
+    {user || row.kind === "message.agent" ? <article className={other ? "human other" : user ? "human" : "agent"}
+      aria-label={other ? "Message from " + name : user ? "User message" : name} tabIndex={-1}>
+      {(other || !user && name !== target) && <strong className="speaker">{name}</strong>}
+      {user && <MessageImages images={row.images} scope={scope} className={other ? "mb-1.5" : "mb-1.5 justify-end"}/>}
+      {user && <AttachmentChips files={row.files} className={other ? "mb-1.5" : "mb-1.5 justify-end"}/>}
+      {user ? (text || !row.files?.length && !row.images?.length) && <Paper className="plain" radius="xl" bg="gray.1">{text}</Paper> : <MessageMarkdown text={text}/>}
       <footer className="messageMeta">
         <CopyText text={text}/>
-        <span title={row.author.id}>{user ? row.author.id : name}</span>
+        {!other && <span title={row.author.id}>{name}</span>}
         <Time ts={row.ts}/>
       </footer>
     </article> : <Failure row={row} announce={announce(id)}/>}
@@ -118,11 +128,13 @@ export function CurrentJob({ job }:{ job:AgentJob }) {
 }
 
 // direct: an agent's chat (#2281). Once loaded with nothing to show, it says so instead of a welcome.
+// self: the id of the agent whose chat this is. Its messages carry it, and target is the name shown for it.
 // agent: that agent's directory row on its main stream (#2320), whose activity describes a turn these
 // events don't show (hiddenTurn), and whose job that turn works on. Nothing else in it is read.
-export default function Timeline({ activity, running, act, live, target, description, reason, direct = false, agent, children }: {
+// you: the viewer's own principal key, which tells their messages from another person's.
+export default function Timeline({ activity, running, act, live, target, self, description, reason, direct = false, agent, you, children }: {
   children?:ReactNode;
-  target:string; description?:string; reason:string; direct?:boolean; agent?:Worker;
+  target:string; self?:string; description?:string; reason:string; direct?:boolean; agent?:Worker; you?:string;
   activity:Activity; running:boolean; act:Act; live:boolean;
 }) {
   const [limit, setLimit] = useState(150);
@@ -153,7 +165,7 @@ export default function Timeline({ activity, running, act, live, target, descrip
   const empty = emptyTranscript(rows.length, live, running, !!children, direct);
   const turn = hiddenTurn(activity.turn, running, freshActivity(agent));
   const line = useActivityLine(turn.turn, turn.running, live, !!children);
-  return <Rows.Provider value={{ byId, dates, target, announce }}><AssistantRuntimeProvider runtime={runtime}>
+  return <Rows.Provider value={{ byId, dates, target, self, announce, you, scope: act.scope }}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="timeline">
       <ThreadPrimitive.Viewport className="scroll">
         <div className="paper">
@@ -163,7 +175,7 @@ export default function Timeline({ activity, running, act, live, target, descrip
               nothing jumps when the rows arrive. Cached rows show at once and never get it. The welcome
               (and its centered layout in globals.css) is only for a chat that loaded and is empty. */}
           {empty === "loading" && <p className="m-0 flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground" role="status">
-            <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none"/> Loading conversation…
+            <Icon name="loading" className="animate-spin motion-reduce:animate-none"/> Loading conversation…
           </p>}
           {empty === "welcome" && <div className="empty threadEmpty">
             <LoxomiMark/>
@@ -179,7 +191,7 @@ export default function Timeline({ activity, running, act, live, target, descrip
           {children}
         </div>
       </ThreadPrimitive.Viewport>
-      <ThreadPrimitive.ScrollToBottom asChild><Button className="latest"><ArrowDown/> Latest</Button></ThreadPrimitive.ScrollToBottom>
+      <ThreadPrimitive.ScrollToBottom asChild><Button className="latest"><Icon name="latest"/> Latest</Button></ThreadPrimitive.ScrollToBottom>
     </ThreadPrimitive.Root>
   </AssistantRuntimeProvider></Rows.Provider>;
 }

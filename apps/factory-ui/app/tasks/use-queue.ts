@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rpc } from "../../lib/client";
-import { closedHistory, decodeBoard, type Board, type TaskSummary } from "../../lib/tasks";
+import { boardCards, closedHistory, decodeBoard, type Board, type TaskSummary } from "../../lib/tasks";
 
 export type Notice = { error:boolean; text:string };
 export type Change = <T = unknown>(params:Record<string, unknown>, done?:(r:T) => string) => Promise<T | undefined>;
@@ -129,4 +129,37 @@ export function useClosed(project:string, factory:string, feed:boolean | undefin
 
   return { paged:mode === "closed", board:current?.board ?? null, tasks:current?.items ?? [], error, refresh,
     end:mode !== "closed" || !next, older, loadingOlder, olderError };
+}
+
+// How many tasks need the owner across a project's Factories: the cards in the Queue's "Needs
+// you" group. The sidebar shows it. A failed read keeps the last count. A hidden tab reads nothing
+// and reads at once when it is visible again. The Factories are looked up until one is found.
+// An empty project reads nothing: a teammate's sidebar has no count, because nothing there waits on them.
+export function useNeedsYou(project:string, interval = 10000, call:Call = rpc) {
+  const [state, setState] = useState({ project, count:0 });
+  useEffect(() => {
+    if (!project) return;
+    const ctrl = new AbortController();
+    let timer:ReturnType<typeof setTimeout>;
+    let factories:string[] = [], parked = false;
+    async function update() {
+      if (document.hidden) { parked = true; return; }
+      try {
+        if (!factories.length) {
+          const found = await call({ op:"factories", project }, ctrl.signal) as { factories?:{ id:string }[] } | null;
+          factories = (found?.factories ?? []).map(f => f.id);
+        }
+        const boards = await Promise.all(factories.map(async factory =>
+          decodeBoard(await call({ op:"tasks", project, factory, scope:"open" }, ctrl.signal))));
+        const count = boards.reduce((n, b) => n + (b.access === "ready" ? boardCards(b.tasks).needs.length : 0), 0);
+        if (!ctrl.signal.aborted) setState({ project, count });
+      } catch { /* the sidebar already says when the host is offline */ }
+      if (!ctrl.signal.aborted) timer = setTimeout(update, interval);
+    }
+    const visible = () => { if (parked && !document.hidden) { parked = false; void update(); } };
+    document.addEventListener("visibilitychange", visible);
+    void update();
+    return () => { ctrl.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
+  }, [project, interval, call]);
+  return state.project === project ? state.count : 0;
 }

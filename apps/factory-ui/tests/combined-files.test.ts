@@ -23,7 +23,7 @@ import PendingList from "../app/pending-list";
 import Composer from "../app/composer";
 import { UIProvider } from "../app/ui";
 import { encodeAny, encodeFile, imagesOnlyText, limitsFor, plan } from "../app/composer-files";
-import { bridge } from "../lib/bridge";
+import { bridge } from "./as-owner";
 import type { Socket } from "../lib/events";
 import { connectLedger } from "../lib/client";
 import { feedFor, setChatScope, writeDraft, type Feed } from "../lib/chat-memory";

@@ -133,8 +133,8 @@ export interface ClaudeLoginView {
   state: ClaudeLoginState;
   url?: string;
   localUrl?: string;
-  /** failed only. */
-  error?: "did_not_start" | "login_failed" | "invalid_code" | "expired" | "conflict";
+  /** failed only. "duplicate" (task 453): a teammate's sign-in to an account that is already connected in this Factory. */
+  error?: "did_not_start" | "login_failed" | "invalid_code" | "expired" | "conflict" | "duplicate";
   /** signed_in only: the account it created or signed in again. */
   account?: string;
 }
@@ -205,6 +205,7 @@ export interface ClaudeSigninView {
 export type ClaudeSigninErrorCode =
   | "invalid"          // bad label or grant
   | "conflict"         // label already used, or replace names another account's email
+  | "duplicate"        // a teammate's sign-in: the account is already connected in this Factory (task 453)
   | "not_found"
   | "resignin"         // the account needs a new sign-in
   | "unavailable"      // no fresh token and the refresh failed transiently
@@ -224,7 +225,7 @@ export interface ClaudeSigninStore {
    * files stay the same. `replace` is refused when both the stored and the new
    * grant name an email and they differ.
    */
-  add(input: { label: string; grant: ClaudeSigninGrant; replace?: string }): Promise<ClaudeSigninView>;
+  add(input: { label: string; grant: ClaudeSigninGrant; replace?: string; id?: string }): Promise<ClaudeSigninView>;
   /** Every sign-in, in creation order. Reads metadata only; never decrypts. */
   list(): ClaudeSigninView[];
   get(id: string): ClaudeSigninView | undefined;
@@ -247,10 +248,11 @@ export interface ClaudeAccess {
  * What LM hosts and the link hook call on this Mac. `access` returns a token
  * that is "fresh": more than half its lifetime left. Otherwise it refreshes
  * first, serialized across every process on this Mac. Throws a ClaudeSigninError
- * with code "resignin" or "unavailable" when it cannot.
+ * with code "resignin" or "unavailable" when it cannot. A caller can't cancel a
+ * refresh: the token it sent is used up, so the answer must be stored.
  */
 export interface ClaudeAccessBroker {
-  access(id: string, options?: { signal?: AbortSignal }): Promise<ClaudeAccess>;
+  access(id: string): Promise<ClaudeAccess>;
 }
 
 // ------------------------------------------------------------------ delivery to SSH machines

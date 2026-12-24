@@ -20,11 +20,14 @@
 //   relay.closed. If the relay stays unreachable for RECONNECT_GRACE_MS after a close
 //   (or after launch), LM restarts the connector itself, so a connector that gave up
 //   reconnecting is retried with backoff instead of sitting idle.
+// - With a local relay in the settings (connector.json `local`), LM also runs the relay
+//   (remoteRelayChild.ts) under the same lock, before the connector, and restarts it with
+//   the same backoff. The connector reconnects to it by itself.
 // - Each state change is written to connector-status.json (no secrets or identities)
 //   for the local Settings op; LM never reads connector.secret's contents, only stats it.
 import { closeSync, constants, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { CHILD_ENV_KEEP, readConnectorConfig, secretProblem, writeConnectorStatus, type ConnectorConfig, type ConnectorState } from "../../remote/src/connectorConfig";
+import { CHILD_ENV_KEEP, readConnectorConfig, readConnectorStatus, secretProblem, writeConnectorStatus, type ConnectorConfig, type ConnectorState } from "../../remote/src/connectorConfig";
 import { remoteDir } from "../../remote/src/host";
 
 export const EXIT_REPLACED = 3;
@@ -50,6 +53,8 @@ export interface RemoteConnectorOpts {
   dir?: string;
   /** The child entry; defaults to remoteConnectorChild.ts next to this file. */
   entry?: string;
+  /** The local relay's entry; defaults to remoteRelayChild.ts next to this file. */
+  relayEntry?: string;
   spawn?: SpawnConnector;
   now?: () => number;
   pollMs?: number;
@@ -87,6 +92,7 @@ export const bunSpawn: SpawnConnector = (cmd, env, onLine) => {
 export class RemoteConnector {
   private readonly dir: string;
   private readonly entry: string;
+  private readonly relayEntry: string;
   private readonly spawnChild: SpawnConnector;
   private readonly now: () => number;
   private readonly pid: number;
@@ -99,6 +105,12 @@ export class RemoteConnector {
   private watchdog: unknown;
   private child: ConnectorChild | null = null;
   private childKey = "";
+  private relay: ConnectorChild | null = null;
+  private relayUp = false;
+  private relayProblem = "";
+  private relayStartedAt = 0;
+  private relayRetry: unknown;
+  private relayBackoff = 1000;
   private startedAt = 0;
   private backoff = 1000;
   private locked = false;
@@ -106,10 +118,12 @@ export class RemoteConnector {
   /** Settings for which the connector was replaced by a current connector: not retried until they change. */
   private replacedFor = "";
   private current: ConnectorStatus;
+  private mcpUrl: string | undefined;
 
   constructor(private readonly o: RemoteConnectorOpts = {}) {
     this.dir = o.dir ?? remoteDir();
     this.entry = o.entry ?? join(import.meta.dir, "remoteConnectorChild.ts");
+    this.relayEntry = o.relayEntry ?? join(import.meta.dir, "remoteRelayChild.ts");
     this.spawnChild = o.spawn ?? bunSpawn;
     this.now = o.now ?? Date.now;
     this.pid = o.pid ?? process.pid;
@@ -137,13 +151,15 @@ export class RemoteConnector {
     if (this.poller !== undefined) this.clearTimer(this.poller);
     if (this.retry !== undefined) this.clearTimer(this.retry);
     this.poller = this.retry = undefined;
-    const child = this.child;
-    if (child) {
+    this.clearRelayRetry();
+    await Promise.all([this.child, this.relay].map(async (child) => {
+      if (!child) return;
       child.kill("SIGTERM");
       const forced = new Promise<void>((r) => this.setTimer(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } r(); }, 3000));
       await Promise.race([child.exited.then(() => {}), forced]);
-    }
-    this.child = null;
+    }));
+    this.child = this.relay = null;
+    this.relayUp = false;
     this.disarm();
     this.releaseLock();
     this.set("off", "Remote access is off.");
@@ -152,7 +168,7 @@ export class RemoteConnector {
   /** Synchronous last resort on process exit. */
   kill() {
     this.stopping = true;
-    try { this.child?.kill("SIGTERM"); } catch { /* gone */ }
+    for (const child of [this.child, this.relay]) try { child?.kill("SIGTERM"); } catch { /* gone */ }
     this.releaseLock();
     if (this.current.state !== "off") this.set("off", "Remote access is off.");
   }
@@ -168,12 +184,12 @@ export class RemoteConnector {
       return;
     }
     if (!config?.enabled) {
-      if (this.current.state !== "off" || this.child || this.locked) { this.halt(); this.set("off", "Remote access is off."); }
+      if (this.current.state !== "off" || this.child || this.relay || this.locked) { this.halt(); this.set("off", "Remote access is off."); }
       this.replacedFor = "";
       return;
     }
     const key = JSON.stringify(config);
-    if (this.child && this.childKey !== key) {
+    if ((this.child || this.relay || this.relayRetry !== undefined) && this.childKey !== key) {
       // Settings changed: restart with the new ones.
       this.endChild();
       return;
@@ -188,12 +204,15 @@ export class RemoteConnector {
     const problem = secretProblem(this.dir);
     if (problem) { this.set("error", problem); return; }
     if (!this.takeLock()) return;
-    const env: Record<string, string> = {};
-    const base = this.o.baseEnv ?? process.env;
-    for (const k of CHILD_ENV_KEEP) if (base[k] !== undefined) env[k] = base[k]!;
+    if (config.local && !this.relayUp) {
+      // The relay first; its "relay.start" line brings poll() back here for the connector.
+      this.childKey = key;
+      if (!this.relay && this.relayRetry === undefined) this.launchRelay();
+      return;
+    }
     let child: ConnectorChild;
     try {
-      child = this.spawnChild([process.execPath, this.entry, this.dir], env, (line) => this.onLine(line));
+      child = this.spawnChild([process.execPath, this.entry, this.dir], this.childEnv(), (line) => this.onLine(line));
     } catch (e) {
       this.set("error", "The connector didn't start: " + (e as Error).message);
       this.schedule(config);
@@ -207,10 +226,66 @@ export class RemoteConnector {
     void child.exited.then((code) => this.onExit(child, code), () => this.onExit(child, -1));
   }
 
+  private childEnv(): Record<string, string> {
+    const env: Record<string, string> = {};
+    const base = this.o.baseEnv ?? process.env;
+    for (const k of CHILD_ENV_KEEP) if (base[k] !== undefined) env[k] = base[k]!;
+    return env;
+  }
+
+  private launchRelay() {
+    if (!this.child) this.set("starting", "Building the page and starting the relay on this machine.");
+    this.relayProblem = "";
+    let relay: ConnectorChild;
+    try { relay = this.spawnChild([process.execPath, this.relayEntry, this.dir], this.childEnv(), (line) => { if (this.relay === relay) this.onRelayLine(line); }); }
+    catch (e) { this.relayProblem = (e as Error).message; this.relayDown(-1); return; }
+    this.relay = relay;
+    this.relayStartedAt = this.now();
+    const ended = (code: number) => { if (this.relay === relay) { this.relay = null; if (!this.stopping) this.relayDown(code); } };
+    void relay.exited.then(ended, () => ended(-1));
+  }
+
+  private onRelayLine(line: string) {
+    this.log("remote relay · " + line);
+    let event: unknown;
+    try { event = (JSON.parse(line) as { event?: unknown }).event; }
+    catch { if (line.trim()) this.relayProblem = line.trim().replace(/^relay: (?:refusing to start: )?/, "").slice(0, 300); }
+    if (event !== "relay.start" || this.relayUp) return;
+    this.relayUp = true;
+    this.poll();
+  }
+
+  /** The relay stopped or never started. A connector that is already running keeps retrying its socket meanwhile. */
+  private relayDown(code: number) {
+    if (this.relayUp && this.now() - this.relayStartedAt >= STABLE_MS) this.relayBackoff = 1000;
+    this.relayUp = false;
+    this.set("restarting", "The relay on this machine stopped: " + (this.relayProblem || "exit " + code) + (/[.!?]$/.test(this.relayProblem) ? "" : ".") + " Restarting it.");
+    this.relayRetry = this.setTimer(() => { this.relayRetry = undefined; this.launchRelay(); }, this.relayBackoff);
+    this.relayBackoff = Math.min(this.relayBackoff * 2, MAX_BACKOFF_MS);
+  }
+
+  private clearRelayRetry() {
+    if (this.relayRetry !== undefined) this.clearTimer(this.relayRetry);
+    this.relayRetry = undefined;
+  }
+
+  /** Takes the relay out of service and returns it, so the caller can wait for its port to be free. */
+  private endRelay(): ConnectorChild | null {
+    this.clearRelayRetry();
+    const relay = this.relay;
+    this.relay = null;
+    this.relayUp = false;
+    this.relayBackoff = 1000;
+    try { relay?.kill("SIGTERM"); } catch { /* gone */ }
+    return relay;
+  }
+
   private onLine(line: string) {
-    let event: string | undefined;
-    try { event = (JSON.parse(line) as { event?: unknown }).event as string | undefined; } catch { /* plain text */ }
-    if (event === "relay.open" && this.child) { this.backoff = 1000; this.disarm(); this.set("connected", "Connected to the relay.", this.child.pid); }
+    let event: string | undefined, url: unknown;
+    try { ({ event, url } = JSON.parse(line) as { event?: string; url?: unknown }); } catch { /* plain text */ }
+    // The relay says its MCP address right after it accepts the connector. An older one says nothing.
+    if (event === "mcp.address" && this.child && typeof url === "string" && url !== this.mcpUrl) { this.mcpUrl = url; this.record(); }
+    if (event === "relay.open" && this.child) { this.backoff = 1000; this.disarm(); this.mcpUrl = undefined; this.set("connected", "Connected to the relay.", this.child.pid); }
     if (event === "relay.closed" && this.child) {
       this.set("restarting", "Lost the relay connection. Reconnecting.", this.child.pid);
       if (this.watchdog === undefined) this.arm(this.child);
@@ -227,6 +302,7 @@ export class RemoteConnector {
     const key = this.childKey;
     if (code === EXIT_REPLACED) {
       this.replacedFor = key;
+      this.endRelay();
       this.releaseLock();
       this.set("replaced", "Another connector is connected for this account. This one stays stopped.");
       return;
@@ -265,11 +341,13 @@ export class RemoteConnector {
 
   /** Stop the child for a settings change; the next poll starts it with the new ones. */
   private endChild() {
-    const child = this.child;
+    const child = this.child, relay = this.endRelay();
     this.child = null;
     this.disarm();
     try { child?.kill("SIGTERM"); } catch { /* gone */ }
-    if (child) void child.exited.then(() => this.poll(), () => this.poll());
+    const ended = [child, relay].flatMap((c) => c ? [c.exited.catch(() => -1)] : []);
+    // Neither was running, only a relay restart was due: start again now.
+    if (ended.length) void Promise.all(ended).then(() => this.poll()); else this.poll();
   }
 
   /** Disabled or unusable: no child, no pending retry, no lock. */
@@ -278,6 +356,7 @@ export class RemoteConnector {
     this.retry = undefined;
     const child = this.child;
     this.child = null;
+    this.endRelay();
     this.disarm();
     try { child?.kill("SIGTERM"); } catch { /* gone */ }
     this.backoff = 1000;
@@ -289,9 +368,16 @@ export class RemoteConnector {
     this.current = { state, detail, since: changed ? this.now() : this.current.since, ...(pid !== undefined ? { pid } : {}) };
     if (!changed) return;
     this.log("Remote access · " + state + " · " + detail);
+    this.record();
+  }
+
+  private record() {
     if (this.o.statusFile === false) return;
     try {
-      writeConnectorStatus({ version: 1, state, detail, since: new Date(this.current.since).toISOString(), host: this.pid }, this.dir);
+      const { state, detail, since } = this.current;
+      // Another LM runs the connector: its address still stands.
+      const mcpUrl = state === "locked" ? readConnectorStatus(this.dir, { alive: this.alive }).mcpUrl : state === "off" ? undefined : this.mcpUrl;
+      writeConnectorStatus({ version: 1, state, detail, since: new Date(since).toISOString(), host: this.pid, ...(mcpUrl ? { mcpUrl } : {}) }, this.dir);
     } catch (e) {
       this.log("Remote access · can't write connector-status.json: " + (e as Error).message);
     }

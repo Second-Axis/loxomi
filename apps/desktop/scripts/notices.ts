@@ -1,12 +1,14 @@
-// Third-party notices for the web app LM.app ships (apps/factory-ui as a Next standalone server).
+// Third-party notices for what LM.app and the npm package (apps/npm) ship: the web app (apps/factory-ui as a Next standalone server) and
+// the built-in LM's packages (bundle-lm.ts). Bun's own notices are in licenses/bun-<version>.txt.
 //
 // Next's file tracing copies only the files the server loads, so the packages in the standalone
 // node_modules have lost their LICENSE files. Their texts come from the same packages in the full
-// install the web app was built from. The notices cover three groups:
+// install the web app was built from. The notices cover four groups:
 //   1. packages in the standalone server's node_modules;
 //   2. packages Next.js vendors in next/dist/compiled whose folders ship there;
 //   3. packages compiled into the web app's bundles (.next): the web app's runtime dependencies and
-//      theirs, Next.js's own excepted.
+//      theirs, Next.js's own excepted;
+//   4. packages in the built-in LM's node_modules, which keep their license files.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
@@ -139,8 +141,22 @@ const byName = (a: Pkg, b: Pkg) => a.name.localeCompare(b.name) || a.version.loc
 
 export type Notices = { text: string; shipped: Pkg[]; vendored: Pkg[]; bundled: Pkg[]; missingText: string[] };
 
-/** The notices for a standalone web app in `webDir`, built from the full app install in `appDir`. */
-export function thirdPartyNotices(webDir: string, appDir: string): Notices {
+const INTRO = {
+  app: { name: "LM.app", web: "app/web", lm: "lm", rest: (host: boolean) => [
+    "Electron's license is in LICENSE.electron.txt and Chromium's notices are in LICENSES.chromium.html,",
+    "both in this folder. LM's own license is in LICENSE.",
+    ...(host ? ["Bun, which runs LM's host, has its notices in LICENSES.bun.txt."] : []),
+  ] },
+  npm: { name: "The npm package loxomi", web: "lm/web", lm: "lm", rest: () => [
+    "The remote access page has its own list in lm/packages/remote/prebuilt/THIRD_PARTY_NOTICES.txt, and code",
+    "copied into LM's sources is in lm/THIRD_PARTY_NOTICES.md. LM's own license is in LICENSE.",
+    "Bun, which runs LM, is not in this package. npm installs it from its own package, @oven/bun-darwin-aarch64.",
+  ] },
+};
+
+/** The notices for a standalone web app in `webDir`, built from the full app install in `appDir`, and for the
+ *  built-in LM's packages in `host`. */
+export function thirdPartyNotices(webDir: string, appDir: string, host: Pkg[] = [], product: keyof typeof INTRO = "app"): Notices {
   const missing: string[] = [];
   const fromSource = (rel: string, shippedDir: string) => {
     const p = readPkg(join(appDir, rel)) ?? readPkg(shippedDir);
@@ -174,9 +190,8 @@ export function thirdPartyNotices(webDir: string, appDir: string): Notices {
   const text = [
     "LM third-party notices",
     "",
-    "LM.app includes the open source software listed below, with the license text each package ships.",
-    "Electron's license is in LICENSE.electron.txt and Chromium's notices are in LICENSES.chromium.html,",
-    "both in this folder. LM's own license is in LICENSE.",
+    `${INTRO[product].name} includes the open source software listed below, with the license text each package ships.`,
+    ...INTRO[product].rest(host.length > 0),
     "",
     ...(caniuse ? [
       "==== Attribution: caniuse-lite",
@@ -188,9 +203,10 @@ export function thirdPartyNotices(webDir: string, appDir: string): Notices {
       "only the files the web app's server loads are included. The full license text follows below.",
       "",
     ] : []),
-    section("Packages in the web app's server (app/web/node_modules)", shipped, "server"),
-    section("Packages Next.js includes in its own package (app/web/node_modules/next/dist/compiled)", vendored, "next/dist/compiled"),
-    section("Packages compiled into the web app (app/web/.next)", bundled, "bundled"),
+    section(`Packages in the web app's server (${INTRO[product].web}/node_modules)`, shipped, "server"),
+    section(`Packages Next.js includes in its own package (${INTRO[product].web}/node_modules/next/dist/compiled)`, vendored, "next/dist/compiled"),
+    section(`Packages compiled into the web app (${INTRO[product].web}/.next)`, bundled, "bundled"),
+    ...(host.length ? [section(`Packages LM's host uses (${INTRO[product].lm}/node_modules)`, host, "host")] : []),
   ].join("\n");
   return { text: text.trimEnd() + "\n", shipped, vendored, bundled, missingText: missing };
 }

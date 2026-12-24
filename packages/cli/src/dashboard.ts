@@ -66,12 +66,17 @@ type AgentRow = {
   description?: string;
   general?: boolean;
   job?: { title: string };
+  /** What people call it, and the job a general worker has or had last. Absent from an older host. */
+  label?: string;
+  jobTitle?: string;
+  jobOpen?: boolean;
 };
 export function roster(rows: AgentRow[], cols = termWidth()) {
+  const called = (r: AgentRow) => safeText(r.label ?? r.name);
   const cap = cols - 4;
   const col = Math.max(
     10,
-    Math.min(26, Math.floor(cap * 0.4), Math.max(...rows.map((r) => width(r.name)), 5) + 3),
+    Math.min(26, Math.floor(cap * 0.4), Math.max(...rows.map((r) => width(called(r))), 5) + 3),
   );
   const working = rows.filter((r) => r.running).length;
   const lines = [
@@ -90,11 +95,11 @@ export function roster(rows: AgentRow[], cols = termWidth()) {
     ].filter(Boolean);
     const line =
       paint(a.running ? "◉ " : a.paused ? "◌ " : "● ", a.running ? c.teal : a.paused ? c.gold : c.green) +
-      title(pad(a.name, col)) +
+      title(pad(called(a), col)) +
       pad(status, 10) +
       muted(mode);
     lines.push("  " + truncateVisible(line, cap));
-    const job = a.job?.title ?? (a.general ? a.description : "");
+    const job = a.jobTitle ? (a.jobOpen ? "on: " : "last: ") + a.jobTitle : a.job?.title ?? (a.general && !a.label ? a.description : "");
     if (job) lines.push("    " + truncateVisible(muted(safeText(job)), cap - 2));
     if (stats.length) lines.push("    " + paint(stats.join("   "), c.gold));
   }
@@ -138,7 +143,9 @@ export function help(cli = CLI) {
       "Factory",
       ["lm factory init", "Set up this workspace and choose agent models"],
       ["lm agents start", "Start a local agent host"],
-      ["lm web status|start|stop|restart [--json]", " This project's Factory UI, run by the LM host"],
+      ["lm web open [--print] [--json]", " LM's page in your browser, signed in as you"],
+      ["lm web status|start|stop|restart|sign-out [--json]", " This project's Factory UI, run by the LM host"],
+      ["lm remote local start|stop|status", " Remote access from this machine, behind your own https address"],
       ["lm agents list", "See agents and wake modes"],
       ["lm attach orchestrator", "Join the orchestrator"],
       ["lm agents --help", "Manage roles and schedules"],

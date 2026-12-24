@@ -93,3 +93,53 @@ test.skipIf(process.platform !== "darwin")("macOS allows local Git commits while
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Task 504: LM's own hosts and pages are closed to an agent's shell. The dev servers its job starts are not.
+test.skipIf(process.platform !== "darwin")("macOS closes LM's ports to a shell, however the address is written, and leaves its own servers open", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ports-"));
+  const answer = { hostname: "127.0.0.1", port: 0, fetch: () => new Response("reached") };
+  const lm = Bun.serve(answer), other = Bun.serve(answer);
+  // A port that nothing listens on yet: a host that starts after the shell did.
+  const later = Bun.serve(answer), laterPort = later.port!;
+  later.stop(true);
+  let started: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    const access = { owner: "user", restrictions: () => [], git: async () => undefined, worktreeState: async () => ({}), closedPorts: () => [lm.port!, laterPort, 0, -1, 1.5, 70000] } as unknown as Parameters<typeof localSandbox>[2];
+    const ws = new LocalWorkspace(root, "test", localSandbox("workspace-write", [], access, "development"));
+    const run = async (cmd: string) => { const r = await ws.exec(cmd, { timeoutMs: 15_000 }); return { code: r.code, out: (r.stdout + r.stderr).trim() }; };
+    const get = (host: string, port: number) => `curl -s -m 3 http://${host}:${port}/`;
+    expect(await run(get("127.0.0.1", other.port!))).toEqual({ code: 0, out: "reached" });
+    for (const host of ["127.0.0.1", "localhost", "0.0.0.0", "127.1", "2130706433", "[::ffff:127.0.0.1]"])
+      expect([host, (await run(get(host, lm.port!))).out]).toEqual([host, ""]);
+    writeFileSync(join(root, "p.py"), `import socket\ntry:\n socket.create_connection(("127.0.0.1", ${lm.port}), 3); print("reached")\nexcept OSError as e: print(e.errno)\n`);
+    writeFileSync(join(root, "p.mjs"), `fetch("http://127.0.0.1:${lm.port}/").then(async r => console.log(await r.text()), () => console.log("refused"));`);
+    expect((await run("python3 p.py")).out).toBe("1"); // EPERM, not a refused connection
+    expect((await run("node p.mjs")).out).toBe("refused");
+    expect((await run("bun p.mjs")).out).toBe("refused");
+    // The shell waits while the host comes up, then tries it.
+    const waiting = run(`sleep 2; ${get("127.0.0.1", laterPort)}; ${get("127.0.0.1", other.port!)}`);
+    started = Bun.serve({ ...answer, port: laterPort });
+    expect((await waiting).out).toBe("reached");
+    // Its own dev server, on a port of its choice.
+    writeFileSync(join(root, "own.mjs"), `const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("mine") }); console.log(await (await fetch(s.url)).text()); s.stop(true);`);
+    expect((await run("bun own.mjs")).out).toBe("mine");
+  } finally {
+    for (const server of [lm, other, started]) server?.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+// Task 504, requirement 8. The process outside is one that this test started.
+test.skipIf(process.platform !== "darwin")("a command stops what it started itself, and nothing outside its sandbox", async () => {
+  const root = mkdtempSync(join(tmpdir(), "signal-")), outside = Bun.spawn(["/bin/sleep", "60"], { stdin: "ignore" });
+  try {
+    const ws = new LocalWorkspace(root, "test", localSandbox("workspace-write"));
+    const run = async (cmd: string) => { const r = await ws.exec(cmd, { timeoutMs: 15_000 }); return (r.stdout + r.stderr).trim(); };
+    expect(await run("sleep 50 & kill $!; wait $! 2>/dev/null; echo $?")).toBe("143");
+    // A grandchild, as when a script starts a server.
+    expect(await run("bash -c 'sleep 50 >/dev/null 2>&1 & echo $!' > pid; kill $(cat pid) && echo stopped")).toBe("stopped");
+    expect(await run(`python3 -c 'import os; os.kill(${outside.pid}, 15)' 2>&1 | tail -1`)).toContain("PermissionError");
+    expect(await run(`kill ${outside.pid}`)).toContain("not permitted");
+    expect(outside.exitCode).toBeNull();
+  } finally { outside.kill(); rmSync(root, { recursive: true, force: true }); }
+}, 30_000);

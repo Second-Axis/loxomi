@@ -138,7 +138,7 @@ test.skipIf(!CONFIG)("an SSH machine works from the Mac's one sign-in past sever
   expect(calls.every((c) => c.ok)).toBe(true);
   expect([...new Set(calls.map((c) => c.email))].sort()).toEqual(["personal@example.com", "work@example.com"]);
   expect(calls.some((c) => c.refreshTokenInEnv)).toBe(false);
-  expect([...new Set(calls.map((c) => JSON.stringify(c.env)))]).toEqual([JSON.stringify(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN"])]);
+  expect([...new Set(calls.map((c) => JSON.stringify(c.env)))]).toEqual([JSON.stringify(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"])]);
   const stats = fake.stats;
   proof("token endpoint", stats);
   expect(stats.reuseRevokes).toBe(0);

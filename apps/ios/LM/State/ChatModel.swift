@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// One conversation: its live events (replayed from the last seen event on every reconnect),
 /// pending sends, questions and approvals waiting in it.
@@ -20,10 +21,17 @@ final class ChatModel {
     var notice: String?
     var stopping = false
     var acting = Set<String>()
+    /// The images in the composer. They stay when the chat is left and opened again.
+    let draft = ImageDraft()
 
     struct Pending: Identifiable, Hashable {
         var id: String   // request key
         var text: String
+        /// Kept until the message arrives, so a retry sends the same bytes under the same key.
+        var images: [OutgoingImage] = []
+        var previews: [UIImage?] = []
+        /// How much of the images is uploaded, 0 to 1.
+        var uploaded: Double?
         var failed: String?
         /// The host took it and it waits for the agent (a steer into a running turn waits for a tool boundary).
         var accepted = false
@@ -35,6 +43,7 @@ final class ChatModel {
     private var admission: Admission
     private var stream: Task<Void, Never>?
     private var poller: Task<Void, Never>?
+    private var screens = 0
 
     init(ref: ProjectRef, session: String, client: LMClient) {
         self.ref = ref
@@ -43,7 +52,19 @@ final class ChatModel {
         admission = Admission(session: session)
     }
 
-    func start() {
+    /// Follows the chat for as long as the screen's own task runs. SwiftUI can take a screen away after the one that
+    /// replaces it has begun, so the last one stops it, not whichever goes.
+    func follow() async {
+        screens += 1
+        defer {
+            screens -= 1
+            if screens == 0 { stop() }
+        }
+        start()
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
+
+    private func start() {
         if stream == nil { stream = Task { [weak self] in await self?.run() } }
         if poller == nil {
             poller = Task { [weak self] in
@@ -112,7 +133,8 @@ final class ChatModel {
                 delivered.insert(key)
             }
         }
-        if !delivered.isEmpty { pending.removeAll { delivered.contains($0.id) && $0.failed == nil } }
+        // Also one whose answer was lost: the message is there, so nothing is left to retry.
+        if !delivered.isEmpty { pending.removeAll { delivered.contains($0.id) && !$0.dropped } }
         batch.removeAll()
         rows = Timeline.rows(entries)
         activityLine = Timeline.activity(entries)
@@ -131,33 +153,94 @@ final class ChatModel {
         return last.kind == "turn.completed"
     }
 
+    var limits: ImageLimits { detail?.images ?? ImageLimits() }
+
+    /// Why the composer can't send yet, in words, or nil.
+    func hold(_ text: String) -> String? {
+        if draft.isEmpty { return nil }
+        if let problem = draft.problem { return problem }
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let detail, !detail.images.alone else { return nil }
+        return Self.needsText
+    }
+    static let needsText = "Add a few words to send with the images. This version of LM doesn't take images alone."
+
+    /// Whether Send has something to send now.
+    func canSend(_ text: String) -> Bool {
+        if draft.isEmpty { return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return !draft.isLoading && hold(text) == nil && (detail != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// Sends the text with the composer's images.
     func send(_ text: String) async {
+        let images = draft.ready
+        draft.clear()
+        await send(text, images: images.map(\.image), previews: images.map(\.preview))
+    }
+
+    private func send(_ text: String, images: [OutgoingImage], previews: [UIImage?]) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !images.isEmpty else { return }
         let key = RequestKey.make()
-        pending.append(Pending(id: key, text: trimmed))
+        if !images.isEmpty { SentImages.note(key, count: images.count); sent[key] = images.count }
+        pending.append(Pending(id: key, text: trimmed, images: images, previews: previews))
+        await deliver(key)
+    }
+
+    private func change(_ key: String, _ update: (inout Pending) -> Void) {
+        if let i = pending.firstIndex(where: { $0.id == key }) { update(&pending[i]) }
+    }
+
+    private func deliver(_ key: String) async {
+        guard let p = pending.first(where: { $0.id == key }) else { return }
+        change(key) { $0.failed = nil; $0.uploaded = p.images.isEmpty ? nil : 0 }
         do {
-            try await client.send(ref, session: session, text: trimmed, requestKey: key)
-            if let i = pending.firstIndex(where: { $0.id == key }), pending[i].failed == nil { pending[i].accepted = true }
+            try await client.send(ref, session: session, text: p.text, images: p.images, requestKey: key) { [weak self] part in
+                Task { @MainActor in self?.change(key) { if $0.uploaded != nil { $0.uploaded = max($0.uploaded ?? 0, part) } } }
+            }
+            change(key) { if $0.failed == nil { $0.accepted = true }; $0.uploaded = nil }
         } catch {
-            if let i = pending.firstIndex(where: { $0.id == key }) { pending[i].failed = message(error) }
+            // The host's image queue is full for a moment. It took nothing.
+            let busy = (error as? LMError)?.status == 429 && !p.images.isEmpty
+            change(key) { $0.failed = busy ? "Too many images are waiting. Retry in a moment." : message(error); $0.uploaded = nil }
         }
     }
 
     func retry(_ p: Pending) async {
-        guard let i = pending.firstIndex(where: { $0.id == p.id }) else { return }
-        if pending[i].dropped {
+        guard let now = pending.first(where: { $0.id == p.id }), now.failed != nil else { return }
+        if now.dropped {
             // The host settled that key as not delivered; this is a new send.
-            pending.remove(at: i)
-            await send(p.text)
+            discard(now)
+            await send(now.text, images: now.images, previews: now.previews)
             return
         }
         // Same key: if the first try did reach the host, it won't run twice.
-        pending[i].failed = nil
-        do {
-            try await client.send(ref, session: session, text: p.text, requestKey: p.id)
-            if let j = pending.firstIndex(where: { $0.id == p.id }), pending[j].failed == nil { pending[j].accepted = true }
-        } catch { if let j = pending.firstIndex(where: { $0.id == p.id }) { pending[j].failed = message(error) } }
+        await deliver(p.id)
+    }
+
+    // MARK: Images in the history
+
+    /// Pictures already read, for every chat. The system empties it when memory is short.
+    private static let pictures: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 150_000_000
+        return cache
+    }()
+
+    /// What a message shows of its images: the host's list, or one empty entry for each image this phone sent that the host didn't list.
+    func images(of e: Entry) -> [ImageRef] {
+        if !e.images.isEmpty { return e.images }
+        return e.requestKey.flatMap { sent[$0] }.map { Array(repeating: ImageRef(id: nil), count: min($0, 16)) } ?? []
+    }
+    private var sent: [String: Int] = SentImages.counts()
+
+    /// A sent image, or nil when the host doesn't have it.
+    func picture(_ id: String) async throws -> UIImage? {
+        let key = (session + "/" + id) as NSString
+        if let held = Self.pictures.object(forKey: key) { return held }
+        guard let data = try await client.image(ref, session: session, id: id) else { return nil }
+        let image = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
+        if let image { Self.pictures.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * 4)) }
+        return image
     }
 
     func discard(_ p: Pending) { pending.removeAll { $0.id == p.id } }

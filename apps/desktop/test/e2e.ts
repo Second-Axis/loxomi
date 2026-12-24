@@ -87,7 +87,7 @@ try {
     " (footer: " + footer + ")");
 
   // ---------------------------------------------------------------- conversation
-  const box = win.getByPlaceholder(/Message orchestrator/);
+  const box = win.getByPlaceholder(/Message Orchestrator/);
   await box.fill("Read README.md and tell me what this project is.");
   await box.press("Enter");
   await win.waitForSelector("text=Read README.md and tell me what this project is.");
@@ -98,7 +98,7 @@ try {
 
   // ---------------------------------------------------------------- board
   await win.getByRole("button", { name: "Queue" }).click();
-  await win.waitForSelector("text=In progress");
+  await win.getByRole("heading", { name: /^Working/ }).waitFor();
   await win.getByRole("button", { name: "New task" }).click();
   const dialog = win.getByRole("dialog");
   await dialog.waitFor();
@@ -114,7 +114,7 @@ try {
   // ---------------------------------------------------------------- approvals
   // The orchestrator's approvals panel lists live requests; with no model account no agent can raise one.
   const approvals = await win.evaluate(async () => {
-    const r = await fetch("/api/factory", { method: "POST", headers: { "content-type": "application/json", "x-factory": "1" },
+    const r = await fetch("/api/factory", { method: "POST", headers: { "content-type": "application/json", "x-factory": "1", "x-factory-key": localStorage.getItem("lxf_key") ?? "" },
       body: JSON.stringify({ op: "approvals", project: new URLSearchParams(location.search).get("project") }) });
     return { status: r.status, body: await r.json() };
   });

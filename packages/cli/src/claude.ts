@@ -1,14 +1,20 @@
 import { nativeAction } from "./approvalRelay";
-import { mkdtempSync, realpathSync, unlinkSync, rmdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, rmdirSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { EffortUnsupported, workdirOf, type Account, type Adapter, type Attempt, type Limits, type Outcome, type Workdir } from "@secondaxis/core";
 import { claudeUserContent, contextWindowFor } from "@secondaxis/providers";
 import { Accounts, childEnv, PLAYWRIGHT_HEADED } from "./accounts";
+import { memberClaude } from "./memberClaude";
+import { shellCommandName } from "./shellCommandName";
+import { shellGuard } from "./shellGuard";
+import { AGENT_MARK } from "./underAgent";
 import { isSigninAccountName } from "./claudeSignin/contract";
-import { doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, scrub, transport, type CredentialSource } from "./protocol";
+import { doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, LOGIN_FD, notTheirs, scrub, transport, type CredentialSource } from "./protocol";
 
 const toolTimeoutMs = 10 * 60_000;
+/** LM answers a call that takes too long a little before Claude Code gives up on it, so the model reads why. */
+const answerWithinMs = toolTimeoutMs - 15_000;
 
 const FILE_STEPS: Record<string, string> = { Read: "Read", Edit: "Edit", MultiEdit: "Edit", NotebookEdit: "Edit", Write: "Write" };
 const DESCRIBED = new Set(["Bash", "Agent", "Task", "Monitor"]);
@@ -23,7 +29,7 @@ export function nativeStep(tool: string, input: unknown): string {
 
 // The child gets a fresh, private, turn-scoped MCP endpoint. All mutations go
 // back through the same contracts, broker, ledger and workspace as local chat.
-export function bridge(turn: Attempt, token: string) {
+export function bridge(turn: Attempt, token: string, limits = { answerMs: answerWithinMs, pulseMs: 12_000 }) {
   const bearer = crypto.randomUUID();
   const active = new Map<string | number, AbortController>();
   const server = Bun.serve({
@@ -58,12 +64,10 @@ export function bridge(turn: Attempt, token: string) {
         if (active.has(id)) return new Response(null, { status: 409 });
         const controller = new AbortController();
         active.set(id, controller);
-        const signal = AbortSignal.any([
-          req.signal,
-          turn.signal,
-          controller.signal,
-          AbortSignal.timeout(toolTimeoutMs),
-        ]);
+        // gone: nobody reads the answer any more. A call that only took too long still gets one.
+        const gone = AbortSignal.any([req.signal, turn.signal, controller.signal]);
+        const signal = AbortSignal.any([gone, AbortSignal.timeout(limits.answerMs)]);
+        const progress = (params._meta as { progressToken?: string | number } | undefined)?.progressToken;
         const run = async () => {
           try {
             const text = await turn.call(
@@ -83,17 +87,21 @@ export function bridge(turn: Attempt, token: string) {
         const encoder = new TextEncoder();
         const stream = new ReadableStream<Uint8Array>({
           start(out) {
-            const pulse = () => out.enqueue(encoder.encode(": waiting for tool\n\n"));
+            // Claude Code gives up on a call after 5 minutes without progress. A comment alone is none.
+            let pulses = 0;
+            const pulse = () => out.enqueue(encoder.encode(progress === undefined || !pulses++ ? ": waiting for tool\n\n"
+              : "event: message\ndata: " + JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress",
+                params: { progressToken: progress, progress: pulses, message: "Still running" } }) + "\n\n"));
             pulse();
-            const timer = setInterval(pulse, 12_000);
+            const timer = setInterval(pulse, limits.pulseMs);
             const stop = () => clearInterval(timer);
-            if (signal.aborted) stop();
-            else signal.addEventListener("abort", stop, { once: true });
+            if (gone.aborted) stop();
+            else gone.addEventListener("abort", stop, { once: true });
             void run()
               .then((result) => {
                 stop();
-                signal.removeEventListener("abort", stop);
-                if (!signal.aborted)
+                gone.removeEventListener("abort", stop);
+                if (!gone.aborted)
                   out.enqueue(
                     encoder.encode(
                       "event: message\ndata: " + JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n\n",
@@ -175,29 +183,46 @@ export function claudeEventQuota(m: { type?: unknown; rate_limit_info?: unknown 
   if (m.type !== "rate_limit_event" || !m.rate_limit_info || typeof m.rate_limit_info !== "object") return;
   return claudeQuota(m.rate_limit_info as Parameters<typeof claudeQuota>[0]);
 }
-/** The one credential a Claude child receives. A team key is re-checked and
- *  decrypted only now; a revoked, disabled or foreign key returns undefined
- *  so selection moves on or fails closed. Exactly one variable is set. */
-export async function claudeCredential(account: Account, store: Accounts, team?: CredentialSource) {
+/** Claude Code reads the login from an open file (transport()), and only this says which one. */
+const OAUTH = { CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: String(LOGIN_FD) }, API_KEY = { CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: String(LOGIN_FD) };
+/** The one credential a Claude child receives, and the variables that go with it. The credential itself is never among
+ *  them. A team key is re-checked and decrypted only now; a revoked, disabled or foreign key returns undefined
+ *  so selection moves on or fails closed. `apart`: Attempt.apart. */
+export async function claudeCredential(account: Account, store: Accounts, team?: CredentialSource, initiator?: Attempt["initiator"], turn?: Attempt["turn"], apart?: boolean): Promise<{ secret: string; env: Record<string, string> } | undefined> {
+  if (notTheirs(account, team, initiator)) return;
+  // Shared by its holder, for someone else's turn (task 455). The config directory is that person's own for this account:
+  // Claude Code puts the signed-in email from the usual one in the prompt. The check and the record come last.
+  if (account.lent) {
+    const lent = await team?.lend?.(account, initiator, turn), token = lent?.token;
+    if (!lent || !token) return;
+    return { secret: token, env: { ...OAUTH, CLAUDE_CONFIG_DIR: lent.home, ENABLE_CLAUDEAI_MCP_SERVERS: "false" } };
+  }
+  // On the owner's own account, someone else's work gets a config directory of its own too: the usual one holds the
+  // owner's email, settings and memory.
+  const own = () => (apart ? { CLAUDE_CONFIG_DIR: store.apart(account.name), ENABLE_CLAUDEAI_MCP_SERVERS: "false" } : {});
   if (isTeamAccount(account)) {
     const found = await team?.secret(account).catch(() => undefined);
     if (!found || found.kind !== "anthropic-api-key") return;
-    return { secret: found.value, env: { ANTHROPIC_API_KEY: found.value } as Record<string, string> };
+    return { secret: found.value, env: { ...API_KEY, ...own() } };
   }
-  if (isSubscriptionAccount(account)) return;
+  // A teammate's own Claude sign-in (task 453), checked now against the person this attempt is billed to. Its config
+  // directory is its own, so Claude Code never reads the owner's settings, history or login (~/.claude and its Keychain item).
+  if (isSubscriptionAccount(account)) {
+    const c = await team?.subscriptionClaude?.(account, initiator);
+    return c ? { secret: c.token, env: { ...OAUTH, CLAUDE_CONFIG_DIR: c.home } } : undefined;
+  }
+  const secret = await ownerToken(account, store);
+  return secret ? { secret, env: { ...OAUTH, ...own() } } : undefined;
+}
+async function ownerToken(account: Account, store: Accounts): Promise<string | undefined> {
   // A Claude sign-in (task 38): only a fresh access token, never the refresh token. On this Mac the
   // broker refreshes first when due; on an SSH machine it is the token this Mac delivered.
-  if (isSigninAccountName(account.name)) {
-    const c = await store.signins.credential(account.name);
-    return c ? { secret: c.token, env: { CLAUDE_CODE_OAUTH_TOKEN: c.token } as Record<string, string> } : undefined;
-  }
-  let secret: string;
-  try { secret = await store.token(account.name); } catch (error) {
+  if (isSigninAccountName(account.name)) return (await store.signins.credential(account.name))?.token;
+  try { return await store.token(account.name); } catch (error) {
     // Deleted in Settings after selection picked it (task 343): move on to the next account.
     if (!store.has(account.name)) return;
     throw error;
   }
-  return { secret, env: { CLAUDE_CODE_OAUTH_TOKEN: secret } as Record<string, string> };
 }
 // The canonical Claude Code version probe (#656). #727 reuses it instead of its own copy.
 const versions = new Map<string, number[] | null>();
@@ -229,14 +254,19 @@ export const SYNTHETIC_SINCE = [2, 1, 223];
  *  documented way for text the user did not write: isSynthetic true, origin
  *  unset, client_composed true (Agent SDK reference, SDKUserMessage and
  *  SDKMessageOrigin "unclassified"). An older or unknown version gets the plain
- *  reference text. Every other prompt is unchanged. */
-export function claudeInput(turn: Pick<Attempt, "prompt" | "images" | "resume" | "wake">, version: number[] | null, uuid?: string) {
+ *  reference text.
+ *  Claude Code reads the files that a prompt names with @, but only in the last text block, and never in a synthetic
+ *  message. So what the person didn't write themselves (Attempt.prelude) goes in a block before that one. */
+export function claudeInput(turn: Pick<Attempt, "prompt" | "prelude" | "images" | "resume" | "wake">, version: number[] | null, uuid?: string) {
   const synthetic = !!turn.wake && !!version && atLeast(version, SYNTHETIC_SINCE);
+  const before = synthetic ? 0 : turn.prelude ?? 0, message = turn.prompt.slice(before) || "(End of message.)";
+  const content = before ? [{ type: "text" as const, text: turn.prompt.slice(0, before) }, ...claudeUserContent(message, turn.images)]
+    : turn.images?.length ? claudeUserContent(turn.prompt, turn.images) : turn.prompt;
   return {
     channel: turn.wake ? (synthetic ? "synthetic" as const : "text" as const) : undefined,
     message: {
       type: "user" as const,
-      message: { role: "user" as const, content: turn.images?.length ? claudeUserContent(turn.prompt, turn.images) : turn.prompt },
+      message: { role: "user" as const, content },
       parent_tool_use_id: null,
       session_id: turn.resume ?? "",
       ...(uuid ? { uuid } : {}),
@@ -264,12 +294,37 @@ export function claudeEffortRefusal(effort: string, model: string | undefined, v
     return "unsupported: Ultra Code needs Claude Code 2.1.203 or later (installed: " + (version ? version.join(".") : "unknown") + ")";
   return undefined;
 }
+/** Where Claude Code notes that it read the message with this id: in the transcript of its session. */
+const receiptFor = (id: string, session: string, env: Record<string, string | undefined>) =>
+  JSON.stringify({ id, session, dir: env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude") });
+/** Whether Claude Code read the message of this receipt. A CLI whose host was killed still reads what it was given (task 729).
+ *  Its own note that a message waits is not a read. */
+export function claudeRead(receipt: string): boolean {
+  const { id, session, dir } = JSON.parse(receipt) as { id: string; session: string; dir: string };
+  let projects: string[] = [];
+  try { projects = readdirSync(join(dir, "projects")); } catch { /* It never kept a session here. */ }
+  for (const project of projects) {
+    let log: Buffer;
+    try { log = readFileSync(join(dir, "projects", project, session + ".jsonl")); } catch { continue; }
+    for (let at = log.indexOf(id); at >= 0; at = log.indexOf(id, at + id.length)) {
+      const end = log.indexOf(10, at);
+      try {
+        const line = JSON.parse(log.subarray(log.lastIndexOf(10, at) + 1, end < 0 ? log.length : end).toString()) as { type?: string; operation?: string };
+        if (line.type !== "queue-operation" || line.operation !== "enqueue") return true;
+      } catch { /* A line that was cut off. */ }
+    }
+  }
+  return false;
+}
 /** How long to wait for a turn Claude Code starts itself after background work ends. */
 const FOLLOW_UP_MS = 2_000;
 /** The same, when that work only ends after the answer. */
 const ENDED_MS = 5_000;
 /** How long to wait for Claude Code to start on a message it received as its turn ended. */
 const MESSAGE_MS = 15_000;
+/** Whether an event shows Claude Code taking up the message with this id. */
+const tookUp = (m: any, uuid: string) => (m.type === "command_lifecycle" && m.state === "started" && m.command_uuid === uuid) ||
+  (Array.isArray(m.user_message_uuids) && m.user_message_uuids.includes(uuid));
 /** Whether an event shows Claude Code working on a turn. It also reports on finished ones, for example that a message is done. */
 const working = (m: any) => m.type === "assistant" || m.type === "user" || m.type === "control_request" ||
   (m.type === "system" && m.subtype === "init") || (m.type === "command_lifecycle" && m.state === "started");
@@ -301,6 +356,7 @@ export class Claude implements Adapter {
     private binary = "claude",
     private model?: string,
     private team?: CredentialSource,
+    private member = memberClaude,
   ) {}
   async run(turn: Attempt): Promise<{ outcome: Outcome; session?: string }> {
     if (turn.effort) {
@@ -311,7 +367,10 @@ export class Claude implements Adapter {
         throw new EffortUnsupported(refusal.replace(/^unsupported: /, "") + ". Your effort choice is unchanged; pick another level or model.");
       }
     }
-    const auth = await claudeCredential(turn.account, this.store, this.team);
+    // The CLI's own tools read the owner's files and settings, so a shared account and someone else's work never run with them.
+    const apart = !!turn.apart || !!turn.account.lent;
+    const auth = apart && turn.nativeTools ? undefined
+      : await claudeCredential(turn.account, this.store, this.team, turn.initiator, turn.turn, apart);
     if (!auth) return { outcome: "auth" };
     const { secret, env: credential } = auth;
     const mcp = bridge(turn, secret);
@@ -319,11 +378,17 @@ export class Claude implements Adapter {
       ...childEnv(),
       ...credential,
       ...playwrightEnv(),
+      [AGENT_MARK]: "1",
+      ...shellGuard(turn, this.store.root),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       MCP_TOOL_TIMEOUT: String(toolTimeoutMs),
+      // No file that a message names, also where there is no sandbox. Its temporary files go where it may read them.
+      ...(apart ? { CLAUDE_CODE_DISABLE_ATTACHMENTS: "1", CLAUDE_CODE_TMPDIR: credential.CLAUDE_CONFIG_DIR!, TMPDIR: credential.CLAUDE_CONFIG_DIR! } : {}),
     };
+    const command = apart ? this.member(this.binary, { config: credential.CLAUDE_CONFIG_DIR!, mcp: mcp.path, cwd: turn.cwd, root: this.store.root })
+      : isSubscriptionAccount(turn.account) ? this.member(this.binary) : [this.binary];
     const args = [
-      this.binary,
+      ...command,
       "-p",
       "--verbose",
       "--input-format",
@@ -363,7 +428,11 @@ export class Claude implements Adapter {
         notified = false,
         settled = false,
         grace = FOLLOW_UP_MS;
-      const io = transport(args, env, turn, () => mcp.busy() || nativeCalls.size > 0 || background > 0);
+      // Resuming a session whose background work was cut off, as by a host restart, makes Claude Code
+      // first take a turn for its own notice about that. Its result is not the answer to this message.
+      const asked = crypto.randomUUID();
+      let begun = false;
+      const io = transport(args, env, turn, () => mcp.busy() || nativeCalls.size > 0 || background > 0, secret);
       let session = turn.resume,
         latest = "",
         failed = "",
@@ -387,13 +456,14 @@ export class Claude implements Adapter {
         if (!batch) return;
         const uuid = crypto.randomUUID();
         try {
-          io.send(claudeInput({ prompt: batch.text, resume: session, ...(batch.wake ? { wake: true } : {}) },
+          batch.offer?.(receiptFor(uuid, session, env));
+          io.send(claudeInput({ prompt: batch.text, resume: session, ...(batch.prelude ? { prelude: batch.prelude } : {}), ...(batch.wake ? { wake: true } : {}) },
             batch.wake ? claudeCodeVersion(this.binary) : null, uuid).message);
           steering = { uuid, accept: batch.accept };
         } catch { /* a closing process must not throw into another agent's send */ }
       };
       try {
-        const input = claudeInput(turn, turn.wake ? claudeCodeVersion(this.binary) : null);
+        const input = claudeInput(turn, turn.wake ? claudeCodeVersion(this.binary) : null, asked);
         if (input.channel) turn.inputChannel?.(input.channel);
         io.send(input.message);
         const stream = io.messages();
@@ -405,6 +475,7 @@ export class Claude implements Adapter {
           if (!got || got.done) break;
           const m = got.value;
           if (working(m)) settled = false;
+          if (tookUp(m, asked)) begun = true;
           if (turn.signal.aborted) return { outcome: "aborted", ...(session ? { session } : {}) };
           if (steering && ((m.type === "user" && m.isReplay && m.uuid === steering.uuid) ||
             (m.type === "command_lifecycle" && m.state === "started" && m.command_uuid === steering.uuid))) {
@@ -414,10 +485,15 @@ export class Claude implements Adapter {
           } else if (turn.nativeTools && m.type === "control_request" && m.request?.subtype === "can_use_tool") {
             const input = m.request.input ?? {};
             const tool = "claude." + m.request.tool_name;
-            const ok = await turn.nativeTools.confirm(tool, nativeAction(tool, input, turn.cwd, text => scrub(text, secret)));
+            let message = "Owner declined.";
+            // cwd follows the session into a worktree, so the owner sees where a command really runs. A command's
+            // description is the model's own words: another wording is still the same command.
+            const { description: _, ...exact } = input as Record<string, unknown>;
+            const ok = await turn.nativeTools.confirm(tool, nativeAction(tool, input, cwd, text => scrub(text, secret)),
+              { exact: { input: m.request.tool_name === "Bash" ? exact : input, cwd }, waiting: note => { message = note; } });
             if (!turn.signal.aborted) io.send({ type: "control_response", response: {
               subtype: "success", request_id: m.request_id,
-              response: ok ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "Owner declined." },
+              response: ok ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message },
             } });
           } else if (turn.nativeTools && m.type === "control_request") {
             io.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "Unsupported control request" } });
@@ -446,6 +522,7 @@ export class Claude implements Adapter {
               waiting = undefined;
             }
             turn.model?.(m.model ?? "default", "selected");
+            if (session) turn.nativeSession?.(session);
             if (turn.onSteering && !unsubscribe) {
               unsubscribe = turn.onSteering(steer);
               steer(); // Catch arrivals during startup.
@@ -489,7 +566,8 @@ export class Claude implements Adapter {
                 // A subagent's cd stays its own, and its calls are delegated help, so only the main agent's count.
                 const worked = !m.parent_tool_use_id && turn.nativeTools.workdir ? workdirOf(String(block.name), block.input, cwd) : undefined;
                 if (worked) workdirs.set(block.id, worked);
-                turn.nativeTools.trace(block.id, name, "started", scrub(nativeStep(String(block.name), block.input), secret));
+                turn.nativeTools.trace(block.id, name, "started", scrub(nativeStep(String(block.name), block.input), secret),
+                  block.name === "Bash" ? shellCommandName(block.input?.command) : undefined);
               }
               if (block.type !== "text" || m.parent_tool_use_id) continue;
               if (m.error) {
@@ -528,6 +606,11 @@ export class Claude implements Adapter {
             }
             const text = scrub(m.result ?? "", secret);
             if (text && text !== latest) turn.text(text);
+            if (!begun && m.origin?.kind === "task-notification") {
+              settled = true;
+              grace = MESSAGE_MS;
+              continue;
+            }
             if (background) {
               // Nothing left to do but wait for its own background work.
               if (!waiting) turn.nativeTools?.trace(waiting = crypto.randomUUID(), "claude.background", "started");

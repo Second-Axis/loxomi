@@ -64,7 +64,10 @@ function mac(o: { env?: Record<string, string>; codexLogin?: boolean; route?: Ro
   const host = () => {
     const store = accounts();
     const personal = new Subscriptions(store, !!o.codexLogin);
-    const codex: LoginClient = { async start() { throw new Error("unused"); }, async probe() { return { type: "chatgpt", windows: [] }; } };
+    // Connect in Settings: the device sign-in finishes at once.
+    const codex: LoginClient = {
+      async start() { return { verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-EFGH", done: Promise.resolve(true) }; },
+      async probe() { return { type: "chatgpt", email: "owner@example.test", models: ["gpt-x"], windows: [] }; } };
     const signins = store.signins.store!;
     const team = new TeamStore(temp("team"), FACTORY, owner, { keys: memoryKeys(), codex,
       host: new HostAccountsSource(store, personal, codex, { cwd, env, nodeEnv: "development", claudeLogin: async () => false, ...(o.route ? { route: o.route } : {}) }),
@@ -336,4 +339,26 @@ test("lastRunnable marks the only account agents can run on, whatever its type, 
   const o = only.host();
   expect((await o.del((await o.row("work"))!.id)).status).toBe(200);
   expect(await o.picks()).toEqual([]);
+});
+
+test("lastRunnable counts a Codex account the owner connected in Settings, and the setup task's check sees it (task 361)", async () => {
+  const m = mac();
+  await claude(m, "work", "A");
+  const h = m.host();
+  const last = async () => (await h.rows()).filter((a) => a.lastRunnable).map((a) => a.label);
+  expect(await last()).toEqual(["work"]);
+  const login = await h.team.startLogin(owner, FACTORY, { provider: "codex", label: "mine" });
+  for (let i = 0; i < 100 && h.team.loginStatus(owner, FACTORY, login.id).status === "pending"; i++) await Bun.sleep(5);
+  const id = h.team.loginStatus(owner, FACTORY, login.id).subscription!.id, name = "sub-" + id.slice(3);
+  // Two accounts now, so neither is the last.
+  expect(await last()).toEqual([]);
+  expect(await h.picks()).toEqual(["work", name]);
+  const seen = (route: Routing) => runnableAccounts(m.accounts(), route, false, h.team.subscriptionAccounts(owner)).then((a) => a.map((x) => x.name));
+  expect(await seen(ROUTE)).toEqual(["work", name]);
+  expect(await seen({ preferred: "claude", only: "claude" })).toEqual(["work"]);
+  // The host's own account goes: the connected one is the last, and says so.
+  expect((await h.del((await h.row("work"))!.id)).status).toBe(200);
+  expect(await last()).toEqual(["mine"]);
+  expect((await h.del(id)).status).toBe(200);
+  expect(await h.picks()).toEqual([]);
 });

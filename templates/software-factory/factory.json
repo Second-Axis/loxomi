@@ -17,13 +17,13 @@
     "watcher": {
       "execution": "watch",
       "effort": "high",
-      "purpose": "Check one thing on a schedule and report real problems. Takes no other work.",
+      "purpose": "Check one thing on a schedule and report real problems. Is given no other jobs.",
       "skills": []
     },
     "setup": {
       "execution": "staff",
       "effort": "max",
-      "purpose": "Decide which standing agents this project needs, create them and keep the team useful. Takes no other work.",
+      "purpose": "Decide which standing agents this project needs, create them and keep the team useful. Is given no other jobs.",
       "skills": []
     }
   }

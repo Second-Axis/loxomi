@@ -1,6 +1,6 @@
 // Home-machine helpers for the connector.
 import { constants, readFileSync, statSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { validLoopback } from "./settings";
@@ -23,4 +23,11 @@ export async function baseFor(workspace: string, root = join(homedir(), ".loxomi
     if (!st.isFile() || st.uid !== process.getuid?.() || (st.mode & 0o077) !== 0 || st.size > 1_048_576) throw new Error("bad registration");
     return validLoopback((JSON.parse(await f.readFile("utf8")) as { base?: unknown }).base);
   } finally { await f.close(); }
+}
+
+/** The project whose workspace id starts with these 16 characters, among those LM runs on this machine now. */
+export async function workspaceStarting(start: string, root = join(homedir(), ".loxomi", "servers")): Promise<string | null> {
+  if (!/^[0-9a-f]{16}$/.test(start)) return null;
+  const found = (await readdir(root).catch(() => [])).flatMap(f => /^([0-9a-f]{64})\.json$/.exec(f)?.[1] ?? []).filter(id => id.startsWith(start));
+  return found.length === 1 ? found[0]! : null;
 }

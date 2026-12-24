@@ -9,6 +9,7 @@
 //
 // Pure: asking a question never leases a workspace.
 
+import { inPrompt, personName } from "../factory/people";
 import type { Principal } from "../types";
 import type { ToolDef } from "./tools";
 
@@ -31,6 +32,9 @@ export interface AskOpts {
   roster?: () => Principal[];
   /** Only a turn that a person started may ask. An agent working on a job decides itself. */
   chatOnly?: boolean;
+  /** Passes the question on when an agent outside LM started this turn (task 884). It returns what the asking agent
+   *  reads, without waiting for the answer. Undefined: the question is for a person here. */
+  outside?: (question: string, author: Principal) => string | undefined;
 }
 
 export function askUserTool(opts: AskOpts): ToolDef {
@@ -65,8 +69,11 @@ export function askUserTool(opts: AskOpts): ToolDef {
     capability: () => null,
     run: async (input, ctx) => {
       const { question, of, options } = input as AskRequest;
+      const choices = Array.isArray(options) && options.length ? "\nPossible answers: " + options.join(" · ") : "";
+      const passed = typeof question === "string" && question.trim() ? opts.outside?.(question.trim() + choices, ctx.author) : undefined;
+      if (passed !== undefined) return passed;
       if (opts.chatOnly && ctx.author.kind !== "user")
-        return "error: nobody is waiting in this turn. Decide yourself within what you may do and record the decision on the task, or mark it blocked with the question for your coordinator.";
+        return "error: nobody is waiting in this turn. Decide yourself within what you may do and record the decision on the task, or mark it blocked with the question for your coordinator. For a step only the owner can allow, use factory_ask_owner.";
       if (typeof question !== "string" || question.trim().length === 0) {
         return "error: question is required";
       }
@@ -81,10 +88,10 @@ export function askUserTool(opts: AskOpts): ToolDef {
       // Case-insensitive, because the model addresses people the way prose
       // does ("Kabir") while ids are lowercase ("kabir"). Resolve to the
       // canonical id so routing downstream matches the roster exactly.
-      const canonical = of ? known.find((k) => k.toLowerCase() === of.toLowerCase()) : undefined;
+      const canonical = of ? known.find((k) => [k, inPrompt(k), personName(k)].some((name) => name.toLowerCase() === of.toLowerCase())) : undefined;
       if (of && known.length > 0 && canonical === undefined) {
         // Better to say who IS here than to silently ask the wrong person.
-        return `error: nobody called '${of}' is in this session. Present: ${known.join(", ")}`;
+        return `error: nobody called '${of}' is in this session. Present: ${known.map(inPrompt).join(", ")}`;
       }
       const { answer, from } = await opts.ask({
         question: question.trim(),
@@ -93,7 +100,7 @@ export function askUserTool(opts: AskOpts): ToolDef {
       }, ctx.signal);
       // Attribute the answer: in a shared session, who replied is part of the
       // answer, and the model must not assume it was the person it asked.
-      return `${from.kind === "user" ? from.id : "system"} answered: ${answer}`;
+      return `${from.kind === "user" ? inPrompt(from.id) : "system"} answered: ${answer}`;
     },
   };
 }

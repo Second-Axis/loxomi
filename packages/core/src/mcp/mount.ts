@@ -25,7 +25,8 @@ export function mcpCapability(server: string): string {
   return `mcp:${server}`;
 }
 
-function toolDefFor(client: McpConnection, server: string, info: McpToolInfo): ToolDef {
+/** One server tool as a ToolDef, exercising the server's capability. */
+export function mcpToolDef(client: Pick<McpConnection, "callTool">, server: string, info: McpToolInfo, capability = mcpCapability(server)): ToolDef {
   return {
     spec: {
       name: `mcp__${server}__${info.name}`,
@@ -33,7 +34,7 @@ function toolDefFor(client: McpConnection, server: string, info: McpToolInfo): T
       inputSchema: info.inputSchema ?? { type: "object", properties: {} },
     },
     grounded: false, // MCP tools never lease a workspace; the server is its own world
-    capability: () => mcpCapability(server),
+    capability: () => capability,
     run: async (input, ctx) => {
       try {
         return await client.callTool(info.name, input, ctx?.signal);
@@ -62,7 +63,7 @@ export async function mountMcpServers(
         const infos = await client.listTools();
         clients.push(client);
         capabilities.push(mcpCapability(name));
-        for (const info of infos) tools.push(toolDefFor(client, name, info));
+        for (const info of infos) tools.push(mcpToolDef(client, name, info));
       } catch (e) {
         client.close();
         failures.push({ server: name, error: e instanceof Error ? e.message : String(e) });

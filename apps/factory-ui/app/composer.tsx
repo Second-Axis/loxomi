@@ -4,8 +4,8 @@ import { Paper, Textarea } from "@mantine/core";
 import { Button, Picker } from "./ui";
 import { Button as UIButton } from "@/components/ui/button";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowUp, Plus, Paperclip, Square, X } from "lucide-react";
-import { agentTextLimit, agentTextLimitText, type Attachment, type AttachmentCapability, type AutoStep, type FileAttachment, type ModelOption } from "../lib/protocol";
+import { Icon } from "@/components/icons";
+import { agentTextLimit, agentTextLimitText, type Attachment, type AttachmentCapability, type AutoStep, type FileAttachment, imagesNeedText, type ModelOption } from "../lib/protocol";
 import { modelMenu } from "../lib/model-menu";
 import type { Act } from "../lib/client";
 import "./composer.css";
@@ -27,16 +27,17 @@ export function Thumbnails({ items, remove, disabled }:{ items:Item[]; remove:(i
     <img src={item.url} alt="" draggable={false}/>
     <span className="thumbName" title={item.file.name}>{item.file.name}</span>
     <UIButton type="button" variant="ghost" size="icon-xs" className="thumbRemove" aria-label={"Remove " + item.file.name}
-      title={"Remove " + item.file.name} data-remove={item.id} disabled={disabled} onClick={() => remove(item.id)}><X/></UIButton>
+      title={"Remove " + item.file.name} data-remove={item.id} disabled={disabled} onClick={() => remove(item.id)}><Icon name="removeImage"/></UIButton>
   </li>)}</ul>;
 }
 
 // attach: this chat's declared attachment capability (#1607). undefined while the chat's detail is
 // still loading; null when the host declared none, so it takes images only and `files` never goes.
+// member: a teammate's composer (task 317). Text only: no attachments, model, effort or steering, which are the owner's.
 // agent: an agent's main chat. Interim (#1611 r24): there a file-only send needs text until the host
 // declares attachments.fileOnly, since dcd052a's agent inbox refuses an empty task text.
-export default function Composer({ target, act, busy, disabled, owner, canChat, reason, model, models, auto, stop, running, info, attach, agent }: {
-  info?:string;
+export default function Composer({ target, act, busy, disabled, owner, canChat, reason, model, models, auto, stop, running, info, attach, agent, member = false }: {
+  info?:string; member?:boolean;
   target:string; act:Act; busy:boolean; disabled:boolean; owner:boolean; canChat:boolean; reason:string;
   model?:string|null; models?:ModelOption[]; auto?:AutoStep[]; stop:()=>void; running:boolean; attach?:AttachmentCapability|null; agent?:boolean;
 }) {
@@ -90,11 +91,15 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
   const setFiles = (next:DraftFile[]) => { writeDraft(chat, { files:next.map(({ id, file }) => ({ id, file })) }); live.current = next; };
   const sendsFiles = planned.items.some(i => i.kind === "file");
   const needsText = !!agent && attach?.fileOnly !== true;
-  const textNote = needsText && sendsFiles && !draft.trim() ? "Add a message to send files to an agent." : "";
+  // Task 532: images go without text where the host takes them so; an older host gets told why Send is off.
+  const sendsImages = planned.items.some(i => i.kind === "image");
+  const bare = sendsFiles ? !needsText : sendsImages && attach?.imageOnly === true;
+  const textNote = draft.trim() ? "" : needsText && sendsFiles ? "Add a message to send files to an agent."
+    : sendsImages && !sendsFiles && !bare && known ? imagesNeedText : "";
   const lock = disabled || busy || encoding;
   const canAttach = useRef(false);
-  canAttach.current = canChat && !lock;
-  const steer = draft.startsWith("/steer ");
+  canAttach.current = canChat && !lock && !member;
+  const steer = !member && draft.startsWith("/steer ");
   // #2794: an agent's main chat takes at most agentTextLimit characters of what goes out (after "/steer "). Over it,
   // Send stays off and the draft keeps every character (the textarea still allows 100,000, so a paste is never cut);
   // from 90% a count shows, as described text rather than a live region, so typing isn't read out.
@@ -118,7 +123,7 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
   // While a turn runs, the owner's round button is Stop until there is something to send: typed text or an
   // attachment turns it back into Send, and clearing them makes it Stop again. It stays one button in one place.
   const stopping = owner && running && !draft.trim() && !saved.files.length;
-  const sendOff = !canChat || lock || tooLong || (!draft.trim() && (!sendsFiles || needsText));
+  const sendOff = !canChat || lock || tooLong || (!draft.trim() && !bare);
   // This conversation's outgoing messages, kept per session and stream across remounts.
   const queue = queueFor(scope || "unscoped:" + target);
   const pending = useSyncExternalStore(queue.subscribe, queue.snapshot, queue.snapshot);
@@ -211,8 +216,9 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
   async function send() {
     const files = live.current;
     const out = plan(files.map(f => f.file), limits, known);
-    // A message needs text, unless it carries files (#1607: a file-only send has text "").
-    if (lock || !canChat || tooLong || (!draft.trim() && (needsText || !out.items.some(i => i.kind === "file")))) return;
+    // A message needs text, unless it carries files (#1607) or images (task 532): those go with text "".
+    const alone = out.items.some(i => i.kind === "file") ? !needsText : out.items.length > 0 && attach?.imageOnly === true;
+    if (lock || !canChat || tooLong || (!draft.trim() && !alone)) return;
     warn(""); setNotice(""); announce("");
     if (steer && files.length) { warn("Explicit steering accepts text only."); return; }
     if (steer && !draft.slice(7).trim()) { warn("Write the correction after /steer."); return; }
@@ -252,7 +258,7 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
   return <section className="dock" aria-label="Compose message" ref={dock}>
     <PendingList items={pending} target={target} retry={key => queue.retry(key)} resend={key => queue.resend(key)}
       remove={key => queue.remove(key)} cancel={key => void queue.cancel(key)}/>
-    {over && <div className="dropOverlay" aria-hidden="true"><span><Paperclip/>{canChat && !lock
+    {over && !member && <div className="dropOverlay" aria-hidden="true"><span><Icon name="dropFiles"/>{canChat && !lock
       ? limits.files ? "Drop files to attach" : "Drop images to attach"
       : limits.files ? "Files can't be attached right now" : "Images can't be attached right now"}</span>
       {canChat && !lock && hint && <small>{hint}</small>}</div>}
@@ -267,7 +273,7 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
           if (!files.length) return;
           if (suppress) e.preventDefault();
           if (canAttach.current) add(files);
-          else warn(limits.files ? "Files can't be attached right now." : "Images can't be attached right now.");
+          else warn(member ? "Teammates can send text messages here." : limits.files ? "Files can't be attached right now." : "Images can't be attached right now.");
         }}
         onChange={e => edit(e.target.value)} onKeyDown={e => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
@@ -279,15 +285,15 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
           e.currentTarget.value = "";
           if (chosen.length) add(chosen);
         }}/>
-        <UIButton type="button" variant="ghost" size="icon" title={attachLabel} aria-label={attachLabel}
-          disabled={lock || !canChat} className="attach" onClick={() => picker.current?.click()}><Plus/></UIButton>
+        {!member && <><UIButton type="button" variant="ghost" size="icon" title={attachLabel} aria-label={attachLabel}
+          disabled={lock || !canChat} className="attach" onClick={() => picker.current?.click()}><Icon name="attach"/></UIButton>
         <div className="modelControls">
           <Picker label="Model" className="model" side="top" value={model ?? ""}
             disabled={lock || !owner || !model} placeholder="Model unavailable"
             onChange={choice => void act({op:"model", choice})}
             options={modelMenu(model, models, auto)}/>
           <EffortMenu disabled={lock || !owner} act={act}/>
-        </div>
+        </div></>}
         <span className="space"/>
         {/* A send clears the draft, so the button turns into Stop under the pointer: the second click of a
             double-click (detail 2) is ignored there. A keyboard press has detail 0 and always stops. */}
@@ -295,7 +301,7 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
           disabled={stopping ? disabled : sendOff} aria-label={stopping ? "Stop" : action === "Steer" ? "Steer turn" : "Send message"}
           aria-keyshortcuts={stopping ? "Escape" : undefined} title={stopping ? "Stop (Esc)" : action + " (Enter)"}
           onClick={e => { if (!stopping) void send(); else if (e.detail < 2) stop(); }}>
-          {stopping ? <Square/> : <ArrowUp/>}</Button>
+          {stopping ? <Icon name="stop"/> : <Icon name="send"/>}</Button>
       </div>
     </Paper>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announced}</span>

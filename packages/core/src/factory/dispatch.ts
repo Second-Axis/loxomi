@@ -1,4 +1,5 @@
 import { fields, nonempty, slug } from "./definition";
+import { ownerText } from "./ownerMessage";
 
 export interface Assignment {
   title: string;
@@ -11,6 +12,8 @@ export interface Assignment {
   wait?: true;
   model?: string;
   parent?: number;
+  /** What the job is, for the owner. */
+  ownerText?: string;
 }
 
 /** The board shows titles, so an agent names the outcome in a few words. The
@@ -25,10 +28,11 @@ export function outcomeTitle(title: unknown, text?: string): string | undefined 
   return given;
 }
 
-export function parseAssignments(value: unknown): Assignment[] {
+/** resolve: the id a candidate means, which may be given by name. */
+export function parseAssignments(value: unknown, resolve = (candidate: string) => candidate): Assignment[] {
   if (!Array.isArray(value) || !value.length || value.length > 200) throw Error("Expected 1–200 independent assignments");
   return value.map(raw => {
-    const row = fields(raw, ["title", "outcome", "history", "coordination", "verify", "candidates", "wait", "model", "parent"]);
+    const row = fields(raw, ["title", "outcome", "history", "coordination", "verify", "candidates", "wait", "model", "parent", "ownerText"]);
     if (!Array.isArray(row.candidates)) throw Error("Expected a list of eligible workers");
     if (row.wait !== undefined && typeof row.wait !== "boolean") throw Error("wait is true or false");
     if (row.wait && !row.candidates.length) throw Error("A job that waits names the worker it waits for in candidates");
@@ -39,12 +43,14 @@ export function parseAssignments(value: unknown): Assignment[] {
       title, outcome: nonempty(row.outcome, "outcome"), history: nonempty(row.history, "history"),
       coordination: nonempty(row.coordination, "coordination"), verify: nonempty(row.verify, "verify"),
       candidates: [...new Set(row.candidates.map(value => {
-        try { return slug(value); }
-        catch { throw Error("Invalid dispatch candidate. Use the name field from list_agents for each worker."); }
+        const id = typeof value === "string" ? resolve(value) : value;
+        try { return slug(id); }
+        catch { throw Error("Invalid dispatch candidate. Use the name field from list_agents, or the label, for each worker."); }
       }))],
       ...(row.wait ? { wait: true as const } : {}),
       ...(row.model === undefined ? {} : { model: nonempty(row.model, "model") }),
       ...(row.parent === undefined ? {} : { parent: row.parent }),
+      ...(row.ownerText === undefined ? {} : { ownerText: ownerText(row.ownerText) }),
     };
   });
 }

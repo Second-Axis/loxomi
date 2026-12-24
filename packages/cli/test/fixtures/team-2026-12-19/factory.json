@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "git": "autonomous",
+  "id": "software-factory",
+  "defaultModel": "claude-opus-5-5",
+  "sharedSkills": [
+    "manage-worktree",
+    "coordinate-peers",
+    "verify-delivery",
+    "dispatch-work"
+  ],
+  "roles": {
+    "coordinator": {
+      "execution": "delegate",
+      "purpose": "Turn a request into owned assignments and verify the combined result.",
+      "skills": []
+    },
+    "ui-engineer": {
+      "purpose": "Design and implement the user experience.",
+      "skills": [
+        "design-interface",
+        "implement-change"
+      ]
+    },
+    "engineer": {
+      "purpose": "Own runtime behavior, data contracts, integrations and fixes.",
+      "skills": [
+        "implement-change",
+        "define-contract"
+      ]
+    },
+    "reviewer": {
+      "purpose": "Review existing GitHub pull requests. Start assignments and messages with a GitHub PR URL, owner/repo#number, PR #number or a GitHub pulls queue URL.",
+      "skills": [
+        "review-change"
+      ],
+      "workReferences": [
+        "github-pr"
+      ]
+    },
+    "ci-engineer": {
+      "purpose": "Maintain GitHub Actions CI/CD and merge eligible GitHub PRs. Start with a PR or queue reference, Actions URL or .github/workflows/ path.",
+      "skills": [
+        "diagnose-ci"
+      ],
+      "workReferences": [
+        "github-pr",
+        "github-actions"
+      ]
+    }
+  }
+}

@@ -141,8 +141,19 @@
 /* Member sign-in and member home (app/member.tsx) ship in the hosted bundle; scan them. */
 @source "../member.tsx";
 
+/* Joining a team in LM.app, and what a team's project adds to the window. */
+@source "../team.tsx";
+@source "../join";
+
 /* The hosted owner's "This browser" row at the top of Settings (app/hosted-session.tsx). */
 @source "../hosted-session.tsx";
+
+/* The message board, and the links to chats that it and the Queue show. */
+@source "../message-board";
+@source "../chat-links.tsx";
+
+/* "Bring your agents" and what the owner reads of it (task 981). */
+@source "../bring";
 
 /* Stacking beside Mantine until the M8 provider removal, on the theme's scale in app/ui.tsx:
    Mantine Drawer 200, Modal 300, Menu and Select 350, Tooltip 400. shadcn dialogs and sheets sit

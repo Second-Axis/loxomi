@@ -3,7 +3,7 @@
 // The sidebar footer (task 180): the host machine's live CPU and memory use while the host answers, and a
 // small disconnected state when it doesn't, never stale numbers. Nothing extra shows while connected.
 import { useEffect, useState } from "react";
-import { Unplug } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { rpc } from "../lib/client";
 import { cpuText, memoryText, type HostStats, type HostStatsReply } from "../lib/host-stats";
 
@@ -64,7 +64,7 @@ const memoryTitle: Record<NonNullable<HostStats["memory"]>["method"], string> = 
 export default function HostFooter({ project, offline }: { project: string; offline: boolean }) {
   const state = useHostStats(project);
   if (offline || state.kind === "unreachable") return <footer className="hostFooter">
-    <span className="hostOffline" role="status"><Unplug aria-hidden="true"/> Host disconnected</span>
+    <span className="hostOffline" role="status"><Icon name="connectionProblem"/> Host disconnected</span>
   </footer>;
   const stats = state.kind === "ok" ? state.stats : undefined;
   return <footer className="hostFooter">

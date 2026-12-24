@@ -3,3 +3,4 @@ dist/
 .test-ui-root
 .test-host-root
 remote.local.json
+dist-relay/

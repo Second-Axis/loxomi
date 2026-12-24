@@ -9,6 +9,7 @@ This page is for people working on LM itself. Install LM as the [root README](..
 | Harness packages (`packages/*`) | repository root | `bun install --frozen-lockfile` | `bun run typecheck`, then `bun run test`, which runs `bun test packages` |
 | Web app | `apps/factory-ui` | `npm ci --workspaces=false` | `npm run typecheck`, `npm test`, `npm run build` |
 | Desktop app | `apps/desktop` | `npm ci` | `npm run typecheck`, then `npm test` for the unit tests. The packaged-app checks are in [the desktop README](../apps/desktop/README.md#tests). |
+| npm package | repository root | as for the web app | `bun test apps/npm/test`, `bunx tsc --noEmit -p apps/npm`, then `bun apps/npm/build.ts --test-update <higher version>` and `bun apps/npm/test/e2e.ts <package> <higher package>`, which installs the package in a new home and uses it |
 | iOS app | `apps/ios` | Xcode | `xcodebuild test`, as [the iOS README](../apps/ios/README.md#test) shows |
 
 Run the web app's install before the root suite. Some root tests depend on it, as the next section explains.
@@ -26,10 +27,12 @@ bun test packages/remote/test/build.test.ts
 
 The hosted page suites read `.test-ui-root` too, so they also build from the tree it names.
 
+**Test folders.** The `packages/remote` tests write to `packages/remote/.test-tmp` and delete their folder when the run ends. Set `KEEP_TEST_TMP=1` to keep it; the run prints its path.
+
 ## Fixed ports
 
 | Port | Used by | Notes |
 | --- | --- | --- |
-| 3410 | `lm web`, and the web app's `npm run dev` and `npm start` | Always this port. Only one of them can run at a time, so run `lm web stop` before you start a dev server. |
+| 3410 | `lm web`, and the web app's `npm run dev` and `npm start` | Always this port. Only one of them can run at a time, so run `lm web stop` before you start a dev server. `lm web open` signs your browser in to either one. |
 | 3430 | The desktop app's built-in web server | The default. The app takes the next free port when 3430 is busy, and it never uses 3410. |
 | 7455 | The legacy integration gateway: `lm gateway` and `lm org serve` | The default. Change it with `--port` for `lm gateway` or `--gateway-port` for `lm org serve`. |

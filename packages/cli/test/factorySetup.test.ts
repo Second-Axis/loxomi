@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentLoop, AutoEngine, CapabilityBroker, DEFAULT_SUBJECTS, HashEmbedder, Ledger, loadFactory, MemoryStore, type Account, type Adapter, type Attempt, type Namespace, type Pool, type Principal } from "@secondaxis/core";
+import { AgentLoop, AutoEngine, CapabilityBroker, DEFAULT_SUBJECTS, FactoryRuntime, HashEmbedder, Ledger, loadFactory, MemoryStore, type Account, type Adapter, type Attempt, type Namespace, type Pool, type Principal } from "@secondaxis/core";
 import { HarnessServer } from "@secondaxis/server";
 import { ensureFactory, factoryCommand, repickModels } from "../src/factoryInit";
 import { workspaceId } from "../src/agentStore";
@@ -509,7 +509,7 @@ test("a team whose models were changed keeps them: setup waits for an account it
   expect(models(dir)).toEqual(["orchestrator=claude-opus-5-5", "setup=claude-opus-5-6", "workers=claude-opus-5-6"]);
   accounts = [...accounts, { provider: "claude", name: "signin-0123456789abcdef", tags: ["fake"] }];
   await h.tick();
-  await until(() => setup().blocker?.startsWith("Initial delivery failed") === true);
+  await until(() => setup().blocker?.startsWith("The agent could not start on this") === true);
   expect(h.runs.map((r) => [r.agent, r.model])).toEqual([["setup", "claude-opus-5-6"]]);
   expect(models(dir)).toEqual(["orchestrator=claude-opus-5-5", "setup=claude-opus-5-6", "workers=claude-opus-5-6"]);
 });
@@ -573,10 +573,24 @@ test("past sessions keep the owner's words and leave out tool output, other peop
   const r = await digestSessions(cwd, out, { claude, codex });
   expect(r).toMatchObject({ sessions: 2, messages: 2, from: "2026-12-01T10:00:00Z", to: "2026-12-02T09:00:00Z" });
   const text = ["index.md", "001.md", "002.md"].map((f) => readFileSync(join(out, f), "utf8")).join("\n");
-  for (const kept of ["Why is checkout slow again?", "A missing index.", "tail 50 logs/checkout.log (1)", "db/schema.sql (1)", "Check the nightly import"]) expect(text).toContain(kept);
+  for (const kept of ["Why is checkout slow again?", "A missing index.", "tail -n 50 logs/checkout.log (1)", "db/schema.sql (1)", "Check the nightly import"]) expect(text).toContain(kept);
   for (const gone of ["hunter2", "host note", "TOOL OUTPUT", "SUBAGENT", "PEER", "META", "OTHER", "REVIEWER", "LM AGENT", "SCRIPT"]) expect(text).not.toContain(gone);
   expect(statSync(out).mode & 0o777).toBe(0o700);
   expect(statSync(join(out, "001.md")).mode & 0o777).toBe(0o600);
+});
+
+test("commands keep their options, and lose logins and texts in quotes", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "lm-past-"))); cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "shop"), claude = join(root, "claude"), folder = join(claude, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(cwd); mkdirSync(folder, { recursive: true });
+  const commands = ["cd app && bun run import --dry-run | head", "bun run e2e --zoom 200", "wc -l data/prices.csv", "aws logs tail /shop --since 1h", "git commit -m \"Discount for a customer\"",
+    "deploy --api-key abc123 --region eu", "deploy --token=abc123 --all", "mysql -u root -phunter2 -p hunter2 shop", "curl -H \"X-Login: hunter2\" -s https://shop.example", "bun test --grep=\"adds a label\""];
+  writeFileSync(join(folder, "a.jsonl"), [{ type: "user", cwd, timestamp: "2026-12-01T10:00:00Z", message: { content: "Try them" } },
+    ...commands.map((command) => ({ type: "assistant", cwd, timestamp: "2026-12-01T10:01:00Z", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } }))].map((r) => JSON.stringify(r)).join("\n"));
+  await digestSessions(cwd, join(root, "out"), { claude, codex: join(root, "codex") });
+  const line = readFileSync(join(root, "out", "001.md"), "utf8").split("\n").find((l) => l.startsWith("Commands run most: "))!;
+  expect(line.slice(19).split(", ").sort()).toEqual(["aws logs tail /shop --since 1h (1)", "bun run e2e --zoom 200 (1)", "bun run import --dry-run (1)", "bun test --grep=… (1)", "curl … (1)",
+    "deploy --all (1)", "deploy --region eu (1)", "git commit -m … (1)", "mysql shop (1)", "wc -l data/prices.csv (1)"]);
 });
 
 test("what agents save in one project stays out of the next, and its worktrees share it", async () => {
@@ -597,4 +611,21 @@ test("what agents save in one project stays out of the next, and its worktrees s
   expect(seen(shop)).toEqual(["Anna", "The"]);
   expect(seen(tree)).toEqual(["Anna", "The"]);
   expect(seen(blog)).toEqual(["Anna"]);
+});
+
+test("a project from before watchers existed gets one from the running host, and an older LM can still start it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "lm-setup-")), folder = join(home, "agents", workspaceId(join(home, "project")), "factory");
+  cpSync(join(import.meta.dir, "fixtures/team-2026-12-19"), folder, { recursive: true, filter: () => true });
+  const h = await host(async (agent, _t, call) => { if (agent === "orchestrator") await call("factory_spawn", watcher("disk")); }, { home });
+  expect(loadFactory(folder).roles.has("watcher")).toBe(false);
+  h.queue().create(owner, { title: "Have the disk watched", text: "Create a watcher.", assignee: "orchestrator", source: "api", deliver: true, request: "disk" });
+  await h.tick(1000);
+  expect(names(h.roles)).toContain("disk");
+  const role = h.roles.forSession(h.roles.sessions.get("disk")!)!;
+  expect(role.instructions()).toContain(loadFactory(join(import.meta.dir, "../../../templates/software-factory")).roles.get("watcher")!.instructions);
+  h.close();
+  // What an older LM reads: the folder alone.
+  const older = new FactoryRuntime(loadFactory(folder), join(folder, "../factory.db"));
+  expect(older.execution("disk")).toBe("watch");
+  older.close();
 });

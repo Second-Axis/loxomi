@@ -645,6 +645,83 @@ try {
     assert.deepEqual(removals(), []);
     await page.unmount();
   });
+  // ---- Task 453: a teammate's own Claude. ----
+  const OWN = "ms_00000000000000e1", THEIRS = "ms_00000000000000e2";
+  const ownRow = (id: string, label: string, extra: Raw = {}): Raw => ({ id, provider: "claude", label, holder: "user:mira", mine: true, source: "claude-signin",
+    state: "connected", pool: { eligible: true }, canDisconnect: true, canRefresh: false, live: true, usage: "not_reported", windows: null, checkedAt: null, ...extra });
+  const asTeammate = () => { reset(); viewer = { principal: "user:mira", role: "user" }; canAdd = { codex: { method: "device" }, claudeSignin: { method: "signin" } }; };
+
+  await test("task 453: a teammate confirms the notice before anything is sent; the start carries their confirmation", async () => {
+    asTeammate();
+    let page = await mount();
+    assert.match(words(claudeCard()), /Sign in with Claude to run your messages on your own plan/);
+    await click(addButton()!);
+    const notice = words(dialog()!.querySelector("[data-notice]"));
+    assert.equal(dialog()!.querySelectorAll("[data-notice] li").length, 3);
+    for (const said of [/stored on the owner's Mac, encrypted/, /used for your own messages/, /remove it at any time/]) assert.match(notice, said);
+    none(button(dialog()!, "Start sign-in"), "no start beside the notice");
+    await click(button(dialog()!, "Cancel")!);
+    none(dialog(), "Cancel closes");
+    await click(addButton()!);
+    await click(button(dialog()!, "I understand, continue")!);
+    assert.equal(signinOps().length, 0, "confirming the notice sends nothing yet");
+    none(dialog()!.querySelector("[data-notice]"), "on to the name");
+    assert.match(words(dialog()), /The owner and teammates see this name/);
+    await type(field("Name"), "Personal Max");
+    await submit(dialog()!.querySelector("form")!);
+    assert.deepEqual(signinOps(), [{ op: "usage-signin-start", label: "Personal Max", accept: true, project: "synthetic-project", factory: "alpha-factory" }]);
+    rows = [ownRow(OWN, "Personal Max")];
+    handlers["usage-signin-status"] = () => [200, signin("signed_in", { account: OWN })];
+    await tick();
+    none(dialog(), "signed in: closed");
+    same(document.activeElement, row(OWN), "focus on the new row");
+    await page.unmount();
+    // A host that doesn't offer it: no button.
+    asTeammate(); canAdd = { codex: { method: "device" } };
+    page = await mount();
+    none(addButton(), "not offered");
+    await page.unmount();
+  });
+
+  await test("task 453: a teammate turns their Claude off and on, signs in again after the notice, and deletes it; the owner can't sign in for them", async () => {
+    asTeammate(); rows = [ownRow(OWN, "Personal Max"), ownRow(THEIRS, "Kabir Max", { holder: "user:kabir", mine: false, canDisconnect: false })];
+    handlers["subscription-toggle"] = p => {
+      rows = rows.map(r => r.id === p.id ? p.enabled ? ownRow(OWN, "Personal Max") : { ...r, state: "unavailable", reason: "disabled", pool: { eligible: false, reason: "disabled" } } : r);
+      return [200, {}];
+    };
+    handlers["subscription-remove"] = p => { rows = rows.filter(r => r.id !== p.id); return [200, {}]; };
+    let page = await mount();
+    assert.deepEqual((await menu("Kabir Max")).names, ["Details"], "another teammate's: read only");
+    await closeMenu();
+    let m = await menu("Personal Max");
+    assert.deepEqual(m.names, ["Details", "Sign in again…", "Turn off", "Delete…"]);
+    await click(m.item("Turn off")!);
+    assert.match(words(row(OWN)), /Turned off/);
+    m = await menu("Personal Max");
+    assert.deepEqual(m.names, ["Details", "Sign in again…", "Turn on", "Delete…"]);
+    await click(m.item("Turn on")!);
+    assert.deepEqual(ops.filter(o => o.op === "subscription-toggle").map(o => [o.id, o.enabled]), [[OWN, false], [OWN, true]]);
+    await click((await menu("Personal Max")).item("Sign in again…")!);
+    assert.ok(dialog()!.querySelector("[data-notice]"), "the notice again");
+    await click(button(dialog()!, "I understand, continue")!);
+    assert.deepEqual(signinOps().map(o => [o.op, o.label, o.replace, o.accept]), [["usage-signin-start", "Personal Max", OWN, true]]);
+    await click(button(dialog()!, "Cancel sign-in")!);
+    await click(button(dialog()!, "Close")!);
+    await click((await menu("Personal Max")).item("Delete…")!);
+    assert.match(words(confirmation()), /deletes this Claude login from the owner's Mac\. Your messages stop using it\./);
+    assert.deepEqual(removals(), []);
+    await click(button(confirmation()!, "Delete")!);
+    assert.deepEqual(removals().map(o => [o.op, o.id, o.confirm]), [["subscription-remove", OWN, OWN]]);
+    none(row(OWN), "gone");
+    await page.unmount();
+    // The owner sees a teammate's account and its state, and never a way to sign in for them.
+    reset(); rows = [ownRow(OWN, "Personal Max", { mine: false, state: "unavailable", reason: "sign_in_again", pool: { eligible: false, reason: "sign_in_again" }, canDelete: true })];
+    page = await mount();
+    assert.match(words(row(OWN)), /Login ended/);
+    assert.doesNotMatch(words(row(OWN)), /Sign in again/);
+    assert.deepEqual((await menu("Personal Max")).names, ["Details", "Delete…"]);
+    await page.unmount();
+  });
   // ---- #2442 r27: a host that can't run usage sign-ins (585a4a2: no Agent SDK, or an older Claude Code). ----
 
   await test("no Agent SDK: canAdd absent and an inert row; the card stays with no Add, Refresh or figures, and More offers Details only", async () => {

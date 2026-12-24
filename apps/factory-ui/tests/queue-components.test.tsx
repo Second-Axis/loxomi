@@ -11,7 +11,7 @@ import { assigneeOptions, NONE } from "../app/tasks/create";
 import { editDraft, newDraft, sendReply, updateTask } from "../app/tasks/actions";
 import type { Change } from "../app/tasks/use-queue";
 import {
-  blockerOf, boardCards, capNames, decodeBoard, decodeDetail, decodeTask, firstSentence, historyPage, links, statusLabel, steps,
+  boardCards, capNames, decodeBoard, decodeDetail, decodeTask, historyPage, links, statusLabel,
   type Caps, type TaskDetail, type TaskSummary,
 } from "../lib/tasks";
 import fixture from "./fixtures/queue.json";
@@ -34,21 +34,31 @@ const between = (html:string, id:string) => {
   assert.ok(start >= 0, "missing section " + id);
   return html.slice(start, html.indexOf("</section>", start));
 };
+const PARTS = ["result", "order", "linked", "discussion", "details"];
+// One collapsed part of the ticket, by its name in the markup.
+const part = (html:string, id:string) => {
+  const start = html.indexOf('data-part="' + id + '"');
+  assert.ok(start >= 0, "missing part " + id);
+  const next = html.indexOf("data-part=", start + 10);
+  return html.slice(start, next < 0 ? undefined : next);
+};
 const noop = () => {};
 const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), extra:Record<string, unknown> = {}) =>
   render(<DetailBody detail={detail} known={known} workers={fixture.workers} caps={caps} pending={false} notice={null}
-    conflict={null} draft={newDraft()} open={noop} update={noop} reapply={noop} dismiss={noop} setDraft={noop} reply={noop} {...extra}/>);
+    conflict={null} draft={newDraft()} open={noop} update={noop} reapply={noop} dismiss={noop} setDraft={noop} reply={noop} parts={PARTS} {...extra}/>);
 
 {
   const open = [make({ status:"queued" }), make({ status:"in_progress" }), make({ status:"blocked" })];
   const done = Array.from({ length:60 }, (_, i) => make({ status:i % 7 ? "done" : "cancelled", updatedAt:"2026-12-0" + (1 + (i % 9)) + "T00:00:00.000Z" }));
-  const html = render(<Columns open={open} known={[...open, ...done]} blockers={{}} openTask={noop}/>);
+  const html = render(<Columns open={open} openTask={noop}/>);
   assert.deepEqual(cardIds(html).sort(), open.map(t => t.id).sort(), "all 3 open cards render");
   // Even a mixed list can't put closed work on the board.
-  assert.deepEqual(cardIds(render(<Columns open={[...done, ...open]} known={[]} blockers={{}} openTask={noop}/>)).sort(), open.map(t => t.id).sort());
+  assert.deepEqual(cardIds(render(<Columns open={[...done, ...open]} openTask={noop}/>)).sort(), open.map(t => t.id).sort());
   assert.doesNotMatch(html, /Done|Cancelled/);
-  for (const label of ["Queued", "In progress", "Blocked"]) assert.match(html, new RegExp('<section aria-labelledby="task-col-[a-z]+"[^>]*><h3[^>]*>' + label));
-  assert.equal(html.match(/<ul[^>]*aria-labelledby="task-col-/g)?.length, 3, "each column is a labelled list");
+  for (const label of ["Working", "Waiting for other work"]) assert.match(html, new RegExp('<section aria-labelledby="task-col-[a-z]+"[^>]*><h3[^>]*><svg(?:(?!</svg>).)*</svg> ' + label));
+  assert.equal(html.match(/<ul[^>]*aria-labelledby="task-col-/g)?.length, 2, "each column is a labelled list");
+  assert.match(between(html, "task-needs-you"), /Nothing needs you\./, "what needs the owner is always there, also when it is nothing");
+  assert.ok(html.indexOf("task-needs-you") < html.indexOf("task-col-"), "and comes first");
   console.log("PASS 3 open + 60 closed: every open card renders and no closed task reaches the board");
 
   const page1 = render(<HistoryList tasks={[...open, ...done]} shown={20} more={noop} openTask={noop}/>);
@@ -74,12 +84,11 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   root.children = [a.id, b.id];
   const other = make({ title:"Unrelated fix" });
   const openList = [root, a, other];
-  const html = render(<Columns open={openList} known={[...openList, b]} blockers={{}} openTask={noop}/>);
+  const html = render(<Columns open={openList} openTask={noop}/>);
   assert.deepEqual(cardIds(html).sort(), [root.id, other.id].sort(), "parent + unrelated = 2 cards; children aren't cards");
-  assert.match(html, /1 of 2 steps done/);
-  assert.equal(steps(root, openList), "1 of 2 steps open", "unknown child status is never guessed as done");
   const detail = body({ task:root, request:null, activity:[], result:null }, [...openList, b]);
-  const linked = between(detail, "task-links");
+  const linked = part(detail, "linked");
+  assert.match(linked, /Linked work \(2\)/);
   assert.match(linked, /Build the board/);
   assert.match(linked, /In progress · board-ui/);
   assert.match(linked, /Feed contract/);
@@ -89,7 +98,7 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   const orphan = make({ parent:999, title:"Orphan step", status:"blocked" });
   const closedParent = make({ status:"done", children:[] });
   const child = make({ parent:closedParent.id, title:"Step of closed parent" });
-  const h = render(<Columns open={[orphan, child]} known={[closedParent]} blockers={{}} openTask={noop}/>);
+  const h = render(<Columns open={[orphan, child]} openTask={noop}/>);
   assert.deepEqual(cardIds(h).sort(), [orphan.id, child.id].sort(), "open children of closed or invisible parents are their own cards");
   const nested = boardCards([make({ id:1, children:[2] }), make({ id:2, parent:1, children:[3] }), make({ id:3, parent:2 })]);
   assert.deepEqual(Object.values(nested).flat().map(t => t.id), [1], "only explicit parent links; grandchildren stay inside");
@@ -110,77 +119,75 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   assert.match(render(<TaskCard task={make({ title:"Explicit outcome", titleSource:"explicit" })} open={noop}/>), /line-clamp-2/);
   assert.match(render(<TaskCard task={make({ title:"No source yet" })} open={noop}/>), /line-clamp-1/, "unknown source is treated as derived");
   const detail = body({ task:legacy, request:{ text:request, author:{ kind:"user", id:"aakash" }, at:"2026-12-13T10:00:00.000Z", source:"chat" }, activity:[], result:null });
-  assert.match(between(detail, "task-request"), new RegExp(tail), "the full request is in the detail");
+  assert.match(part(detail, "order"), new RegExp(tail), "the full request is in the detail");
   console.log("PASS A 2,000-character multi-line legacy title is clamped; the full request appears only in the detail");
 }
 
 {
-  const t = make({ title:"Fix login", status:"in_review", urgency:"urgent", needsOwner:true, assignee:null });
-  const card = render(<TaskCard task={t} open={noop} progress="2 of 3 steps done"/>);
-  assert.match(card, /<button type="button" data-task-card="\d+" aria-label="Fix login, In review, Unassigned"/);
-  for (const words of [">In review<", ">Urgent<", ">Needs you<", ">Unassigned<", "2 of 3 steps done", ">#" + t.id + "<"]) assert.match(card, new RegExp(words));
-  assert.doesNotMatch(card, />Normal<|aakash|<time|tag/, "no requester, timestamps or tag chips on cards");
-  assert.doesNotMatch(render(<TaskCard task={make({ status:"queued" })} open={noop}/>), /Badge|>Queued</, "status badge only when it adds information");
-  assert.match(render(<TaskCard task={make({ status:"paused" })} open={noop}/>), />Paused</);
-  assert.match(render(<TaskCard task={make({ status:"awaiting_vendor" })} open={noop}/>), />awaiting vendor</, "unknown status stays visible in words");
-  assert.equal(cardLabel(make({ title:"A", status:"blocked", assignee:"ci" })), "A, Blocked, ci");
-  console.log("PASS Cards state title, status, assignee, urgency, owner flag and steps in words, and nothing else");
+  const message = { state:"working", label:"Working", headline:"You don't need to do anything", text:"The redirect works again. The tests run now.",
+    line:"The redirect works again.", progress:"2 of 3 parts done", by:{ id:"frontend-lead", name:"Frontend Lead" }, at:"2026-12-01T00:00:00.000Z" };
+  const t = make({ title:"Fix login", status:"in_review", urgency:"urgent", assignee:null, message });
+  const card = render(<TaskCard task={t} open={noop}/>);
+  assert.match(card, /<button type="button" data-task-card="\d+" aria-label="Fix login, Working, Nobody"/);
+  for (const words of [">The redirect works again.<", ">Urgent<", ">Nobody<", ">2 of 3 parts done<", ">#" + t.id + "<"]) assert.ok(card.includes(words), words);
+  assert.doesNotMatch(card, />Normal<|aakash|<time|tag|In review|The tests run now/, "no requester, time, tags, raw status or second sentence on a card");
+  assert.equal(cardLabel(make({ title:"A", status:"blocked", assignee:"ci" })), "A, Waiting for other work, ci");
+  // Work an agent started by itself says so, on the card, in the history and in the task (task 668).
+  const own = make({ title:"Own idea", tags:["self-started", "ui"] });
+  assert.match(render(<TaskCard task={own} open={noop}/>), />Started by an agent</);
+  assert.doesNotMatch(render(<TaskCard task={make({ tags:["ui"] })} open={noop}/>), /Started by an agent/);
+  assert.match(part(body({ task:own, request:null, activity:[], result:null }), "details"), />Started by<.*>An agent, by itself</);
+  // What needs the owner is said whole on the card: what to do, where and why.
+  const needs = make({ title:"Somebody hears about outages", status:"blocked", needsOwner:true, message:{ ...message, state:"you", label:"Waiting for you",
+    headline:"Orchestrator needs you", text:"Open the email from Amazon and click Confirm. Until then nobody hears about an outage.", line:"Open the email from Amazon and click Confirm." } });
+  const group = between(render(<Columns open={[needs]} openTask={noop}/>), "task-needs-you");
+  assert.match(group, />Orchestrator needs you<.*>Open the email from Amazon and click Confirm\. Until then nobody hears about an outage\.</);
+  // A paused task is at rest, never blocked.
+  const paused = render(<Columns open={[make({ status:"paused" })]} openTask={noop}/>);
+  assert.match(between(paused, "task-col-waiting"), /This is on hold for now\./);
+  assert.doesNotMatch(paused, /[Bb]locked|Paused/);
+  console.log("PASS A card says the state, the first sentence, assignee, urgency and parts in words; what needs the owner is there in full");
 }
 
 {
-  const activity = decodeDetail({ task:{ id:1 }, activity:[
-    { id:1, kind:"status", actor:{ kind:"agent", id:"w" }, from:"queued", to:"blocked" },
-    { id:2, kind:"note", actor:{ kind:"agent", id:"w" }, text:"Old blocker. Ignore." },
-    { id:3, kind:"status", actor:{ kind:"agent", id:"w" }, from:"blocked", to:"in_progress" },
-    { id:4, kind:"status", actor:{ kind:"agent", id:"w" }, from:"in_progress", to:"blocked" },
-    { id:5, kind:"message", actor:{ kind:"agent", id:"x" }, text:"Not a blocker." },
-    { id:6, kind:"note", actor:{ kind:"agent", id:"w" }, text:"npm install fails\nwith EACCES on the cache. Details follow below." },
-  ] })!.activity;
-  assert.equal(blockerOf(activity), "npm install fails with EACCES on the cache.");
-  assert.equal(blockerOf(activity.slice(0, 1)), "", "no note, no blocker line");
-  // The host's update() writes the note, then any result, then the status (a billing refusal does this).
-  const patched = decodeDetail({ task:{ id:2 }, activity:[
-    { id:1, kind:"created", actor:{ kind:"agent", id:"orchestrator" }, to:"frontend-lead" },
-    { id:2, kind:"note", actor:{ kind:"system", id:"loxomi" }, text:"anna is not an active member of this Factory, so work they started was not run." },
-    { id:3, kind:"result", actor:{ kind:"system", id:"loxomi" }, text:"Not run." },
-    { id:4, kind:"status", actor:{ kind:"system", id:"loxomi" }, from:"queued", to:"blocked" },
-  ] })!.activity;
-  assert.equal(blockerOf(patched), "anna is not an active member of this Factory, so work they started was not run.", "note written before the move");
-  const otherActor = decodeDetail({ task:{ id:3 }, activity:[
-    { id:1, kind:"note", actor:{ kind:"user", id:"aakash" }, text:"Unrelated earlier comment." },
-    { id:2, kind:"status", actor:{ kind:"agent", id:"w" }, from:"queued", to:"blocked" },
-  ] })!.activity;
-  assert.equal(blockerOf(otherActor), "", "someone else's earlier note isn't the blocker");
-  const earlierChange = decodeDetail({ task:{ id:4 }, activity:[
-    { id:1, kind:"note", actor:{ kind:"agent", id:"w" }, text:"Reason for the first block." },
-    { id:2, kind:"status", actor:{ kind:"agent", id:"w" }, from:"queued", to:"blocked" },
-    { id:3, kind:"status", actor:{ kind:"agent", id:"w" }, from:"blocked", to:"paused" },
-  ] })!.activity;
-  assert.equal(blockerOf(earlierChange), "", "a note from an earlier status change isn't reused");
-  assert.equal(firstSentence("No full stop here"), "No full stop here");
-  const t = make({ status:"blocked" });
-  const html = render(<Columns open={[t]} known={[t]} blockers={{ [t.id]:"npm install fails with EACCES on the cache." }} openTask={noop}/>);
-  assert.match(html, /<span class="line-clamp-1[^"]*" title="npm install fails with EACCES on the cache.">npm install fails/);
-  console.log("PASS Blocked cards show the latest blocked note's first sentence on one line");
+  // A host from before the message: only what the status says, never an old note as the present reason.
+  const raw = { id:1, title:"Install", status:"blocked", blocker:"Fix accepted from task 431.", assignee:"w" };
+  const told = (over:object) => { const m = decodeTask({ ...raw, ...over })!.message; return [m.state, m.label, m.headline, m.text]; };
+  const nothing = "You don't need to do anything";
+  assert.deepEqual(told({}), ["waiting", "Waiting for other work", nothing, "This is on hold for now."]);
+  assert.deepEqual(told({ status:"queued" }), ["waiting", "Waiting for other work", nothing, "This has not started yet."]);
+  assert.deepEqual(told({ status:"in_review" }), ["working", "Working", nothing, "This is being worked on."]);
+  assert.deepEqual(told({ status:"done" }), ["done", "Done", nothing, "This is finished."]);
+  assert.deepEqual(told({ status:"cancelled" }), ["cancelled", "Cancelled", nothing, "This was cancelled."]);
+  assert.deepEqual(told({ needsOwner:true }).slice(0, 3), ["you", "Waiting for you", "This needs you"]);
+  assert.equal(told({ needsOwner:true, caps:all(false) })[1], "Waiting for the owner", "a member isn't told to act");
+  assert.doesNotMatch(render(<Columns open={[decodeTask(raw)!]} openTask={noop}/>), /Fix accepted/);
+  assert.equal(decodeTask({ ...raw, message:{ state:"new", label:"x", headline:"x", text:"x" } })!.message.state, "waiting", "a state this page doesn't know falls back");
+  console.log("PASS An older host's task is readable, and an old note is never shown as the reason");
 }
 
 {
   const detail = decodeDetail({ version:1, task:fixture.normal, ...fixture.detail, activity:[...fixture.detail.activity,
     { id:9, at:"2026-12-13T09:10:00.000Z", kind:"message", actor:{ kind:"agent", id:"frontend-lead" }, text:"DISCUSSION-ONLY reply" }] })!;
   const html = body(detail, [], { ...all(false), canComment:true });
-  const request = between(html, "task-request"), discussion = between(html, "task-discussion");
-  assert.match(request, /<blockquote data-request="true" class="[^"]*bg-muted[^"]*whitespace-pre-wrap[^"]*\[overflow-wrap:anywhere\]/);
+  const request = part(html, "order"), discussion = part(html, "discussion");
+  assert.match(request, /<p data-request="true" class="[^"]*whitespace-pre-wrap[^"]*\[overflow-wrap:anywhere\]/);
   assert.match(request, /Login sends users to \/undefined after SSO\.\nFix the redirect\./);
-  assert.match(request, /<figcaption[^>]*>aakash · /, "author and time attribution");
+  assert.match(request, />aakash<\/span> · /, "author and time");
   assert.doesNotMatch(request, /DISCUSSION-ONLY/);
   assert.match(discussion, /DISCUSSION-ONLY reply/);
   assert.doesNotMatch(discussion, /Login sends users/);
-  assert.match(discussion, /<label[^>]*for="task-reply"[^>]*>Reply</);
-  const order = ["task-outcome", "task-request", "task-links", "task-discussion"].map(id => html.indexOf('aria-labelledby="' + id + '"'));
-  assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!)), "outcome, request, linked work, discussion in order");
-  assert.deepEqual(detail.activity.slice(0, 4).map(describe), ["created the task", "changed status from Queued to In progress",
+  const order = ['aria-labelledby="task-message"', "data-reply=", ...PARTS.filter(p => html.includes('data-part="' + p + '"')).map(p => 'data-part="' + p + '"')].map(x => html.indexOf(x));
+  assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!)), "message, reply, then the parts in order");
+  assert.deepEqual(detail.activity.slice(0, 4).map(a => describe(a)), ["created the task", "changed status from Queued to In progress",
     "delegated #13 to orchestrator", "vendor ping"]);
-  console.log("PASS The original request and the discussion are separate sections, in the briefed order");
+  // Everything but the message and the reply starts closed, under its own name.
+  const closed = body(detail, [], all(true), { parts:undefined });
+  assert.ok(closed.includes("data-message") && closed.includes("data-reply"));
+  for (const name of ["Original order", "Discussion and activity (" + detail.activity.length + ")", "Details and changes"])
+    assert.match(closed, new RegExp('<button[^>]*aria-expanded="false"[^>]*>' + name.replace(/[()]/g, "\\$&")));
+  assert.doesNotMatch(closed, /DISCUSSION-ONLY|Login sends users|aria-expanded="true"|Cancel task|>Status</);
+  console.log("PASS A ticket shows the message and the reply; order, discussion, links and changes are closed under clear names");
 }
 
 {
@@ -272,7 +279,7 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
 {
   const head = (depth:number) => render(<Sheet><DetailHeader depth={depth} title="Ship it" back={noop} close={noop}/></Sheet>);
   const first = head(1);
-  assert.match(first, /<button[^>]*class="[^"]*min-\[769px\]:hidden[^"]*"[^>]*>(?:(?!<\/button>).)*Back to board/s, "Back to board on narrow screens");
+  assert.match(first, /<button[^>]*class="[^"]*min-\[769px\]:hidden[^"]*"[^>]*>(?:(?!<\/button>).)*Back to Queue/s, "Back to Queue on narrow screens");
   assert.match(first, /aria-label="Close task"[^>]*class="[^"]*max-\[768px\]:hidden|class="[^"]*max-\[768px\]:hidden[^"]*"[^>]*aria-label="Close task"/);
   assert.match(first, /<h2[^>]*class="[^"]*text-xl[^"]*">Ship it<\/h2>/, "the outcome title in large type");
   assert.match(head(2), />.*Back<\/button>/s, "Back returns to the previous task after following a link");
@@ -316,7 +323,7 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   const detail = decodeDetail({ task:feed.legacyTitle.task, request:{ text:request, author:{ kind:"user", id:"aakash", name:"Aakash" },
     at:"2026-12-13T09:00:01.000Z", source:"api" }, activity:[], result:null })!;
   const html = body(detail);
-  const quoted = between(html, "task-request");
+  const quoted = part(html, "order");
   assert.ok(quoted.includes("END-OF-BRIEF") && quoted.includes(head), "the full 2,014 characters are in the detail");
   const sheet = render(<Sheet><DetailHeader depth={1} title={t.title} back={noop} close={noop}/></Sheet>);
   assert.ok(sheet.includes(">" + t.title + "</h2>"), "the detail title is the whole title, unclamped");
@@ -334,7 +341,7 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   assert.doesNotMatch(card, /line-clamp-1/, "an explicit title isn't cut to one line");
   const retitled = detail.activity.find(a => a.kind === "retitled")!;
   assert.equal(describe(retitled), "renamed it from \u201cHeader fits on phones\u201d to \u201cBoard header fits at 360px\u201d");
-  const discussion = between(body(detail), "task-discussion");
+  const discussion = part(body(detail), "discussion");
   assert.match(discussion, /<strong>Aakash<\/strong> renamed it from \u201cHeader fits on phones\u201d to \u201cBoard header fits at 360px\u201d/);
   assert.equal(describe({ ...retitled, from:undefined }), "renamed it to \u201cBoard header fits at 360px\u201d");
   assert.equal(describe({ ...retitled, kind:"archived_by_host" }), "archived by host", "unknown kinds stay neutral");
@@ -342,41 +349,35 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
 }
 
 {
-  // blocked: the host's blocker wins over anything read from activity, and null means none.
+  // blocked: the card and the ticket say the host's message, and the raw blocker nowhere.
   const t = decodeTask(feed.blocked)!;
-  const html = render(<Columns open={[t]} known={[t]} blockers={{ [t.id]:"A NOTE READ FROM ACTIVITY." }} openTask={noop}/>);
-  assert.match(html, /title="Waiting on the owner&#x27;s decision about production credentials.">Waiting on the owner/);
-  assert.doesNotMatch(html, /A NOTE READ FROM ACTIVITY/);
-  const cleared = decodeTask({ ...feed.blocked, blocker:null })!;
-  const none = render(<Columns open={[cleared]} known={[cleared]} blockers={{ [cleared.id]:"A NOTE READ FROM ACTIVITY." }} openTask={noop}/>);
-  assert.doesNotMatch(none, /A NOTE READ FROM ACTIVITY|Waiting on/, "blocker null: no line");
-  const { blocker:_b, ...older } = feed.blocked;
-  const old = decodeTask(older)!;
-  assert.match(render(<Columns open={[old]} known={[old]} blockers={{ [old.id]:"A NOTE READ FROM ACTIVITY." }} openTask={noop}/>),
-    /A NOTE READ FROM ACTIVITY/, "an older host still gets the activity reading");
-  console.log("PASS #595 blocked: the card shows the host's blocker; null shows none; an older host keeps blockerOf");
+  const html = render(<Columns open={[t]} openTask={noop}/>);
+  assert.ok(html.includes(feed.blocked.message.text.replaceAll("'", "&#x27;")), feed.blocked.message.text);
+  assert.ok(!html.includes(feed.blocked.blocker) || feed.blocked.message.text === feed.blocked.blocker);
+  const ticket = body({ task:t, request:null, activity:[], result:null });
+  for (const words of [t.message.label, t.message.headline, t.message.text]) assert.ok(ticket.includes(words.replaceAll("'", "&#x27;")), words);
+  console.log("PASS #595 blocked: the card and the ticket say the host's message");
 }
 
 {
-  // memberView: a hidden parent arrives as null and shows nothing; related comes from the field.
+  // memberView: a teammate sees the owner's parent job as well (task 874); related comes from the field.
   const detail = decodeDetail(feed.memberView.detail)!;
   const known = decodeBoard(feed.memberView.list);
   assert.ok(known.access === "ready");
   if (known.access !== "ready") throw new Error("board");
-  assert.equal(detail.task.parent, null);
+  assert.equal(detail.task.parent, 1);
   const html = body(detail, known.tasks);
-  const linked = between(html, "task-links");
-  assert.doesNotMatch(linked, /Part of/, "no hidden parent");
+  const linked = part(html, "linked");
+  assert.match(linked, /Part of[\s\S]*#1[\s\S]*Owner-only planning/);
   assert.match(linked, /Related[\s\S]*#3[\s\S]*Kabir: fix the invoice date format/);
-  assert.doesNotMatch(html, /#1\b/, "the owner's parent id never appears");
   const line = detail.activity.find(a => a.kind === "linked")!;
-  assert.equal(describe(line), "updated links: related to #3");
+  assert.equal(describe(line), "updated links: part of #1; related to #3");
   assert.equal(describe({ ...line, parent:1, related:[] }), "updated links: part of #1");
   assert.equal(describe({ ...line, parent:null, related:[] }), "updated links");
   assert.equal(describe({ id:1, at:"", actor:{ kind:"agent", id:"w" }, kind:"linked", task:12 }), "linked #12", "the older shape keeps its line");
   const owner = decodeTask(feed.memberView.ownerSees)!;
-  assert.match(between(body({ ...detail, task:owner }, [owner]), "task-links"), /Part of[\s\S]*#1/, "the owner sees the parent");
-  console.log("PASS #595 memberView: no hidden parent, related from the field, and the linked line names only visible ids");
+  assert.match(part(body({ ...detail, task:owner }, [owner]), "linked"), /Part of[\s\S]*#1/, "the owner sees the parent");
+  console.log("PASS #595 memberView: the parent and the related job are shown, and the linked line names them");
 }
 
 {
@@ -420,8 +421,8 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   assert.match(field, /5–120 characters · 3 used/);
   assert.match(field, /<button[^>]*type="submit"[^>]*>Save title<\/button>/);
   assert.match(field, />Cancel<\/button>/);
-  const sheet = render(<Sheet><DetailHeader depth={1} title={t.title} back={noop} close={noop} rename={<span data-slot-rename/>}/></Sheet>);
-  assert.match(sheet, /<\/h2><span data-slot-rename="true"><\/span>/, "Rename sits under the title");
-  console.log("PASS #595 Rename renders as a labelled field with its error and length hint, under the detail title");
+  const ticket = body({ task:t, request:null, activity:[], result:null }, [], all(true), { rename:<span data-slot-rename/> });
+  assert.match(part(ticket, "details"), /<span data-slot-rename="true"><\/span>/, "Rename sits with the other changes");
+  console.log("PASS #595 Rename renders as a labelled field with its error and length hint, under Details and changes");
 }
 

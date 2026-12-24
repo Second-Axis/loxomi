@@ -4,6 +4,7 @@ import type { MenuItemConstructorOptions } from "electron";
 
 export type MenuActions = {
   openFolder(): void;
+  joinTeam(): void;
   openRecent(id: string): void;
   clearRecent(): void;
   newWindow(): void;
@@ -33,6 +34,7 @@ export function menuTemplate(name: string, recent: { id: string; name: string; p
     { label: "File", submenu: [
       { label: "New Window", accelerator: "CmdOrCtrl+N", click: () => a.newWindow() },
       { label: "Open Project…", accelerator: "CmdOrCtrl+O", click: () => a.openFolder() },
+      { label: "Join a Team…", click: () => a.joinTeam() },
       { label: "Open Recent", submenu: recent.length ? [
         ...recent.slice(0, 10).map((p): MenuItemConstructorOptions => ({ label: p.name, sublabel: p.path, click: () => a.openRecent(p.id) })),
         { type: "separator" },

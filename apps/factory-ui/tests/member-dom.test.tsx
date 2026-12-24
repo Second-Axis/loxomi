@@ -14,12 +14,13 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { UIProvider } = await import("../app/ui");
 const { default: MemberApp, MemberHome, MemberHomeView, SignIn } = await import("../app/member");
+const { rpc } = await import("../lib/client");
 
-type Call = { body: Record<string, unknown>; answer(status: number, body: unknown): Promise<void> };
+type Call = { body: Record<string, unknown>; headers?: Record<string, string>; answer(status: number, body: unknown): Promise<void> };
 const calls: Call[] = [];
-globalThis.fetch = ((_url: unknown, init?: { body?: string }) => new Promise(resolve => {
+globalThis.fetch = ((_url: unknown, init?: { body?: string; headers?: Record<string, string> }) => new Promise(resolve => {
   calls.push({
-    body: JSON.parse(init?.body ?? "{}"),
+    body: JSON.parse(init?.body ?? "{}"), headers: init?.headers,
     async answer(status, body) {
       await act(async () => { resolve({ ok: status < 400, status, json: async () => body } as Response); });
       await settle();
@@ -136,8 +137,14 @@ await test("Enter submits the trimmed code once and clears the field at once; Si
   assert.equal(input.disabled, false);
   assert.equal(active(), input);
 
-  await ops("sign-in")[0].answer(200, {});
+  await ops("sign-in")[0].answer(200, { mode: "member", key: "page-half" });
   assert.equal(done, 1);
+  // The page keeps its half of the sign-in and sends it with everything after (task 551).
+  assert.equal(localStorage.getItem("lxf_key"), "page-half");
+  void rpc({ op: "directory" });
+  await settle();
+  assert.deepEqual([ops("sign-in")[0].headers!["X-Factory-Key"], ops("directory")[0].headers!["X-Factory-Key"]], [undefined, "page-half"]);
+  localStorage.removeItem("lxf_key");
   assert.equal(submit.disabled, false);
   assert.equal(submit.textContent, "Sign in");
   assert.equal(alerts(view.host).length, 0);

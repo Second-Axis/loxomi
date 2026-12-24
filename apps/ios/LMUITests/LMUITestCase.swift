@@ -15,6 +15,26 @@ class LMUITestCase: XCTestCase {
         app.launchArguments = ["-LMReset", "YES"]
     }
 
+    /// Opens the test host's project, straight from its address. With TEST_RUNNER_LM_THROUGH_RELAY=1 through the local relay.
+    func openProject(url: String? = nil, token: String? = nil) throws {
+        if url == nil, env["LM_THROUGH_RELAY"] != nil {
+            let page = try XCTUnwrap(env["LM_RELAY_PAGE"]), id = try XCTUnwrap(env["LM_RELAY_TOKEN"])
+            app.launchArguments += ["-LMRemotePage", page, "-LMRemoteIDToken", id, "-LMName", "Away from home"]
+        } else {
+            guard let url = url ?? env["LM_HOST_URL"], let token = token ?? env["LM_HOST_TOKEN"] else {
+                throw XCTSkip("Set TEST_RUNNER_LM_HOST_URL and TEST_RUNNER_LM_HOST_TOKEN to an isolated LM test host.")
+            }
+            app.launchArguments += ["-LMDirectURL", url, "-LMDirectToken", token, "-LMName", "Studio Mac"]
+        }
+        app.launch()
+        tap(any("project-" + (env["LM_HOST_PROJECT"] ?? "Atlas")))
+    }
+
+    /// Whether the open screen has this name in its bar.
+    func title(_ name: String) -> Bool {
+        app.navigationBars[name].waitForExistence(timeout: 10) || app.navigationBars.staticTexts[name].waitForExistence(timeout: 3)
+    }
+
     func any(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
     func containing(_ text: String) -> XCUIElement {
@@ -60,6 +80,28 @@ class LMUITestCase: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
+    }
+
+    /// Scrolls a list down, then up, until the element is on screen. Rows off screen don't exist yet. A screen that a drag
+    /// leaves as it was is at its end.
+    func reach(_ e: XCUIElement) -> Bool {
+        for down in [true, false] {
+            var last: Data?
+            for _ in 0..<20 {
+                if e.waitForExistence(timeout: down ? 1 : 0), e.isHittable { return true }
+                scroll(down: down)
+                let now = app.screenshot().pngRepresentation
+                if now == last { break }
+                last = now
+            }
+        }
+        return e.exists && e.isHittable
+    }
+
+    /// Drags about a third of the screen. On iPad it drags in the detail column, where the open screen is.
+    func scroll(down: Bool) {
+        func at(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: isPad ? 0.8 : 0.5, dy: y)) }
+        at(down ? 0.7 : 0.35).press(forDuration: 0.05, thenDragTo: at(down ? 0.35 : 0.7))
     }
 
     func back() {

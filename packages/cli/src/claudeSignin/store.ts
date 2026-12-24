@@ -12,9 +12,15 @@
 // that wanted a refresh then reads the new record and finds it fresh. A refresh
 // token is therefore never sent twice, so rotation cannot revoke the login.
 //
+// The process that sent a refresh token must live until the answer is stored,
+// or the login is lost. So a host does not send it itself: refreshChild.ts does,
+// in a process that a stop, kill or crash of the host does not reach. Only the
+// host uses the OS secret store. The other process gets the record's key from it,
+// and if it fails before it sends the token, the host refreshes in its own.
+//
 // Nothing here logs, returns or throws a token. Errors carry fixed sentences.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { privateDir } from "../accounts";
@@ -59,6 +65,66 @@ interface StoredRecord {
 }
 type Tokens = { access: string; refresh: string };
 
+/** The refreshes this process waits for, whichever ClaudeSignins began them: the refresher and each chat session have
+ *  their own over one directory. Each settles once its answer is stored. */
+const refreshes = new Set<Promise<unknown>>();
+function track<T>(work: Promise<T>): Promise<T> {
+  refreshes.add(work);
+  const done = () => { refreshes.delete(work); };
+  work.then(done, done);
+  return work;
+}
+/** Less than the 5 s launchd gives a host that it stops. */
+export const REFRESH_STOP_MS = 4_000;
+let ended: Promise<void> | undefined;
+/** The host is stopping. From the first call on, this process starts no refresh. Resolves once the running ones are
+ *  stored, at most `limitMs` after that call. */
+export function endRefreshes(limitMs = REFRESH_STOP_MS): Promise<void> {
+  return ended ??= Promise.race([Promise.allSettled(refreshes).then(() => {}), Bun.sleep(limitMs)]);
+}
+
+/** `sent`: the token may have been sent, so nobody else may send it. `why`: the other process failed before that. */
+type Apart = { sent: boolean; why?: string };
+const children = new Map<string, Promise<Apart>>();
+/** The other process waits for the login's lock at most LOCK_WAIT_MS. One that has not sent the token by then hangs. */
+const CHILD_SEND_MS = LOCK_WAIT_MS + 5_000;
+/** Refreshes one sign-in in a process of its own (refreshChild.ts), once for every caller that waits for it. */
+function refreshApart(root: string, id: string, key: Buffer): Promise<Apart> {
+  const name = join(root, id);
+  let run = children.get(name);
+  if (!run) children.set(name, run = track((async (): Promise<Apart> => {
+    let sent = false;
+    try {
+      const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "refreshChild.ts"), root, id],
+        { cwd: root, stdin: key, stdout: "pipe", stderr: "ignore", detached: true });
+      const late = setTimeout(() => { if (!sent) child.kill("SIGKILL"); }, CHILD_SEND_MS);
+      for await (const _ of child.stdout) sent = true;
+      const code = await child.exited;
+      clearTimeout(late);
+      return sent || code === 0 ? { sent } : { sent, why: child.signalCode ? "was ended (" + child.signalCode + ")"
+        : code === KEY_REFUSED ? "could not open the sign-in with its key" : "failed (exit " + code + ")" };
+    } catch (e) {
+      return { sent, why: "did not start (" + ((e as NodeJS.ErrnoException).code ?? "error") + ")" };
+    } finally { children.delete(name); }
+  })()));
+  return run;
+}
+/** refreshChild.ts's exit code when the key it got does not open the record. */
+export const KEY_REFUSED = 3;
+
+const noted = new Map<string, number>();
+/** A refresh problem, once an hour, in ~/.loxomi/logs/claude-refresh.log: a host that LM or launchd started has no
+ *  output of its own. Fixed words and the sign-in's id, never a token or a key. */
+function note(id: string, what: string) {
+  const line = id + " " + what, now = Date.now();
+  if (now - (noted.get(line) ?? 0) < 3_600_000) return;
+  noted.set(line, now);
+  try {
+    appendFileSync(join(privateDir(join(privateDir(join(homedir(), ".loxomi")), "logs")), "claude-refresh.log"),
+      iso(now) + " " + line + "\n", { mode: 0o600 });
+  } catch { /* the refresh matters more */ }
+}
+
 /** A token is fresh while more than half its lifetime is left. Every consumer asks for a fresh one. */
 export function fresh(r: { obtainedAt: number; expiresAt: number }, now: number) {
   return r.expiresAt - now > (r.expiresAt - r.obtainedAt) / 2;
@@ -70,6 +136,16 @@ export interface ClaudeSigninsOptions {
   now?: () => number;
   fetch?: typeof fetch;
   newId?: () => string;
+  /** Task 453: never write who the account is (email, account id) to disk. A teammate's sign-in is kept on the owner's
+   *  Mac, where the record's metadata can be read; the tokens are sealed either way. */
+  anonymous?: boolean;
+  /** Refresh in a process of its own. Default: yes, unless a test gave its own keys, client, clock or fetch, which
+   *  another process can't be given. */
+  apart?: boolean;
+  /** Called right before a refresh token is sent. If it throws, nothing is sent. */
+  onSend?: () => void;
+  /** Called when a sign-in was removed. */
+  onRemove?: (id: string) => void;
   /** The usage poller's own options (task 186). fetch and now default to the store's. */
   usage?: SigninUsageOptions;
 }
@@ -82,12 +158,14 @@ export function defaultSigninRoot(home = homedir()) {
 export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
   private keys: KeyStore;
   readonly oauth: ClaudeOAuthClient;
+  private apart: boolean;
   private keyCache = new Map<string, Buffer>();
   /** Each sign-in's plan usage, read with its own access token (task 186). */
   readonly usage: SigninUsage;
   constructor(readonly root = defaultSigninRoot(), private o: ClaudeSigninsOptions = {}) {
     this.keys = o.keys ?? Bun.secrets;
     this.oauth = o.oauth ?? CLAUDE_OAUTH;
+    this.apart = o.apart ?? (this.keys === Bun.secrets && !o.oauth && !o.now && !o.fetch);
     this.usage = new SigninUsage(this, { ...(o.fetch ? { fetch: o.fetch } : {}), ...(o.now ? { now: o.now } : {}), ...o.usage });
   }
   private now() { return (this.o.now ?? Date.now)(); }
@@ -189,7 +267,8 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
 
   // ---------------------------------------------------------------- store
 
-  async add(input: { label: string; grant: ClaudeSigninGrant; replace?: string }): Promise<ClaudeSigninView> {
+  /** `id`: the id a new sign-in gets, when the caller has already recorded it (memberSignins.ts). */
+  async add(input: { label: string; grant: ClaudeSigninGrant; replace?: string; id?: string }): Promise<ClaudeSigninView> {
     const label = typeof input.label === "string" ? input.label.trim() : "";
     const g = input.grant;
     if (!LABEL.test(label)) throw new ClaudeSigninError("invalid", "Name this sign-in (up to 60 characters).");
@@ -197,7 +276,7 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
       typeof g.expiresAt !== "number" || !Number.isFinite(g.expiresAt))
       throw new ClaudeSigninError("invalid", "The sign-in did not return a usable credential.");
     const now = this.now();
-    const email = g.account?.email ?? null;
+    const email = this.o.anonymous ? null : g.account?.email ?? null;
     let id: string;
     let createdAt = iso(now);
     if (input.replace !== undefined) {
@@ -210,7 +289,8 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
     } else {
       if (this.list().some((v) => v.label.toLowerCase() === label.toLowerCase()))
         throw new ClaudeSigninError("conflict", "A Claude sign-in with this name already exists.");
-      id = this.o.newId?.() ?? SIGNIN_PREFIX + randomBytes(8).toString("hex");
+      id = input.id ?? this.o.newId?.() ?? SIGNIN_PREFIX + randomBytes(8).toString("hex");
+      this.checkId(id);
     }
     privateDir(this.root);
     // Under the account's lock: a refresher of a replaced record must not write over the new grant.
@@ -218,7 +298,7 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
       const prior = input.replace !== undefined ? this.read(id) : undefined;
       const record: StoredRecord = {
         version: 1, id, label: input.replace !== undefined ? prior?.label ?? label : label,
-        email: email ?? prior?.email ?? null, accountUuid: g.account?.uuid ?? prior?.accountUuid ?? null,
+        email: email ?? prior?.email ?? null, accountUuid: this.o.anonymous ? null : g.account?.uuid ?? prior?.accountUuid ?? null,
         scopes: Array.isArray(g.scopes) ? g.scopes.filter((s) => typeof s === "string") : [],
         createdAt, refreshedAt: iso(now), obtainedAt: now, expiresAt: g.expiresAt, state: "ok",
         sealed: await this.seal(id, { access: g.accessToken, refresh: g.refreshToken }),
@@ -237,17 +317,18 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
     }, { timeoutMs: LOCK_WAIT_MS });
     rmSync(this.lockFile(id), { force: true });
     this.usage.remove(id);
+    this.o.onRemove?.(id);
   }
 
   // ---------------------------------------------------------------- broker
 
   /** A fresh access token, refreshing first when needed. See ClaudeAccessBroker. */
-  async access(id: string, options: { signal?: AbortSignal } = {}): Promise<ClaudeAccess> {
+  async access(id: string): Promise<ClaudeAccess> {
     const r = this.read(id);
     if (!r) throw new ClaudeSigninError("not_found", "Claude sign-in not found.");
     if (r.state === "resignin") throw new ClaudeSigninError("resignin", "Sign in with Claude again.");
     if (fresh(r, this.now())) return this.handout(r);
-    return this.refresh(id, options.signal);
+    return this.refresh(id);
   }
   private async handout(r: StoredRecord): Promise<ClaudeAccess> {
     const t = await this.unseal(r);
@@ -259,7 +340,20 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
    * is fresh now (another process refreshed), use it. Otherwise send the refresh
    * token just read, and write the answer before unlocking.
    */
-  async refresh(id: string, signal?: AbortSignal): Promise<ClaudeAccess> {
+  async refresh(id: string): Promise<ClaudeAccess> {
+    let sent = false;
+    if (this.apart && !ended) {
+      let key: Buffer;
+      try { key = await this.key(id); } catch (e) {
+        note(id, "this host could not read the sign-in's key from the Keychain, so it could not refresh it.");
+        throw e;
+      }
+      // `ended` again: the host may have begun to stop meanwhile.
+      const other = ended ? undefined : await refreshApart(this.root, id, key);
+      if (other?.why) note(id, "the separate refresh process " + other.why + ". This host refreshes the sign-in itself.");
+      // It may have sent the token: this process only reads what it stored.
+      sent = !!other?.sent;
+    }
     try {
       return await withLock(this.lockFile(id), async () => {
         const r = this.read(id);
@@ -267,52 +361,56 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
         if (r.state === "resignin") throw new ClaudeSigninError("resignin", "Sign in with Claude again.");
         const now = this.now();
         if (fresh(r, now)) return this.handout(r);
-        if (r.retryAt && now < r.retryAt) {
+        if (sent || ended || (r.retryAt && now < r.retryAt)) {
           if (r.expiresAt > now) return this.handout(r);
           throw new ClaudeSigninError("unavailable", "Claude sign-in could not refresh. LM is retrying.");
         }
-        const tokens = await this.unseal(r);
-        const outcome = await this.request(tokens.refresh, signal);
-        const at = this.now();
-        if (outcome.kind === "ok") {
-          const next: StoredRecord = {
-            ...r, state: "ok", refreshedAt: iso(at), obtainedAt: at, expiresAt: at + outcome.body.expires_in * 1000,
-            ...(outcome.body.scope ? { scopes: outcome.body.scope.split(" ").filter(Boolean) } : {}),
-            sealed: await this.seal(id, { access: outcome.body.access_token, refresh: outcome.body.refresh_token ?? tokens.refresh }),
-          };
-          delete next.failedAt; delete next.failures; delete next.retryAt;
-          this.write(next);
-          return { account: id, accessToken: outcome.body.access_token, expiresAt: next.expiresAt };
-        }
-        if (outcome.kind === "dead") {
-          const dead: StoredRecord = { ...r, state: "resignin", failedAt: iso(at) };
-          delete dead.sealed; delete dead.retryAt; delete dead.failures;
-          this.write(dead);
-          throw new ClaudeSigninError("resignin", "Sign in with Claude again.");
-        }
-        const failures = (r.failures ?? 0) + 1;
-        this.write({ ...r, state: "refresh_failing", failedAt: r.state === "refresh_failing" && r.failedAt ? r.failedAt : iso(at),
-          failures, retryAt: at + backoff(failures) });
-        if (r.expiresAt > at) return this.handout(r);
-        throw new ClaudeSigninError("unavailable", "Claude sign-in could not refresh. LM is retrying.");
+        return track(this.send(r));
       }, { timeoutMs: LOCK_WAIT_MS });
     } catch (e) {
       if (e instanceof LockUnavailable) throw new ClaudeSigninError("unavailable", "Claude sign-in is busy refreshing. Try again.");
       throw e;
     }
   }
+  /** Sends the record's refresh token and stores the answer. Only under the account's lock, and never cut short. */
+  private async send(r: StoredRecord): Promise<ClaudeAccess> {
+    const tokens = await this.unseal(r);
+    this.o.onSend?.();
+    const outcome = await this.request(tokens.refresh);
+    const at = this.now();
+    if (outcome.kind === "ok") {
+      const next: StoredRecord = {
+        ...r, state: "ok", refreshedAt: iso(at), obtainedAt: at, expiresAt: at + outcome.body.expires_in * 1000,
+        ...(outcome.body.scope ? { scopes: outcome.body.scope.split(" ").filter(Boolean) } : {}),
+        sealed: await this.seal(r.id, { access: outcome.body.access_token, refresh: outcome.body.refresh_token ?? tokens.refresh }),
+      };
+      delete next.failedAt; delete next.failures; delete next.retryAt;
+      this.write(next);
+      return { account: r.id, accessToken: outcome.body.access_token, expiresAt: next.expiresAt };
+    }
+    if (outcome.kind === "dead") {
+      const dead: StoredRecord = { ...r, state: "resignin", failedAt: iso(at) };
+      delete dead.sealed; delete dead.retryAt; delete dead.failures;
+      this.write(dead);
+      throw new ClaudeSigninError("resignin", "Sign in with Claude again.");
+    }
+    const failures = (r.failures ?? 0) + 1;
+    this.write({ ...r, state: "refresh_failing", failedAt: r.state === "refresh_failing" && r.failedAt ? r.failedAt : iso(at),
+      failures, retryAt: at + backoff(failures) });
+    if (r.expiresAt > at) return this.handout(r);
+    throw new ClaudeSigninError("unavailable", "Claude sign-in could not refresh. LM is retrying.");
+  }
 
   /** One refresh_token grant. Classifies the answer; never returns or logs its text. */
-  private async request(refreshToken: string, signal?: AbortSignal):
+  private async request(refreshToken: string):
     Promise<{ kind: "ok"; body: ClaudeTokenResponse } | { kind: "dead" } | { kind: "transient" }> {
-    const timeout = AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS);
     let res: Response;
     try {
       res = await (this.o.fetch ?? fetch)(this.oauth.tokenUrl, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: this.oauth.clientId }),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
       });
     } catch {
       return { kind: "transient" };
@@ -352,8 +450,9 @@ export class ClaudeSignins implements ClaudeSigninStore, ClaudeAccessBroker {
  * Runs refreshDue, then the usage reads that are due, every `everyMs` (default 30 s)
  * until stopped. Each LM host on this Mac runs one; they share the locks, so only one
  * of them refreshes a given login, and one reads its usage per SIGNIN_USAGE_EVERY_MS.
+ * `signins` is one store, or whatever offers the same two steps over several (memberSignins.ts).
  */
-export function startRefresher(signins: ClaudeSignins, everyMs = 30_000): () => void {
+export function startRefresher(signins: { refreshDue(): Promise<void>; usage: { pollDue(): Promise<void> } }, everyMs = 30_000): () => void {
   let running = false;
   const tick = async () => {
     if (running) return;

@@ -13,7 +13,7 @@ async function test(name: string, check: () => void | Promise<void>) {
 const { default: Composer } = await import("../app/composer");
 const { UIProvider } = await import("../app/ui");
 const { actionFeedback, rpc } = await import("../lib/client");
-const { bridge } = await import("../lib/bridge");
+const { bridge } = await import("./as-owner");
 const { projects } = await import("../lib/projects");
 
 const composer = renderToStaticMarkup(<UIProvider>
@@ -91,7 +91,7 @@ await test("a typed /effort is an ordinary send", async () => {
   assert.deepEqual(calls.at(-1), { method:"POST", path:"/session/s/message", body:{ text:"/effort high" } });   // Send queues; steering is only an explicit /steer (#745)
   // Only "/steer " is special: it goes as a keyed send with steer:true. Checked from source, no DOM.
   const source = readFileSync(join(import.meta.dir, "../app/composer.tsx"), "utf8");
-  assert.match(source, /const steer = draft\.startsWith\("\/steer "\)/);
+  assert.match(source, /const steer = !member && draft\.startsWith\("\/steer "\)/);
   assert.match(source, /if \(steer\) into\.add\(text\.slice\(7\), \[\], undefined, true\)/);
   assert.doesNotMatch(source, /startsWith\("\/effort/);
 });

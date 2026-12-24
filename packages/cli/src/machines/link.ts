@@ -430,7 +430,7 @@ export class Link {
 
   /** `lm machines up` there: the project's host, and the remote web UI only for `ui: "remote"`. */
   private async up(path: string, ui: ConnectUi) {
-    type Up = { project: OpenProject["project"]; web: { ok: boolean; detail: string } | null };
+    type Up = { project: OpenProject["project"]; web: { ok: boolean; detail: string; code?: string } | null };
     if (ui === "remote") return remoteLm<Up>(this.record, this.paths.ssh, ["up", path], 300_000);
     try { return await remoteLm<Up>(this.record, this.paths.ssh, ["up", path, "--no-web"], 300_000); }
     catch (e) {
@@ -468,7 +468,9 @@ export class Link {
       } catch (e) { this.step("open", "failed", (e as Error).message); throw e; }
       this.opened.set(up.project.id, { project: up.project, ui });
       this.store.opened(this.record.id, up.project.path);
-      const open = this.openView(up.project, ui);
+      // Only this answer carries the one-time code. The status file and later views have the plain address.
+      const view = this.openView(up.project, ui);
+      const open = ui === "remote" && up.web?.code && view.url ? { ...view, url: view.url + "#open=" + up.web.code } : view;
       this.step("open", "done");
       this.writeStatus();
       this.emit({ type: "ready", machine: this.record.id, open });

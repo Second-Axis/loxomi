@@ -1,6 +1,6 @@
 # Shared Factory task queue
 
-Each Factory has one shared task queue. It lives in the Factory's existing `factory.db` and extends the legacy `tasks`, `events` and `cursors` records in place ([queue.ts](../packages/core/src/factory/queue.ts), [runtime.ts](../packages/core/src/factory/runtime.ts)). Every worker, including the Orchestrator, has the same queue rights. Routing preferences come from prompts only.
+Each Factory has one shared task queue. It lives in the Factory's existing `factory.db` and extends the legacy `tasks`, `events` and `cursors` records in place ([queue.ts](../packages/core/src/factory/queue.ts), [runtime.ts](../packages/core/src/factory/runtime.ts)). Every worker, including the Orchestrator, has the same queue rights, and everyone in the project reads all of it. Routing preferences come from prompts only.
 
 ## Record
 
@@ -15,16 +15,20 @@ Each Factory has one shared task queue. It lives in the Factory's existing `fact
 | `participants` | Workers who touched or were addressed on the task |
 | `status` | `queued`, `in_progress`, `blocked`, `in_review`, `done`, `paused`, or historical `cancelled` (terminal) |
 | `legacyState` | The five-state value older consumers read (`queued`, `accepted`, `blocked`, `completed`, `cancelled`) |
-| `needsOwner` | Set explicitly, by the owner or by an agent that reports to no one (the coordinator). Any other agent is refused and marks the task blocked with its question for the coordinator. Nobody can set it with `--benchmark`. Cleared by the next status change |
+| `needsOwner` | Set explicitly, by the owner or by an agent that reports to no one (the coordinator). Any other agent is refused and marks the task blocked with its question for the coordinator. Nobody can set it with `--benchmark`. It stays set through status changes. Cleared by the coordinator with `needsOwner: false`, by the owner's own status change or "Clear owner flag", and by done or cancelled. Another agent cannot clear it except by closing the task. With the tool it needs `ownerText`, which is what the owner reads. An open [ask](#asks-to-a-person) to the owner also sets it and keeps it set, whoever changes the status, until the ask closes. A question to a teammate doesn't set it |
+| `ownerAsk` | When present: the open [ask](#asks-to-a-person), in the view of the person it is put to. The list of a ticket's asks (`ownerAsks`) shows the owner a teammate's too, with `askedOf`, their name |
+| `ownerReply` | Owner's view only, when present: the owner's last reply on the task as `{at, received, receivedAt?}` |
+| `message` | What the ticket and its card say to the person who reads them ([below](#what-the-owner-reads)). The host builds it on every read |
 | `blocker` | While `blocked` or `paused`: the first sentence (at most 200 characters) of the note or result that came with that status change, else `null`. Set on the change (Queue update, unattributed hold, legacy `factory_update`), cleared by any other status. Stored in nullable `blocker`; on upgrade each blocked or paused row is backfilled once from its latest note or result |
 | `waitingFor` | While `blocked` or `paused`: the ids of the tasks it waits for, when `factory_task_update` named them (up to 20, same Factory). Absent otherwise. Cleared by any status change. Stored in nullable `waiting_for` |
+| `waiting` | Why the task has not started, as one sentence from the host, for example "Waiting for room on this Mac: memory 93% used." Computed on each read, never stored. Absent otherwise. A teammate gets it without the machine's figures |
 | `urgency` | `urgent`, `high`, `normal` (default), `low`. Sorting only, never a gate |
-| `tags` | Up to 20 lowercase tags |
+| `tags` | Up to 20 lowercase tags. The host alone sets `self-started` ([below](#self-started-work)). It tags the task of a passed proposal `proposal` ([factory.md](factory.md#proposals)) |
 | `parent`, `children`, `related` | Linked split and related tasks. Set at creation, or later by the owner (`PATCH {parent, related}`) or a coordinator agent (`factory_task_update`, `parent: 0` clears). Same Factory only, no self-links, no cycle in the parent chain, a task is either the parent or related, and `related` (the full set) holds at most 20. A change records `linked {parent?, related?}` and wakes no one. A coordinator creating work that serves an owner request passes `parent` (stated in `factory_task_create`) |
 | `source` | `chat`, `member`, `api` or `agent` |
-| `visibility` | `private` (default) or `team` |
+| `visibility` | Who may write on the task besides the people it belongs to: nobody (`private`, the default) or everyone in the project (`team`). Everyone reads it either way |
 | `request` | Verbatim text and author, preserved exactly |
-| `activity` | Ordered history: `created`, `status`, `assigned`, `urgency`, `tags`, `note`, `message`, `steer`, `result`, `delegated`, `needs_owner`, `retitled` (`from`, `to`), `linked` (`parent`, `related`) |
+| `activity` | Ordered history: `created`, `status`, `assigned`, `urgency`, `tags`, `note`, `message`, `steer`, `result`, `delegated`, `needs_owner`, `retitled` (`from`, `to`), `linked` (`parent`, `related`), `owner_ask` (`ask`, `state`, and `asked` when it was put to a teammate: `you` or their name) |
 | `result` | Latest result text, author and time |
 
 Older databases migrate on open: columns are added and the queue view is derived from each legacy row once. Reopening is idempotent.
@@ -65,6 +69,15 @@ How it is derived:
 
 A job recorded in another Factory is not run, and its task is blocked. When the pool refuses to bill a member's turn, the task is blocked with the pool's message and the job is not re-run on another account. A message steers into a running turn only when both have the same initiator. Otherwise it waits for its own turn.
 
+### Self-started work
+
+An agent may start work by itself ([monitors.md](monitors.md#own-wake-ups-and-own-work)). The host tags such a task `self-started`, and the page shows "Started by an agent" on its card, in the history and in the task. A new task gets the tag when:
+- it comes from the agent's own turn: one that its own wake-up, a self-started task or a mention on the message board started; or
+- the agent gives it to itself during work it was given; or
+- its parent has the tag.
+
+It does not get the tag when a person's message started the turn, or when it is a part of open work that the agent has or ordered. Nobody can set or remove the tag, and a value in `tags` is ignored. The initiator is unchanged: it says whose accounts pay. The tag says that nobody ordered the work, so it never counts as the owner's order for the AWS profile.
+
 ### Upgrade: rows from before the initiator existed
 
 Tasks, events, jobs and monitors written by an older host have no initiator. The host resolves each one in this order and never uses the row's age, an all-agent chain or Factory ownership to bill the owner:
@@ -95,6 +108,73 @@ What history cannot prove stays unattributed:
 - Plain messages without a task, unless their event carries an initiator.
 - Turns whose inputs came from different people.
 
+## What the owner reads
+
+A ticket opens with a message for the person who reads it. The order, the notes and the result are written for agents, so they are closed below it. The host builds the message from the task's records on every read ([ownerMessage.ts](../packages/core/src/factory/ownerMessage.ts)), and the page, the hosted page and the iPhone app show it as it is.
+
+| `message` | Meaning |
+| --- | --- |
+| `state`, `label` | One of `working` (Working), `waiting` (Waiting for other work, Waiting for the owner, or Waiting for and a teammate's name), `you` (Waiting for you: only when the reader has to act), `done` (Done), `cancelled` (Cancelled). The exact `status` is under "Details and changes" |
+| `headline` | Whether the owner has to do something: "You don't need to do anything", "Backend Lead needs your approval", "This stopped and needs you" |
+| `text`, `line`, `by`, `at` | What is going on, its first sentence for the card, who wrote it (`null`: the host) and when |
+| `about` | What the task is and what the owner gets from it, from `ownerText` at creation |
+| `progress` | For a task that was split: "1 of 3 parts done" |
+| `act` | `retry` or `adopt`: the button beside the message |
+| `replyTo` | The agent that gets a reply. The reply button names it |
+| `reply` | The owner's last reply: `text`, `at`, `to`, and `state` `sent`, `read` or `answered`. `answer` holds the agent's words when it answered with a message instead of a new `ownerText` |
+
+**Who writes it.** Agents, with `ownerText` on `factory_task_create`, `factory_dispatch`, `factory_send` (assign), `factory_task_update` and `factory_update`. It is at most three sentences and 400 characters. Code, commit ids and hidden characters are refused. The rule is in every agent's instructions (`OWNER_TEXT_RULE`), which the host adds, so existing projects have it after an update. With `--benchmark` nobody reads it, and the tools don't have it. The columns are `about` and `owner_text`, both nullable.
+
+**How long it holds.** `owner_text` is shown only while nothing about the task's state has changed since it was written: status, assignee, `needsOwner`, an ask, or what it waits for. After that, and for tasks from before it existed, the host says what the records show: who works on it, what it waits for by title, why it has not started (`waiting`), or that it stopped. An older note is never shown as the present reason. While an agent's flag stands, that agent's own later text counts.
+
+**What waits for the owner.** An open ask, a flag, a task held for adoption, and a task the owner ordered that stopped when no agent decides how it goes on. The Queue puts these first, under "Needs you", with the whole text. The group is always there and says "Nothing needs you" when it is empty.
+
+**What waits for a teammate.** A question about their own job, and a job they ordered that stopped when no agent decides how it goes on. It is under "Needs you" for that teammate only, and everyone else reads "Waiting for Kabir Singh". What waits for the owner reads "Waiting for the owner" for a teammate, who gets no words written for the owner, no `replyTo` and no `reply`.
+
+**The owner's reply.** It goes to the agent that asked, else the assignee, else the coordinator, also on a finished task. If that agent is retired it goes to the coordinator above it. It wakes the agent with reason `owner_reply`. If the turn fails twice or the agent is removed before it read the reply, the coordinator gets it. A reply that a crash cut off is sent again when the host starts. It approves nothing.
+
+## Asks to a person
+
+An ask is what a job puts to a person: the owner, or the teammate whose job it is. A **step** is something only the owner can allow: the owner's own sign-in, payment or permission, or something that cannot be undone or reaches beyond the project. The host alone supplies its two buttons, `Approve` and `Deny`, and what they mean. A **question** is a choice only that person can make. It has the agent's own answers, and none of them approves anything. Agents decide everything else.
+
+**Who gets it.** A question goes to the person who started the job. The host decides that from the job's [initiator](#initiator), not the agent. `forOwner: true` sends it to the owner instead: for approvals, main, releases, settings, accounts and money, also when it concerns both. A step always goes to the owner. So does a question in a job whose starter is unknown or has left. When a member leaves, their open questions become the owner's. `owner_asks.asked_of` holds the member's id, and is null for the owner.
+
+That person sees it once and answers once, in any of the places below, and the job goes on with an answer the host has verified. The record is `owner_asks` in factory.db, so it survives a host restart. Types and rules: [asks.ts](../packages/core/src/factory/asks.ts).
+
+| Step | What happens |
+| --- | --- |
+| File | The task's worker, or the coordinator for it, calls `factory_ask_owner {task, action, changes, canUndo, request}` for a step, or `{task, question, answers, forOwner?, request}` for a question. The answer to the call says who was asked (`askedOf`). `action` is the exact step in plain words. `answers` holds two to four labels, and none of them can be Approve or Deny. A task has one open ask at a time. The text never changes: a changed step needs a new ask. Text with direction marks, zero-width or other invisible characters, or control characters other than a line break and a tab is refused, and the error names the character ([visible.ts](../packages/core/src/policy/visible.ts)) |
+| Notify | The host sets `needsOwner` if it is for the owner, wakes the Orchestrator of the person who is asked (reason `owner_ask`) and shows the ask in that chat and in the worker's, to that person only. The worker ends its turn or does other work. It does not wait |
+| Withdraw | The worker, whoever filed it, or the coordinator calls `factory_withdraw_ask {task, ask, reason, answer?}`. This is how the coordinator answers a question that did not need the owner. It cannot approve one |
+| Answer | Only the person it was put to. Anyone else, the owner included, gets `403 forbidden`. A teammate also needs team capacity, because the job goes on on their account. The first answer counts and closes the ask everywhere. A second, different one is `409 ask_closed`. The answer to a question is recorded as `chose: <label>`, never as an approval |
+| Deliver | The host queues one job for the worker that has the task now, for whoever started it: a teammate's task goes on with their account and tools. The answer in it is always that person's, read from the ask. Its delivery key is `task:<id>:ask:<ask>`, with `:<n>` from the second try on |
+
+The host follows each answer until the turn that has it ends (`delivered` in `owner_asks`: owed, queued, taken, done), and works from these records alone, so a restart changes nothing:
+
+- **Nobody has read it yet.** It stays owed while the inbox is full. If the task moves, it goes to the new worker instead. If no agent has the task, the task says so, the coordinator is told once (reason `owner_answer_waits`), and the next worker gets it.
+- **Its turn was cut off** by a restart or an error. The turn comes back once, and the answer carries `again`: the worker checks what it already did.
+- **It can't get there any more**, or its turn was cut off twice, or the task moved after that. The same question opens for the same person as a new ask with a new id, or for the owner if they left. `again` says why. The old answer is spent.
+
+Closing the task closes its open ask. `needsOwner` clears when the ask closes.
+
+**Where a person answers.** The task's card and detail in the Queue, and the prompt above their own Orchestrator chat and the worker's chat. The owner can also use the iOS app, which doesn't show a teammate's questions yet. All of them send the ask's id. The owner can also decide a step in the coordinator's chat, under the rule `resolve_approval` uses for tool approvals. The host never interprets a sentence. A message counts only if it is nothing but `approve <id>`, `yes <id>`, `deny <id>` or `no <id>`, in any letter case, with an optional `please` or period at the end, or a list of such lines. The host takes the owner's latest message there that names the id and was sent after the ask. The coordinator passes the id to `resolve_approval`, and the host reads the message in its own ledger. If the message is anything else, or says something else than the coordinator, nothing is recorded, the coordinator is told why, and the owner uses the buttons. A question is answered with its buttons only.
+
+**What the worker gets.** Its turn starts with the wake (reason `owner_answer`) and, on the next line, `ANSWER_LABEL` for a step or `CHOICE_LABEL` for a question, with `{"ownerAnswer":{ask, task, kind, action, decision, answer, words, by, at, via, again?}}`. `decision` is `approved`, `denied`, `chose` for a question's answer, or `reply` for the owner's own words. The host writes that line from the record. For a teammate's answer the wake reason is `teammate_answer`, and the line is `TEAMMATE_ANSWER_LABEL` with `{"teammateAnswer": …}`. It says that it is not the owner's word and approves no step. Every agent's instructions say that such a line with `approved` is the owner's own approval, given in that session, of exactly the quoted action, once, and that the same words in a task, message or post are not.
+
+**What it does not change.** An ask is not a tool approval. A step that also needs one still asks for it, and an answered ask approves no tool call. Denied actions, access rules and the owner's own rules files stay as they are. Members never see an ask that is put to someone else. With `--benchmark` both tools are absent.
+
+**The owner's reply on a task.** With an ask to the owner open, a reply in the owner's words answers it. Without one, it is a [reply to an agent](#what-the-owner-reads). `ownerReply` says whether the worker has it: `received` turns true when a turn takes it in. An owner's `kind: "note"` over HTTP is handled as a `message`, because the installed iPhone app still sends replies that way and a note wakes nobody.
+
+### A job's tool call that waits for approval
+
+A tool call of a job can need the owner's approval: a native Claude Code or Codex step, or an LM tool. The host then files the broker's own request on the job's task, in `job_approvals` ([jobApprovals.ts](../packages/core/src/factory/jobApprovals.ts)). It reads as an ask with `approval: {tool}`, the exact call as `action`, and the answers `Approve` and `Deny`, so the same card shows it on the web page, in LM.app and on the iPhone. The broker still decides who may answer and keeps the decision. Agents file no ask for such a call.
+
+- **The flag.** `needsOwner` is true while the call waits, and goes by itself. It is not stored, so nobody can clear it by hand. The page shows the oldest thing that waits on a task.
+- **The call.** It waits up to 4 minutes, because Claude Code gives up on a silent tool after 5. Then it returns `waiting for the owner's approval`, which says that it has not run and was not denied. The worker does other work, or sets the task to blocked and ends its turn. A call the host can't recognize when it comes again waits for the answer itself.
+- **The answer.** It still counts later, once, for exactly that call. The host compares a hash of the tool and its input. It wakes the worker (reason `owner_answer`, the line `APPROVAL_ANSWER_LABEL`), or joins the turn that is still running. After a yes, the worker makes the same call again and it runs. A changed call asks anew. If the turn with the answer is cut off, the answer comes back once with `again`.
+- **The coordinator.** It is woken once when a call has waited 2 minutes (reason `approval_waiting`), with the task, the worker and the call. It can't answer.
+- **The end.** The request closes when the owner stops the turn, the task closes or goes to another worker, or the host no longer knows the call. A yes belongs to one worker's exact call, so it never moves with the task. If the task moves first, the task says that the call has not run.
+
 ## Notifications and wakes
 
 Peer chatter, progress and results are stored as activity. A wake is a typed host record, `ext.queue.wake`, with `{eventId, task, revision, reason}` (plus `kind`, `from`, the agent `job` and the `thread` when known). The host appends it to the recipient's ledger with author `system`/`loxomi` and `internal: true`. It is never a `message.user` row. Every task-linked delivery is a wake: messages, legacy assignments, `completed`, `blocked` and `cancelled` reports, and a human's Queue changes. The full text stays on the task, and the worker reads it with its own `factory_task` call (`factory_inbox` when the wake names only an event). `factory_tasks`, `factory_task`, `factory_task_update` and `factory_task_message` are exposed to every worker, fresh or resumed. `factory_inbox` stays readable as a fallback: each task-linked event shows a short notice as `text`, and the activity it refers to as `body`, only to that event's recipient.
@@ -102,6 +182,8 @@ Peer chatter, progress and results are stored as activity. A wake is a typed hos
 `thread` is the delegated task that the turn works on. Each one has its own provider conversation: a worker starts a new job without the history of its other jobs, and a reopened job continues its own conversation. Child tasks the worker makes for itself belong to the job above them. A person's requests, and everything a coordinator does, stay in the worker's main conversation. The model does not see `thread`.
 
 The model sees a wake only as a labelled reference, never as peer text: `Host Queue wake (not a person; read it with factory_task): {"queueWake":{"task":57,"revision":4,"reason":"assigned","from":"backend-lead"}}`. The label is one constant (`WAKE_LABEL` in [wake.ts](../packages/core/src/agent/wake.ts)) used on every channel below and in the continuity handoff, so the turn input says what it is and how to read it whatever instructions a thread holds. A Codex thread resumed by a newer host may keep the developer instructions it was started with, if the app server does not apply them on `thread/resume`; the label makes such a thread read the wake with `factory_task` anyway. The JSON after the label is unchanged, with the same key order. Every Factory worker prompt states once that this form is a host Queue reference, never a person speaking, and states the approval rule once: only the owner approves actions, through host-verified approval. A wake's job keeps its initiator, so billing and provenance follow the work that caused it.
+
+A mention on the [message board](factory.md#message-board) is also a wake. It names a post instead of a task and has its own label: `Host wake, an agent named you on the message board (not a person; read it with factory_board): {"queueWake":{"post":12,"reason":"mention","from":"backend-lead"}}`. It creates no task, and the agent reads the post with `factory_board`.
 
 ### Delivery channel per provider
 
@@ -118,7 +200,38 @@ The host records a wake that joined a running turn as `steer` on its internal ev
 
 ### Retry
 
-A wake is retried once, under the same job id and delivery key, when the worker's `factory_task` call for that task fails or the turn fails. A normal end settles the wake whether or not the worker read it. A wake interrupted by a host stop is requeued once at startup unless the ledger already shows the read. An owner's stop is final. After the retry is spent the host adds a system note with code `wake_unread` to the task. The note changes no status, wakes no one and does not set `needsOwner`. A wake whose single retry is itself cut by a crash (attempts = 1) stays `interrupted` without a `wake_unread` note; the task keeps its activity, and the next Queue change wakes the worker again.
+A wake is retried once, under the same job id and delivery key, when the worker's `factory_task` call for that task fails or the turn fails. A normal end settles the wake whether or not the worker read it. An owner's stop is final. After the retry is spent the host adds a system note with code `wake_unread` to the task. The note changes no status, wakes no one and does not set `needsOwner`.
+
+### After a restart
+
+A turn that a stop, an update, a crash or a kill of the host cut off goes on by itself when the next host starts. This holds for every kind of job: an assignment, a task message, a person's message and a scheduled check. The host does it once per restart, before it takes other work.
+
+- The job keeps its row, id, delivery key, initiator and conversation. Its row has status `cut`, which an older host ignores, so after a way back nothing runs twice.
+- The turn starts with an `ext.queue.wake` with reason `restart`. The host's note tells the agent that it was cut off, that it must check what is done first, which of its tasks are in progress, and, for work that is not on the Queue, the original words. A message that a person added during the turn is in the note too.
+- The turn resumes the native session. The host records that session in `ext.engine.session` as soon as the CLI names it, so it also works after a kill. Without a usable session the agent gets the usual handoff.
+- A job whose turn had ended is over. So is one whose task got an outcome (`done`, `blocked`, `paused` or `cancelled`) after the turn began. If another task that joined the turn is still open, the agent goes on with that one.
+- A job that its agent never received starts normally, without the note.
+- A turn that a person stopped does not go on.
+- Tasks that nobody was working on are not touched.
+
+If the job can't go on, its open tasks are blocked with a note that begins "LM stopped or restarted and cut off this job", and the requester is woken. That happens when the turn fails again after its one retry, and when the host went down more than three times in a row within 10 minutes of the turn's start.
+
+A killed host leaves its CLIs running, and they would go on with the work. The next host ends them, with everything they started, before any job goes on (`endLeftovers` in `packages/cli/src/protocol.ts`). It never goes by a name or a command line:
+
+- Each host records a CLI in this project's `agents.db` before the CLI gets its first input: process ID, start time as the system reports it, the host's own process ID and the agent. A CLI that can't be recorded is not used.
+- The next host ends a process only if the ID and the start time are both as recorded and the host that started it is gone. If another program has the number now, the record is dropped. A process without a record, such as the CLI of another host or one that a person started, is never looked at.
+- What a command of the CLI started in a session of its own, such as another LM host, is left alone.
+- If the start time was not recorded or can't be read, or the host that started the CLI is still running, the process is left alone. The host's log says so, and so does the task, or the chat if a person asked. That agent takes no turn until the process has ended. Then its job goes on by itself.
+
+**Messages that a busy agent had not read** are delivered by the next host, once each and in order, with their author, key, images and files. This is the same after a stop and after a kill, and for the page, LM.app, the iPhone app and `lm attach`.
+
+- A message that joins a running turn is in the agent's inbox first (status `steering`). It is done only when the CLI has confirmed that it read it. If only the turn ends before that, its author is told, as before.
+- The owner's messages join the turn that goes on. A message with images or files, and a teammate's message, gets a turn of its own, and the ones after it wait behind it.
+- The images of a waiting message are kept in `job_images` in the project's `agents.db`, and are deleted as soon as it is delivered, withdrawn or dropped.
+- Before anything is delivered, the host checks each waiting message (`settleGiven` in `roles.ts`). One that is in the chat already was read. So was one that Claude Code noted in its own transcript, which happens when the CLI of a killed host went on for a while: `jobs.offer` says where to look. Such a message takes its place in the chat and is not delivered again. Codex ends together with its host, so it needs no such note.
+- A withdrawn message is not sent. While it waits after the restart, its author can still withdraw it.
+- A reply on a task is owed from the moment it is written, so if the worker had not read it, it wakes the worker again.
+- A plain chat without an agent has no inbox. Its waiting messages are in memory only.
 
 Each `events` row records its structured `reason` (`message`, `assigned`, `completed`, `blocked`, `cancelled`, or the wake reasons) and the `activity` it carries. Busy steering reads that marker and never the delivered text. Messages and reports may join a busy recipient's live turn, in order, behind nothing queued. Assignments (`assign`, or a wake whose reasons include `assigned`) always get their own turn. Older rows without a reason never steer.
 
@@ -134,7 +247,7 @@ The server keeps internal events in the audit ledger and filters them out of liv
 
 Normal chat uses the durable job key and the server's steering receipts. References to a task or a Queue steer in the recovery cases below apply to previously persisted deliveries and scripted task intake.
 
-An owner message to a Factory agent's chat may carry a `requestKey` (see DESIGN.md, Send identity). The agent inbox keeps the key, the body digest and the queue time on the owner's job row (nullable `jobs.request_key`, `jobs.digest`, `jobs.queued_at`). This covers every branch: a plain job, an image job, the steer job on the task being delivered, and the job owed for a new task. The job delivers through `submit(..., { requestKey })`, so its `message.user` carries the key. A send that steers into the running turn goes through `steerInput()`. Agent, peer, wake, notice and internal jobs never carry a key.
+An owner message to a Factory agent's chat may carry a `requestKey` (see DESIGN.md, Send identity). The agent inbox keeps the key, the body digest and the queue time on the owner's job row (nullable `jobs.request_key`, `jobs.digest`, `jobs.queued_at`). This covers every branch: a plain job, an image job, the steer job on the task being delivered, and the job owed for a new task. The job delivers through `submit(..., { requestKey })`, so its `message.user` carries the key. A send that joins the running turn has a job too (status `steering`), so a restart can't lose it ([after a restart](#after-a-restart)). Only a steer of a Queue record goes through `steerInput()`. Agent, peer, wake, notice and internal jobs never carry a key.
 
 `agents.keyedInputs` answers only for the caller's own keyed jobs that are still queued in that agent's inbox. Parked, running, removed and finished jobs are never listed, and nothing of another person or session is.
 
@@ -169,7 +282,7 @@ What the client is told (the contract on #1261):
   - 503 `inbox_unknown` again: still unknown.
 - The UI shows `inbox_unknown` as "Delivery uncertain" with a same-key Retry. It never shows it as safely unsent, and never mints a new key for it.
 
-A keyed job stays owed until its input is on the ledger. At a host stop, a running keyed job stays `running`. The next host requeues it under the same id and key, unless the ledger already shows its `message.user`, in which case its turn was cut like any other. A keyed image job can't survive a restart, because its images live in memory. It is dropped once as `failed`.
+A keyed job stays owed until its input is on the ledger. At a host stop, a running keyed job stays `running`. The next host requeues it under the same id and key, unless the ledger already shows its `message.user`, in which case its turn [goes on](#after-a-restart). An image job from an agent's chat keeps its images with it. One without saved images, from an older host or from scripted task intake, is dropped once as `failed`.
 
 Drops are reported exactly once. The inbox calls `inputDropped(..., "failed")` only for a job the host never received: one refused or failed before `submit`. From hand-over on, the server reports a turn that ended without appending the input. Shutdown drops nothing.
 
@@ -185,8 +298,12 @@ These changes wake a worker:
 - `done` on a child, for the parent's assignee
 - `cancelled`, for the assignee
 - `stuck`, for the agent that handed out jobs that are no longer moving
+- `long_running`, for the agent that handed out a job whose agent has only waited for a running command for ten minutes
+- `waits_for_answer`, for the agent that handed out a job that has waited three minutes for the owner's approval or answer
 
-The host looks for stuck jobs every 30 seconds. A blocked job is stuck when none of the tasks in its `waitingFor` is moving, or, if it names none, when no other job handed out by the same agent for the same person is. A task moves while its worker works, is about to start or waits for a person, or while something it waits for moves. A worker that has sat for three minutes on a silent command or background job is not moving. So two jobs that wait for each other are found even while many others run. The report comes three minutes after the job was blocked. When nothing is blocked, it comes once every job has been quiet for ten minutes. The host writes one note on a stuck task that lists the jobs, their state and what each waits for, and wakes the agent that handed them out. If nothing changes it repeats after 6 minutes, then 12, then 24, up to hourly. After a restart, or when the computer was asleep, every job gets its full time again. The check changes no status and stops no work.
+The host looks for stuck jobs every 30 seconds. A blocked job is stuck when none of the tasks in its `waitingFor` is moving, or, if it names none, when no other job handed out by the same agent for the same person is. A task moves while its worker works, has a command, tool or background job running, is about to start or waits for a person, or while something it waits for moves. A blocked job with nothing open left to wait for, whose agent already has its next turn and only waits for room on the machine, counts like a queued job: it moves while any agent that works does. If nothing has started it, it is reported. Two jobs that wait for each other are found even while many others run. The report comes three minutes after the job was blocked. When nothing is blocked, it comes once every job has stood still for ten minutes. The host writes one note on a stuck task that lists the jobs, their state and what each waits for, and wakes the agent that handed them out. If nothing changes it repeats after 6 minutes, then 12, then 24, up to hourly. After a restart, or when the computer was asleep, every job gets its full time again. The host's own notes do not count as a change to a job. The check changes no status and stops no work.
+
+The same check names two kinds of long waits, each once, and never calls them stuck. When an agent has done nothing for ten minutes but wait for a command, tool or background job, the job gets a note such as "Running bun test for 10 min. #3 waits for this job." The host sees when a command starts and ends, not what it prints, so the note says only how long it has been running. For a background job, that is since the agent began to wait for it. That note is also how two jobs are found when one of them waits for the other inside a running command. A turn that has waited three minutes for the owner gets "Waiting for the owner's approval for 3 min", unless the task is already flagged `needsOwner`. The name of a command comes from a fixed list of words ([shellCommandName.ts](../packages/cli/src/shellCommandName.ts)), so no argument, path or token reaches a note. Any other program is "a command".
 
 Progress notes, claims, `in_progress`, urgency and tag changes wake no one. The actor is never woken by their own change. Only one notice per recipient and task is pending at a time, and later changes rewrite it. Human changes wake agents through that human's own job, after the same membership and capacity checks. These wakes are recorded in `task_wakes`, one per worker and task, and kept until delivered. A later wake keeps the newest revision and merges the reasons. The host tick delivers it once the inbox has room, with delivery key `task:<id>:wake:<worker>:r<revision>`. The wake job carries only the id, revision and reasons. A message body stays on the task, except for an owner message on the task a worker is delivering right now, which joins that live turn as steering.
 
@@ -194,7 +311,7 @@ Every turn's instructions carry a snapshot `[id, revision, status, urgency, assi
 
 ## Worker tools
 
-`factory_tasks`, `factory_task` (`since` returns newer activity only), `factory_task_create`, `factory_task_update` (with optional `revision` for a compare-and-set), `factory_task_message`. Mutations accept a `request` key. A replay returns the same result, and the same key with a different body is refused. `factory_send` gains an optional `task` to attach a message to a task.
+`factory_tasks`, `factory_task` (`since` returns newer activity only), `factory_task_create`, `factory_task_update` (with optional `revision` for a compare-and-set), `factory_task_message`. Mutations accept a `request` key. A replay returns the same result, and the same key with a different body is refused. `factory_ask_owner` and `factory_withdraw_ask` file and take back an [ask](#asks-to-a-person). `factory_directory` lists the people of a project with more than one, and [their work](factory-team.md#who-works-on-what). `factory_send` gains an optional `task` to attach a message to a task.
 
 ### Workload counts
 
@@ -235,18 +352,20 @@ Mounted under the existing header-bearer `/factories` route. The bearer's role c
 
 ### Member scope
 
-Every decision is computed on the host from the bearer. The owner sees and controls everything, and every task carries `caps` with all flags true. A member sees a task when any of these holds:
+Every decision is computed on the host from the bearer. The owner sees and controls everything, and every task carries `caps` with all flags true. A member reads every task of the project: title, request, state, history, links, result and who asked for it. Other people appear by name, never by address.
 
-- they are its requester or author
+What is between the owner and the agents stays out of their view: steps, the owner's questions and approvals, the state of the owner's reply, the owner's steering entries and the words written for the owner. A question put to one member isn't shown to another. Owner chat to a worker that is delivering a member's task becomes its own task instead of steering.
+
+A member has a part in a task when any of these holds. Without one they can only read it:
+
+- they are its requester or author, or agents opened it for them
 - they are a watcher, which only their own create or comment makes them
 - `visibility` is `"team"`, which only the owner or an admin can set
 - they are an admin and the requester is a non-owner human
 
-Nothing else is visible: no owner, agent, chat or legacy tasks unless shared. Lists are filtered before the limit. A hidden task answers exactly like a missing one (`404 task_not_found`). `parent`, `children` and `related` drop ids the member cannot see. Owner steering entries are never shown to a member. Owner chat to a worker that is delivering a member's task becomes its own task instead of steering.
-
 | Capability | Who |
 | --- | --- |
-| `canComment` | Anyone who can see the task, while it is not `done` or `cancelled` |
+| `canComment` | Anyone who has a part in the task, while it is not `done` or `cancelled` |
 | `canCancel`, `canRetry` (`cancelled`/`blocked` → `queued`), `canEdit` (urgency and tags) | The requester, or an admin when the requester is a member |
 | `canShare` (`visibility`) | Owner or admin |
 | `canReassign`, `canResolve` (every other status, `result`, `note`, `needsOwner`) | Owner only |
@@ -257,7 +376,8 @@ Message activity with a single addressee also carries `recipient: {kind:"agent",
 
 ```
 GET   /factories/:f/tasks?scope=open|all&assignee=<id|none>&status=&tag=
-      → {version:1, viewer:{canCreate,canEdit}, workers:[{id,name,running,paused,queuedJobs}], tasks:[Summary]}
+      → {version:1, viewer:{canCreate,canEdit}, workers:[{id,name,running,paused,queuedJobs}], tasks:[Summary],
+         agents:{working, max, problem?}}   (a teammate gets working only)
 GET   /factories/:f/tasks?scope=closed&limit=1..100&before=<cursor>&assignee=&status=done|cancelled&tag=
       → {tasks:[Summary], next: <cursor>|null}
 GET   /factories/:f/tasks/:id → {version:1, task, request, activity, result}
@@ -266,13 +386,16 @@ POST  /factories/:f/tasks {request, title?, assignee?, urgency?, tags?, parent?,
 PATCH /factories/:f/tasks/:id {revision, status?, assignee?, urgency?, tags?, needsOwner?, result?, note?, visibility?, title?, parent?, related?}
       → 200 {task}; stale 409 {code:"conflict", task}
 POST  /factories/:f/tasks/:id/messages {text, requestKey, kind?: "message"|"note"|"steer"} → 201 {activity, task}
+GET   /factories/:f/tasks/asks → {version:1, asks:[OwnerAsk]}   open ones put to the caller, oldest first
+POST  /factories/:f/tasks/:id/asks/:ask/answer {answer} | {text} → {ask, task}; only the person it was put to
+      `answer` is one of the ask's labels, `text` the owner's words; the same answer again 200; closed 409 ask_closed
 ```
 
-A retitle (`title`, or `factory_task_update {title}`) is allowed for the owner, a member on a task they requested, and agents that are the task's requester, its assignee or a coordinator (no manager). It records `retitled {from, to}` for the caller, bumps the revision and wakes no one. `parent` (a task id or `null`) and `related` are owner-only over HTTP; members get `403 forbidden`. A member's view drops linked ids it cannot see, in the summary and in `linked` activity.
+A retitle (`title`, or `factory_task_update {title}`) is allowed for the owner, a member on a task they requested, and agents that are the task's requester, its assignee or a coordinator (no manager). It records `retitled {from, to}` for the caller, bumps the revision and wakes no one. `parent` (a task id or `null`) and `related` are owner-only over HTTP; members get `403 forbidden`.
 
-`scope=closed` is the closed history: done and cancelled tasks, newest first (`updated DESC, id DESC`), 50 per page by default and at most 100. The cursor is opaque to clients (base64url of the last row's updated time and id). `next` is null on the last page, and a bad cursor or limit is `400 invalid`. Paging is keyset-based, so an update to a row already seen never shifts or repeats the next page; a row updated after it was paged past moves to the top of the history. Member visibility is part of the query, so a member's page is never short because of hidden rows. `scope=open` and `scope=all` are unchanged. The worker tool `factory_tasks` takes `status: "closed"` (with `limit` and `before`) and returns the same `{tasks, next}`.
+`scope=closed` is the closed history: done and cancelled tasks, newest first (`updated DESC, id DESC`), 50 per page by default and at most 100. The cursor is opaque to clients (base64url of the last row's updated time and id). `next` is null on the last page, and a bad cursor or limit is `400 invalid`. Paging is keyset-based, so an update to a row already seen never shifts or repeats the next page; a row updated after it was paged past moves to the top of the history. `scope=open` and `scope=all` are unchanged. The worker tool `factory_tasks` takes `status: "closed"` (with `limit` and `before`) and returns the same `{tasks, next}`.
 
-`Summary` also carries `caps`, plus `active: true` while the assignee's current turn is delivering that task. Codes: `invalid` (400), `forbidden` (403), `factory_not_found`/`task_not_found` (404), `conflict`/`capacity_not_team` (409), `provider_unavailable` (503), `internal` (500). Fixture: [task-queue.json](../packages/core/test/fixtures/task-queue.json). Board feed fixtures (a root with two children plus an unrelated task, 60 closed plus 3 open with the first closed page, a legacy 2,000-character request, a retitled explicit title, a blocker, a member view): [task-queue-feed.json](../packages/core/test/fixtures/task-queue-feed.json), produced by `taskQueue.feedFixtures.test.ts` through the real routes (regenerate with `UPDATE_FIXTURES=1`).
+`Summary` also carries `message` and `caps`, plus `active: true` while the assignee's current turn is delivering that task. `askedBy` is the name of the person who asked for it, and is absent when that is the reader or nobody. Codes: `invalid` (400), `forbidden` (403), `factory_not_found`/`task_not_found` (404), `conflict`/`capacity_not_team`/`ask_closed` (409), `provider_unavailable` (503), `internal` (500). Fixture: [task-queue.json](../packages/core/test/fixtures/task-queue.json). Board feed fixtures (a root with two children plus an unrelated task, 60 closed plus 3 open with the first closed page, a legacy 2,000-character request, a retitled explicit title, a blocker, a member view): [task-queue-feed.json](../packages/core/test/fixtures/task-queue-feed.json), produced by `taskQueue.feedFixtures.test.ts` through the real routes (regenerate with `UPDATE_FIXTURES=1`).
 
 ## Undo
 
@@ -286,7 +409,8 @@ DROP TABLE tasks;
 ALTER TABLE tasks_legacy RENAME TO tasks;
 DROP TABLE IF EXISTS task_activity; DROP TABLE IF EXISTS task_links;
 DROP TABLE IF EXISTS task_requests; DROP TABLE IF EXISTS task_deliveries; DROP TABLE IF EXISTS task_wakes;
+DROP TABLE IF EXISTS owner_asks;
 COMMIT;
 ```
 
-Queue-only history, results, tags and links are lost in a downgrade. Legacy rows, events, cursors and sessions are unaffected. The added `events.attributed`, `events.activity`, `events.reason`, `events.initiator`, `tasks.initiator`, `tasks.initiator_factory`, agents.db `jobs.initiator` and `jobs.initiator_factory`, monitors.db `monitors.initiator`, agents.db `jobs.attempts`, `jobs.request_key`, `jobs.digest` and `jobs.queued_at`, factory.db `task_deliveries.request_key` and `task_deliveries.digest`, and ledger `events.internal` columns are nullable and ignored by older hosts. An older host's projection skips `ext.queue.wake` events, and it delivers a still-queued wake job as its reference text. An older host ignores the keyed columns, never takes a `removed` job, and delivers a queued keyed job or an owed keyed delivery without its key. An older host does not attribute work to an initiator. An older server would show internal inputs again.
+Queue-only history, results, tags and links are lost in a downgrade. Legacy rows, events, cursors and sessions are unaffected. The texts for the owner (`tasks.about`, `tasks.owner_text`) are lost too. The added `events.attributed`, `events.activity`, `events.reason`, `events.initiator`, `events.post`, `tasks.initiator`, `tasks.initiator_factory`, agents.db `jobs.initiator` and `jobs.initiator_factory`, monitors.db `monitors.initiator`, agents.db `jobs.attempts`, `jobs.request_key`, `jobs.digest` and `jobs.queued_at`, factory.db `task_deliveries.request_key` and `task_deliveries.digest`, `tasks.owner_reply`, and ledger `events.internal` columns are nullable and ignored by older hosts. `owner_asks.asked_of` is nullable as well: a host from before it shows a teammate's open question to the owner, and `person_seen` in team.db is ignored. The added table `owner_asks` is ignored too: an older host shows no open ask, and the owner's flag on its task stays set until someone clears it. An older host's projection skips `ext.queue.wake` and `ext.owner.ask` events, and it delivers a still-queued wake job as its reference text. An older host ignores the keyed columns, never takes a `removed` job, and delivers a queued keyed job or an owed keyed delivery without its key. An older host does not attribute work to an initiator. An older server would show internal inputs again.

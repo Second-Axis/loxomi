@@ -31,6 +31,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>LM uses the camera when you take a photo to add to a message.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Aakash Bhatnagar</string>
 	<key>NSLocalNetworkUsageDescription</key>

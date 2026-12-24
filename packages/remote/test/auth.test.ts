@@ -65,16 +65,40 @@ describe("google workspace verification", async () => {
 });
 
 describe("remote surface and routes", () => {
-  test("only Settings and team jobs are remote; owner-bearer operations are not", () => {
-    for (const op of ["directory", "events", "detail", "send", "resolve", "stop", "model", "effort", "create", "configure", "merge", "sign-in", "projects", "session"])
+  test("a member's remote ops are Settings, team jobs, the Queue, the questions put to them, agent chats, their own MCP servers, sharing their own accounts, the message board, their own Claude sign-in, the agents they bring, a program's sign-in and their own connections from outside; owner operations are not", () => {
+    for (const op of ["directory", "detail", "events", "send", "queued", "unsend", "answer", "resolve", "message-board", "mcp-list", "mcp-add", "mcp-remove", "account-share", "account-uses", "task-asks", "task-answer",
+      "usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel", "bring-agents", "connect-choices", "connect-approve",
+      "connections", "connection-add", "connection-change", "connection-remove"]) expect(remoteOp(op)).toBe(true);
+    for (const op of ["steer", "new", "branch", "approvals", "approval-decide", "host-stats", "stop", "model", "effort", "create", "configure", "merge", "sign-in", "projects", "session", "usage-signin-remove"])
       expect(remoteOp(op)).toBe(false);
     expect(remoteOp("enroll")).toBe(true);
-    expect(REMOTE_OPS.size).toBe(21);
+    expect(REMOTE_OPS.size).toBe(48);
   });
   test("each Settings op maps to exactly one backend v2 route; unknown fields rejected", () => {
     expect(settingsRoute({ op: "team", factory: "fac1" })).toEqual({ method: "GET", path: "/factories/fac1/team" });
     expect(settingsRoute({ op: "member-set", factory: "fac1", member: "user:b@" + DOMAIN, role: "user" }).path).toBe("/factories/fac1/members/b%40corp.example.com");
     expect(settingsRoute({ op: "job", factory: "fac1", agent: "builder", text: "hi" })).toEqual({ method: "POST", path: "/factories/fac1/jobs", send: { agent: "builder", text: "hi" } });
+    // A teammate's agents (task 981). The host reads the contribution itself.
+    const contribution = { version: 1, agents: [] };
+    expect(settingsRoute({ op: "bring-agents", factory: "fac1", action: "state" })).toEqual({ method: "GET", path: "/factories/fac1/contributions" });
+    expect(settingsRoute({ op: "bring-agents", factory: "fac1", action: "send", contribution })).toEqual({ method: "POST", path: "/factories/fac1/contributions", send: { contribution } });
+    expect(settingsRoute({ op: "bring-agents", factory: "fac1", action: "withdraw", id: 3 })).toEqual({ method: "DELETE", path: "/factories/fac1/contributions/3" });
+    for (const bad of [{}, { action: "approve" }, { action: "send" }, { action: "send", contribution: "x" }, { action: "send", contribution, id: 1 }, { action: "send", contribution, person: "bo" },
+      { action: "send", contribution: { version: 1, agents: ["x".repeat(330_000)] } }, { action: "state", id: 1 }, { action: "withdraw" }, { action: "withdraw", id: "3/../4" }])
+      expect(() => settingsRoute({ op: "bring-agents", factory: "fac1", ...bad })).toThrow();
+    expect(settingsRoute({ op: "mcp-list", factory: "fac1" })).toEqual({ method: "GET", path: "/factories/fac1/mcp" });
+    // Their connections for agents outside LM (task 884). A client on the host's own computer is its owner's alone.
+    expect(settingsRoute({ op: "connection-add", factory: "fac1", name: "CI", via: "key", agent: "orchestrator" })).toEqual({ method: "POST", path: "/mcp/connections", send: { name: "CI", via: "key", agent: "orchestrator" } });
+    expect(() => settingsRoute({ op: "connection-add", factory: "fac1", name: "CI", via: "local", agent: "orchestrator" })).toThrow();
+    expect(() => settingsRoute({ op: "connection-remove", factory: "fac1", id: "0123456789abcdef", confirm: "" })).toThrow();
+    expect(settingsRoute({ op: "mcp-add", factory: "fac1", name: "linear", url: "https://mcp.example.com/mcp", token: "t" }))
+      .toEqual({ method: "POST", path: "/factories/fac1/mcp", send: { name: "linear", url: "https://mcp.example.com/mcp", token: "t" } });
+    expect(settingsRoute({ op: "mcp-remove", factory: "fac1", id: "mm_1", confirm: "mm_1" })).toEqual({ method: "DELETE", path: "/factories/fac1/mcp/mm_1" });
+    expect(() => settingsRoute({ op: "mcp-remove", factory: "fac1", id: "mm_1" })).toThrow(/Confirm/);
+    expect(settingsRoute({ op: "account-share", factory: "fac1", id: "ms_1", shared: true })).toEqual({ method: "PATCH", path: "/factories/fac1/accounts/ms_1", send: { shared: true } });
+    expect(settingsRoute({ op: "account-uses", factory: "fac1", id: "ms_1" })).toEqual({ method: "GET", path: "/factories/fac1/accounts/ms_1/uses" });
+    expect(() => settingsRoute({ op: "account-share", factory: "fac1", id: "ms_1" })).toThrow();
+    expect(() => settingsRoute({ op: "account-share", factory: "fac1", id: "../x", shared: true })).toThrow();
     expect(() => settingsRoute({ op: "team", factory: "fac1", path: "/etc" })).toThrow(/Unexpected field/);
     expect(() => settingsRoute({ op: "team", factory: "../x" })).toThrow();
     expect(() => settingsRoute({ op: "credential-add", factory: "f", provider: "claude", kind: "claude-setup-token", label: "x", secret: "xxxxxxxxxx", consent: true })).toThrow(/can't be shared/);

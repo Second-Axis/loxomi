@@ -1,0 +1,3 @@
+#!/bin/sh
+# --config: Bun would run the preload scripts of the folder that the agent works in.
+exec "$LOXOMI_BUN" --no-env-file --config=/dev/null "${0%/*}/../guard.ts" kill "$@"

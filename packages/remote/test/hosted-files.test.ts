@@ -423,7 +423,7 @@ async function suite() {
   }
   async function hostUntil(check: () => boolean, ms = 20000) { for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(25)) if (check()) return true; return false; }
   const label = (session: string) => "Session " + session.slice(-8);
-  const open = (who: "agent" | "plain"): Step[] => [{ until: "frontend-lead", ms: 20000 }, { click: who === "agent" ? "frontend-lead" : label(PLAIN) }, { wait: 1200 }];
+  const open = (who: "agent" | "plain"): Step[] => [{ until: "Frontend Lead", ms: 20000 }, { click: who === "agent" ? "Frontend Lead" : label(PLAIN) }, { wait: 1200 }];
   const sendsOf = (r: Run) => r.requests.filter(q => q.op === "send");
   const quietPage = (r: Run) => {
     if (r.errors.length || r.timedOut.length || r.found.length) console.log("page run: " + JSON.stringify({ requests: r.requests, errors: r.errors,

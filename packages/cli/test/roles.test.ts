@@ -51,7 +51,7 @@ test("role delivery is stamped by the harness and produces an idle receipt, even
     expect(role.gate("write", {})).toBe("ask");
     expect(roles.forSession(worker)!.gate("edit", {})).toBe("deny");
     const peer = roles.forSession(worker)!;
-    expect(peer.tools.map(t => t.spec.name)).toEqual(["message", "list_agents", "monitors"]);
+    expect(peer.tools.map(t => t.spec.name)).toEqual(["message", "list_agents", "chat_link", "monitors"]);
     expect(localSession("manager", root, root).sessionId).toBe(manager);
     const tool = role.tools[0]!;
     const ctx = {

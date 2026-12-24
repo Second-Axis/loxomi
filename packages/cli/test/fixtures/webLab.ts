@@ -4,10 +4,10 @@
 // group and command come from a registry of the fakes started here. Agent
 // shells cannot signal their own children, so the signaller delivers
 // "signals" over the fake's /__signal and records every call. Each test file
-// calls cleanup() after every test: every fake ends through stdin EOF and is
-// asserted gone, and nothing is left listening on its ports.
+// uses this file's test() and calls cleanupAfterEach(): every fake ends through
+// stdin EOF and is asserted gone, and nothing is left listening on its ports.
 
-import { expect } from "bun:test";
+import { afterEach, expect, test as bunTest } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,20 @@ const FAKE = join(import.meta.dir, "fakeNext.ts");
 export const fixtureDir = /\/loxomi-shell-[\w-]+$/.test(process.cwd()) ? process.cwd() : tmpdir();
 
 export type Fake = { proc: Subprocess<"pipe", "ignore" | number, "ignore" | number>; pid: number; port: number; cwd: string };
+
+// Bun's own timeout is off (0) for these tests and their cleanup. Bun 1.3.11 fires it even inside
+// Bun.spawnSync, which every lsof here uses, and starts the next hook or test from inside that call.
+// Their spawnSync then nests in the first one, on the one loop both share, and can poll it forever at
+// full CPU. A plain timer never fires inside spawnSync, so these limits fail a slow test and move on.
+const TEST_MS = Number(process.env.WEB_LAB_TEST_MS ?? 60_000), CLEANUP_MS = Number(process.env.WEB_LAB_CLEANUP_MS ?? 30_000);
+async function within(ms: number, what: string, run: () => unknown) {
+  let timer: Timer | undefined;
+  const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(what + " did not finish in " + ms + " ms")), ms); });
+  try { await Promise.race([Promise.resolve().then(run), late]); } finally { clearTimeout(timer); }
+}
+export const test = (name: string, run: () => unknown) => bunTest(name, () => within(TEST_MS, "The test", run), 0);
+export const cleanupAfterEach = () => afterEach(() => within(CLEANUP_MS, "Cleanup", cleanup), 0);
+
 const live: Fake[] = [];
 const homes: string[] = [];
 const ports = new Set<number>();
@@ -48,7 +62,7 @@ export async function end(fake: Fake) {
   await Promise.race([fake.proc.exited, Bun.sleep(5000)]);
 }
 
-export async function cleanup() {
+async function cleanup() {
   const running = live.splice(0);
   await Promise.all(running.map(end));
   // Everything this test started is gone, and nothing listens on its ports.

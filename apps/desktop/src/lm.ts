@@ -1,5 +1,5 @@
-// LM hosts on this Mac, through the LM checkout's own launcher (`<root>/loxomi agents start|status|stop`
-// run in the project directory). The CLI stays the one place that knows how a host starts, registers
+// LM hosts on this Mac, through LM's own launcher (`<root>/loxomi agents start|status|stop` run in the
+// project directory), where root is the app's built-in LM or a checkout. The CLI stays the one place that knows how a host starts, registers
 // and stops; the app never signals a host process itself. `agents start` leaves the host detached, so
 // it keeps running after the app quits, exactly as from a terminal.
 import { execFile } from "node:child_process";
@@ -27,6 +27,14 @@ export const run: Run = (file, args, options) => new Promise(done => {
 export function toolPath(current = process.env.PATH ?? "", home = userInfo().homedir) {
   const dirs = current.split(delimiter).filter(Boolean);
   for (const dir of [join(home, ".bun", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    if (!dirs.includes(dir)) dirs.push(dir);
+  return dirs.join(delimiter);
+}
+
+/** PATH for the built-in LM: it brings its own Bun, and Claude Code's and Codex's installers use ~/.local/bin. */
+export function builtinPath(current = process.env.PATH ?? "", home = userInfo().homedir, extra: string[] = []) {
+  const dirs = current.split(delimiter).filter(Boolean);
+  for (const dir of [join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", ...extra])
     if (!dirs.includes(dir)) dirs.push(dir);
   return dirs.join(delimiter);
 }
@@ -68,6 +76,15 @@ export class Hosts {
     // Offline or never started: the CLI's own words ("Run lm agents start…", connection refused).
     return /start|ECONNREFUSED|refused|Unable to connect|not running|No private|NO_AGENT_HOST|offline|stopped/i.test(detail)
       ? { state: "stopped", detail } : { state: "error", detail };
+  }
+
+  /** Whether no agent of a running host works or waits for its owner, and nothing is queued for one. */
+  async idle(path: string): Promise<boolean> {
+    try {
+      const out = await this.call(path, ["status", "--summary"], 20_000);
+      const s = out.code === 0 ? JSON.parse(out.stdout) as Record<string, number | null> : undefined;
+      return !!s && ["working", "waitingApproval", "waitingAnswer", "unknown", "queuedMessages"].every(k => s[k] === 0);
+    } catch { return false; }
   }
 
   /** Start the project's host, or attach to the one already running. Resolves once it answers. */

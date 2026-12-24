@@ -1,5 +1,5 @@
 import { test, expect, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Attempt } from "@secondaxis/core";
@@ -243,7 +243,7 @@ test("Claude stream-json only exposes authenticated Loxomi tools, scrubs token a
       const post=(body,headers={})=>fetch(server.url,{method:"POST",headers,body:JSON.stringify({id:1,...body})});
       if((await post({method:"tools/list"})).status!==403)process.exit(2);
       const result=await (await post({method:"tools/call",params:{name:"read",arguments:{}}},server.headers)).json();
-      send({type:"assistant",message:{content:[{type:"text",text:result.result.content[0].text+" "+process.env.CLAUDE_CODE_OAUTH_TOKEN}]}});
+      send({type:"assistant",message:{content:[{type:"text",text:result.result.content[0].text+" "+require("fs").readFileSync(Number(process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR),"utf8")}]}});
       send({type:"rate_limit_event",rate_limit_info:{status:"rejected",resetsAt:5500}});
       send({type:"result",is_error:true,result:"usage limit"});
       break;
@@ -323,6 +323,31 @@ test("native Codex benchmark uses offline workspace-write on start and resume, w
   expect(f.traces).toEqual(["codex.fileChange", "codex.fileChange"]);
 });
 
+test.skipIf(process.platform !== "darwin")("both engines get the guard for kill, pkill and killall with an agent's own shell only (task 504)", async () => {
+  const names = ["BASH_ENV", "LOXOMI_BUN", "LOXOMI_GUARD", "LOXOMI_JOB", "LOXOMI_SHELLS", "ZDOTDIR"];
+  const claude = fixture(`
+for await (const line of console) {
+  send({ type: "system", subtype: "init", session_id: "s" });
+  send({ type: "result", subtype: "success", session_id: "s", result: JSON.stringify({ path: process.env.PATH, names: Object.keys(process.env).filter(k => /^(LOXOMI_(?!AGENT)|ZDOTDIR|BASH_ENV)/.test(k)).sort() }) });
+  break;
+}`);
+  claude.turn.account = { name: "demo", provider: "claude", tags: [] };
+  claude.store.token = async () => "fake-oauth";
+  const codex = fixture(`require("node:fs").writeFileSync(__dirname + "/args.json", JSON.stringify(process.argv));\n` + codexProgram);
+  const tools = { job: "session-1", async confirm() { return false; }, trace() {} };
+  for (const nativeTools of [tools, undefined, { ...tools, benchmark: true }]) {
+    for (const { turn } of [claude, codex]) if (nativeTools) turn.nativeTools = nativeTools; else delete turn.nativeTools;
+    await new Claude(claude.store, claude.bin).run(claude.turn);
+    await new Codex(codex.store, codex.bin).run(codex.turn).catch(() => {});
+    const seen = JSON.parse(claude.text.at(-1)!) as { path: string; names: string[] }, on = nativeTools === tools;
+    expect(seen.names).toEqual(on ? names : []);
+    expect(seen.path.split(":")[0]!.endsWith("/shell-guard/bin")).toBe(on);
+    // Codex builds its shells' environment itself. PATH stays as the person's own settings make it.
+    const args = JSON.parse(readFileSync(join(codex.turn.cwd, "args.json"), "utf8")) as string[];
+    expect(args.flatMap(a => /^shell_environment_policy\.set\.(\w+)="[^"]+"$/.exec(a)?.[1] ?? []).sort()).toEqual(on ? names : []);
+  }
+});
+
 test("native Claude benchmark keeps the CLI's coding tools, sandboxed offline, with no prompts or user settings", async () => {
   const f = fixture(`
 for await (const line of console) {
@@ -395,6 +420,22 @@ test("a Claude turn that only waits for its background work shows an open backgr
   expect(trace).toEqual(["claude.Bash started", "claude.Bash completed", "claude.background started", "claude.background completed"]);
 });
 
+test("both engines report a shell command by its short name, never by its arguments", async () => {
+  const claude = claudeTurns(`
+  send({ type: "assistant", message: { content: [{ type: "tool_use", id: "one", name: "Bash", input: { command: "cd /srv && KEY=sk-secret bun test packages/core", description: "Test" } }] } });
+  toolDone("one"); send({ type: "assistant", message: { content: [{ type: "tool_use", id: "two", name: "Read", input: { file_path: "/srv/a.ts" } }] } }); toolDone("two"); done("ok");`);
+  const seen: (string | undefined)[][] = [];
+  claude.turn.nativeTools = { async confirm() { return false; }, trace(_id, tool, phase, step, command) { seen.push([tool, phase, step, command]); } };
+  await new Claude(claude.store, claude.bin).run(claude.turn);
+  expect(seen).toEqual([["claude.Bash", "started", "Test", "bun test"], ["claude.Bash", "completed", undefined, undefined],
+    ["claude.Read", "started", "Read a.ts", undefined], ["claude.Read", "completed", undefined, undefined]]);
+  const codex = fixture(quietCommand.replaceAll('id:"cmd"', 'id:"cmd",command:"/bin/zsh -lc \'KEY=sk-secret bun test packages/core\'"'));
+  seen.length = 0;
+  codex.turn.nativeTools = claude.turn.nativeTools;
+  await new Codex(codex.store, codex.bin).run(codex.turn);
+  expect(seen).toEqual([["codex.commandExecution", "started", undefined, "bun test"], ["codex.commandExecution", "completed", undefined, undefined]]);
+});
+
 test("a Claude call is described by its file name or its own short description, never by a command, path or content", () => {
   expect(nativeStep("Bash", { command: "curl -H 'token: abc'", description: "Check the\n  health page" })).toBe("Check the health page");
   expect(nativeStep("Bash", { command: "ls" })).toBe("");
@@ -412,6 +453,38 @@ test("background work that ends during a Claude turn keeps the follow-up turn, a
   expect([a!.outcome, b!.outcome]).toEqual(["end", "end"]);
   expect(followed.text).toEqual(["first", "second"]);
   expect(alone.text).toEqual(["only"]);
+});
+
+test("the notice about background work that a restart cut off does not end the turn before the message is answered", async () => {
+  // Recorded from Claude Code 2.1.357: a session resumed after its process was killed with a background command running.
+  const f = claudeTurns(`
+  const { uuid } = JSON.parse(line);
+  const life = (state) => send({ type: "command_lifecycle", command_uuid: uuid, state });
+  send({ type: "system", subtype: "task_notification", task_id: "one", status: "stopped" });
+  life("queued"); init();
+  send({ type: "result", subtype: "success", is_error: false, num_turns: 0, result: "", session_id: "s", origin: { kind: "task-notification" }, usage: { output_tokens: 0 } });
+  life("started"); init();
+  await Bun.sleep(100);
+  send({ type: "assistant", message: { content: [{ type: "text", text: "PONG" }], usage: { input_tokens: 10, output_tokens: 5 } } });
+  send({ type: "result", subtype: "success", is_error: false, num_turns: 1, result: "PONG", session_id: "s", origin: { kind: "unclassified" }, user_message_uuids: [uuid] });`);
+  f.turn.resume = "s";
+  let output = 0;
+  f.turn.usage = m => { output = m.outputTokens; };
+  expect(await new Claude(f.store, f.bin).run(f.turn)).toEqual({ outcome: "end", session: "s" });
+  expect(f.text).toEqual(["PONG"]);
+  expect(output).toBe(5);
+});
+
+test("a turn Claude Code takes for finished background work, after the answer, still ends the turn at once", async () => {
+  const f = claudeTurns(`
+  send({ type: "command_lifecycle", command_uuid: JSON.parse(line).uuid, state: "started" }); init();
+  tasks("one"); done("waiting"); await Bun.sleep(50); finished("one"); tasks(); init();
+  send({ type: "result", subtype: "success", session_id: "s", result: "finished", origin: { kind: "task-notification" } });
+  await Bun.sleep(60_000);`);
+  const started = Date.now();
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(Date.now() - started).toBeLessThan(4_000);
+  expect(f.text).toEqual(["waiting", "finished"]);
 });
 
 test("a background task that is stopped ends the turn, even with other events after the answer", async () => {
@@ -671,6 +744,53 @@ test("native Claude permission requests reach the owner as the full command and 
   expect(write).toEqual({ path: "/srv/app/config.ts", change: "Create or replace with 2 lines (40 bytes)",
     preview: "Write /srv/app/config.ts\nCreate or replace with 2 lines (40 bytes):\nexport const a = 1;\nexport const b = 2;" });
   for (const secret of ["ghp_", "abcdefghijklmnop", "oat-account-secret"]) expect(JSON.stringify(asked)).not.toContain(secret);
+});
+
+test("a native call whose owner has not answered yet says so to the model, and the host gets the exact action (task 618)", async () => {
+  const note = "waiting for the owner's approval: it has not run.";
+  const claude = fixture(`
+    for await (const line of console) {
+      const m=JSON.parse(line);
+      if(m.type==="user") {
+        send({type:"system",subtype:"init",session_id:"native",cwd:"/work/tree"});
+        send({type:"control_request",request_id:"a",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"git push",description:"Push it"}}});
+      } else if(m.type==="control_response") {
+        if(JSON.stringify(m.response.response)!==${JSON.stringify(JSON.stringify({ behavior: "deny", message: note }))})process.exit(2);
+        send({type:"result",subtype:"success",session_id:"native",result:"finished"});
+        break;
+      }
+    }`);
+  claude.store.token = async () => "fake";
+  const exact: unknown[] = [];
+  const confirm: NonNullable<Attempt["nativeTools"]>["confirm"] = async (_tool, input, call) => {
+    exact.push(call && [call.exact, (input as { preview: string }).preview]);
+    call?.waiting(note);
+    return false;
+  };
+  claude.turn.nativeTools = { confirm, trace() {} };
+  expect((await new Claude(claude.store, claude.bin).run(claude.turn)).outcome).toBe("end");
+  // The model's description is left out: other words for the same command are the same action.
+  expect(exact.splice(0)).toEqual([[{ input: { command: "git push" }, cwd: "/work/tree" }, "cwd: /work/tree\n$ git push"]]);
+
+  // Codex can only decline, so the reason goes ahead of that as a steer. A file change counts with its content; without it, nobody could tell two apart.
+  const change = [{ path: "a.ts", kind: { type: "update" }, diff: "@@\n-one\n+two" }];
+  const ask = (item: string) => `send({method:"item/fileChange/requestApproval",id:${item === "known" ? 200 : 202},params:{threadId:"thread",turnId:"turn",itemId:"${item}",reason:"apply"}});`;
+  const codex = fixture(codexProgram.replace('m.params.sandbox!=="read-only"', "false")
+    .replace('send({method:"item/tool/call",id:201', `send({method:"item/started",params:{threadId:"thread",item:{type:"fileChange",id:"known",changes:${JSON.stringify(change)}}}}); ${ask("known")} globalThis.go=()=>send({method:"item/tool/call",id:201`)
+    .replace('if(m.id===201 && m.result)', `
+      if(m.method==="turn/steer" && m.params.input[0].text===${JSON.stringify(note)}) {
+        if(m.params.expectedTurnId!=="turn")process.exit(9);
+        globalThis.told=(globalThis.told??0)+1;
+        // A refused steer must not end the turn.
+        send({id:m.id,error:{message:"turn mismatch"}});
+        continue;
+      }
+      if(m.id===200) { if(m.result?.decision!=="decline" || globalThis.told!==1)process.exit(8); ${ask("unknown")} }
+      if(m.id===202) { if(m.result?.decision!=="decline" || globalThis.told!==1)process.exit(10); globalThis.go(); }
+      if(m.id===201 && m.result)`));
+  codex.turn.nativeTools = { confirm, trace() {} };
+  expect((await new Codex(codex.store, codex.bin).run(codex.turn)).outcome).toBe("end");
+  expect(exact).toEqual([[{ input: { changes: change }, cwd: codex.turn.cwd }, "Apply file changes\ncwd: " + codex.turn.cwd + "\nupdate a.ts\n  @@\n  -one\n  +two"], undefined]);
 });
 
 for (const accept of [true, false]) {

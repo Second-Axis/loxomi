@@ -1,13 +1,17 @@
 // Hosted entry: Google sign-in around the factory UI itself. After sign-in the relay's workspace
 // is asked {op:"session"} (#1770 contract v1):
 //   owner                    → the real app (app/page.tsx's default export), the same code as on the Mac
-//   anything else (member, signed-out, or an older relay/connector's refusal) → today's member view
-//   signed-out, owner "none" → "Request owner access to <workspace>" (explicit), then the pending page
+//   member                   → the same app in its teammate view, when this Mac's LM serves teammates' chats
+//   anything else (an older relay's or connector's answer) → the member view with Settings and the Queue only
+//   signed-out, owner "none" → the enrollment code form for teammates, and "Request owner access to
+//                              <workspace>" (explicit) for the Mac's owner, then the pending page
 //   owner "pending" / 202 / 403 owner_binding_pending → "Approve on your Mac … Code <check>.", the expiry,
 //                              Check again, re-asked every 5 s while visible
 //   429                      → "Too many requests are waiting on this Mac", with Retry
 //   offline / 5xx            → "Can't reach your Mac right now", with Retry; the sign-in is kept
 //   401                      → the sign-in screen (./auth.ts clears the kept token)
+// A program that signs in to LM's MCP address opens this page with its request (#connect=…, task 886). The same
+// sign-in and gate come first, then its one screen (app/connect.tsx) in place of the app.
 // Only components, parsers and decoders come from the UI source root given at build time; the
 // transport is ./transport.ts (bundle-hosted aliases lib/transport to it).
 import "@mantine/core/styles.layer.css";
@@ -19,6 +23,7 @@ import { Alert, AlertDescription } from "@factory-ui/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@factory-ui/components/ui/select";
 // The hosted CSS scans the UI root, not this file: keep Tailwind classes in app/member.tsx (Pending).
 import { MemberHome, Pending, SignIn as Enroll } from "@factory-ui/app/member";
+import Connect, { connectRequest } from "@factory-ui/app/connect";
 import Page from "@factory-ui/app/page";
 import { forgetChoices } from "@factory-ui/lib/remember";
 import { call, config, expiresAt, HostError, OFFLINE, onAuth, renewing, setRenewer, setToken, token } from "./auth";
@@ -48,7 +53,7 @@ function gis() {
   const id = (globalThis as { google?: Gis }).google?.accounts?.id, cfg = config();
   if (!id || !cfg) return;
   if (!gisReady) {
-    id.initialize({ client_id: cfg.clientId, hd: cfg.domain, auto_select: true, use_fedcm_for_prompt: true,
+    id.initialize({ client_id: cfg.clientId, ...(cfg.domain ? { hd: cfg.domain } : {}), auto_select: true, use_fedcm_for_prompt: true,
       callback: (r: { credential?: string }) => { if (r.credential) setToken(r.credential); } });
     gisReady = true;
   }
@@ -56,6 +61,8 @@ function gis() {
 }
 
 setRenewer(() => gis()?.prompt());
+
+const program = connectRequest();
 
 function SignIn({ problem }: { problem: string }) {
   const slot = useRef<HTMLDivElement>(null);
@@ -73,7 +80,8 @@ function SignIn({ problem }: { problem: string }) {
   }, []);
   return <div className="resources signIn stack">
     {renewing && <Pending>Reconnecting…</Pending>}
-    <p>Sign in with your {config()?.domain} account. Only members a Factory admin invited can continue.</p>
+    {program && <p>A program asks to connect to LM. Sign in to choose what it may reach.</p>}
+    <p>Sign in with your {config()?.domain || "Google"} account. Only members a Factory admin invited can continue.</p>
     <div ref={slot}/>
     {problem && <Alert role="alert"><AlertDescription>{problem}</AlertDescription></Alert>}
   </div>;
@@ -81,7 +89,7 @@ function SignIn({ problem }: { problem: string }) {
 
 // Settings and Queue for one workspace, preceded by the one-time enrollment form when the host
 // hasn't bound this Google identity yet (connector answers enrollment_required).
-function MemberView({ ws }: { ws: Workspace }) {
+function MemberView({ ws, joined }: { ws: Workspace; joined: () => void }) {
   const [state, setState] = useState<"checking" | "enroll" | "ready">("checking");
   const [problem, setProblem] = useState("");
   const [round, setRound] = useState(0);
@@ -97,13 +105,13 @@ function MemberView({ ws }: { ws: Workspace }) {
     return () => { live = false; };
   }, [ws.id, round]);
   if (state === "checking") return <Pending>Checking your membership…</Pending>;
-  if (state === "enroll") return <div className="resources"><Enroll project={{ id: ws.id, name: ws.name }} done={() => setRound(n => n + 1)}/></div>;
+  if (state === "enroll") return <div className="resources"><Enroll project={{ id: ws.id, name: ws.name }} done={() => { setRound(n => n + 1); joined(); }}/></div>;
   return <>{problem && <Alert role="alert"><AlertDescription>{problem}</AlertDescription></Alert>}
     <MemberHome key={ws.id} project={ws.id} workspace={ws.name}/></>;
 }
 
 type Pend = { text: string; check?: string; expiresAt?: number };
-type Gate = { kind: "checking" } | { kind: "owner" } | { kind: "member" } | { kind: "request" } | ({ kind: "pending" } & Pend)
+type Gate = { kind: "checking" } | { kind: "owner" } | { kind: "member"; chats?: boolean } | { kind: "request" } | ({ kind: "pending" } & Pend)
   | { kind: "down"; text: string };
 type SessionAnswer = { mode?: string; reason?: string; owner?: string; expiresAt?: unknown };
 
@@ -130,12 +138,19 @@ function useGate(ws: Workspace | undefined, round: number) {
     choose(ws, null);
     if (!quiet.current) setGate({ kind: "checking" });
     quiet.current = false;
+    // A paired teammate gets the whole app where the Mac's LM answers a teammate's directory; an older one refuses it.
+    const asMember = () => {
+      choose(ws, "member");
+      call("/v1/factory", { op: "directory", project: ws.id }).then(() => true, (e: unknown) => temporary(e) ? e : false)
+        .then(chats => { if (live) setGate(typeof chats === "boolean" ? { kind: "member", chats } : { kind: "down", text: problemOf(chats) }); });
+    };
     call<SessionAnswer>("/v1/factory", { op: "session", project: ws.id }).then(r => {
       if (!live) return;
       if (r?.mode === "owner") { choose(ws, "owner"); setGate({ kind: "owner" }); }
       else if (r?.mode === "signed-out" && r.owner === "pending")
         setGate(g => ({ kind: "pending", ...pend(APPROVE, r, g.kind === "pending" ? g : undefined) }));
       else if (r?.mode === "signed-out" && (r.owner === "none" || r.reason === "enrollment_required")) setGate({ kind: "request" });
+      else if (r?.mode === "member") asMember();
       else { choose(ws, "member"); setGate({ kind: "member" }); }
     }).catch(e => {
       if (!live || (e instanceof HostError && e.status === 401)) return;
@@ -156,8 +171,9 @@ function useGate(ws: Workspace | undefined, round: number) {
   return { gate, setGate, recheck: () => { quiet.current = true; setAsk(n => n + 1); } };
 }
 
-// owner:"none": the signed-in Google account asks for owner access; the owner approves it on the Mac.
-function RequestOwner({ me, ws, done }: { me: Me; ws: Workspace; done: (p: Pend) => void }) {
+// owner:"none": this Google account isn't paired. A teammate enters the code an admin gave them; the Mac's owner
+// asks for owner access instead and approves it on the Mac.
+function Join({ me, ws, done, joined }: { me: Me; ws: Workspace; done: (p: Pend) => void; joined: () => void }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const request = () => {
@@ -174,6 +190,8 @@ function RequestOwner({ me, ws, done }: { me: Me; ws: Workspace; done: (p: Pend)
   };
   return <div className="resources signIn stack">
     <p>Signed in as {me.email}.</p>
+    <Enroll project={{ id: ws.id, name: ws.name }} done={joined}/>
+    <p>Is this your own Mac? Ask for owner access, then approve it there.</p>
     <Button onClick={request} disabled={busy}>{"Request owner access to " + ws.name}</Button>
     {problem && <Alert role="alert"><AlertDescription>{problem}</AlertDescription></Alert>}
   </div>;
@@ -240,14 +258,15 @@ function App() {
     const timer = setInterval(() => { if (!document.hidden) setRound(n => n + 1); }, 15_000);
     return () => clearInterval(timer);
   }, [unreachable]);
+  const asked = !!program && (gate.kind === "owner" || gate.kind === "member");
   // The owner gets the real app, full screen, exactly as on the Mac.
-  if (signedIn && me && ws?.online && gate.kind === "owner") return <Page/>;
+  if (signedIn && me && ws?.online && !asked && (gate.kind === "owner" || gate.kind === "member" && gate.chats)) return <Page/>;
   return <div className="memberShell">
     <header className="bar">
       <LoxomiMark size={28}/>
       <div className="identity"><h1>Factory</h1>
         <div className="subtitle">{me ? "Signed in as " + me.email : signedIn ? "Reconnecting…" : "Not signed in"}</div></div>
-      {me && me.workspaces.length > 1 && <Select value={ws?.id ?? ""} onValueChange={v => { if (v) setChosen(v); }}>
+      {me && me.workspaces.length > 1 && !asked && <Select value={ws?.id ?? ""} onValueChange={v => { if (v) setChosen(v); }}>
         <SelectTrigger aria-label="Workspace"><SelectValue/></SelectTrigger>
         <SelectContent>{me.workspaces.map(f => <SelectItem key={f.id} value={f.id}>{f.name + (f.online ? "" : " (offline)")}</SelectItem>)}</SelectContent>
       </Select>}
@@ -260,10 +279,11 @@ function App() {
         : !ws ? <Notice>No workspace is connected to this deployment.</Notice>
         : !ws.online ? <Notice retry={retry}>{OFFLINE}</Notice>
         : gate.kind === "checking" ? <Pending>Checking your access…</Pending>
-        : gate.kind === "request" ? <RequestOwner me={me} ws={ws} done={p => setGate({ kind: "pending", ...p })}/>
+        : gate.kind === "request" ? <Join me={me} ws={ws} done={p => setGate({ kind: "pending", ...p })} joined={retry}/>
         : gate.kind === "pending" ? <Approval me={me} gate={gate} recheck={recheck} expired={() => setGate({ kind: "request" })}/>
         : gate.kind === "down" ? <Notice retry={retry}>{gate.text}</Notice>
-        : <MemberView key={ws.id} ws={ws}/>}
+        : asked ? <Connect key={ws.id} request={program!} project={ws} owner={gate.kind === "owner"} choose={setChosen} others={me.workspaces.filter(w => w.online && w.id !== ws.id)}/>
+        : <MemberView key={ws.id} ws={ws} joined={retry}/>}
     </main>
   </div>;
 }

@@ -8,6 +8,7 @@ article:is(.human,.agent) > .messageMeta > button.copy { opacity:0; pointer-even
 /* The footer hugs its controls, so blank row space beside it isn't a hover target. */
 article:is(.human,.agent) > .messageMeta { width:fit-content }
 article.human > .messageMeta { margin-left:auto }
+article.human.other > .messageMeta { margin-left:0 }
 
 /* Agent text blocks hug their text (#847), so the blank side of a short line belongs to no hover target.
    fit-content is the available width for a long paragraph, so wrapping is unchanged; max-width keeps a

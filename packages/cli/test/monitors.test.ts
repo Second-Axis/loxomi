@@ -12,7 +12,7 @@ import { HarnessServer } from "@secondaxis/server";
 import { Roles } from "../src/roles";
 import { factoryCommand } from "../src/factoryInit";
 import {
-  MonitorStore, monitorsTool, nextAfter, parseEvery, runDue, scheduleText, SKIPPED_BUSY, SKIPPED_OVERLAP, type MonitorHost,
+  MonitorStore, monitorsTool, nextAfter, parseEvery, quietWait, runDue, scheduleText, SKIPPED_BUSY, SKIPPED_OVERLAP, type MonitorHost,
 } from "../src/monitors";
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 
@@ -365,4 +365,70 @@ test("host: a due monitor wakes its own worker once through the job queue; busy 
   roles.tick(now);
   await idle();
   expect(runs).toHaveLength(4);
+});
+
+test("own wake-ups that do nothing wait longer each time; real work, an ordered check and an older monitor are never slowed (task 668)", () => {
+  const M = 60_000;
+  // Three may do nothing. Then 2 minutes, doubled each time, up to a day for an idea and an hour for one set during given work.
+  expect([0, 2, 3, 4, 5, 9, 12, 13, 40].map((n) => quietWait(n, "idea") / M)).toEqual([0, 0, 2, 4, 8, 128, 1024, 1440, 1440]);
+  expect([2, 3, 7, 8, 9, 40].map((n) => quietWait(n, "work") / M)).toEqual([0, 2, 32, 60, 60, 60]);
+
+  const { s, path } = store();
+  const agent: Principal = { kind: "agent", id: "ci" }, by = { kind: "user", id: "owner" } as const;
+  const mine = s.create("ci", agent, { reason: "idea", every: "1m" }, T0, by, { self: "idea" });
+  const ordered = s.create("ci", owner, { reason: "ordered", every: "1m" }, T0, by);
+  const h = new FakeHost();
+  let now = T0;
+  const count = (minutes: number, acted = false) => {
+    const from = h.jobs.length;
+    for (let i = 0; i < minutes; i++) {
+      const seen = h.jobs.length;
+      runDue(s, h, now += M);
+      for (const j of h.jobs.slice(seen)) s.turnEnded("ci", j.delivery.includes(mine.id) ? "own" : "check", acted);
+    }
+    const jobs = h.jobs.slice(from);
+    return [jobs.filter((j) => j.delivery.includes(mine.id)).length, jobs.filter((j) => j.delivery.includes(ordered.id)).length];
+  };
+  expect(count(60)).toEqual([7, 60]);
+  expect(s.get("ci", mine.id)).toMatchObject({ self: "idea", slowed: 7 });
+  expect(s.get("ci", mine.id).nextWakeAt! - s.get("ci", mine.id).lastWakeAt!).toBe(32 * M);
+  expect(s.get("ci", ordered.id)).toMatchObject({ self: null });
+  expect(s.get("ci", ordered.id)).not.toHaveProperty("slowed");
+  // 12 in the first day instead of 1,440.
+  expect(count(1380)).toEqual([5, 1380]);
+  // It survives a restart. Work of any other kind clears it, and the wake-up is due at once.
+  s.close();
+  const again = new MonitorStore(path);
+  cleanup.push(() => again.close());
+  expect(again.quiet("ci")).toBe(12);
+  again.turnEnded("ci", "work", false);
+  expect(again.quiet("ci")).toBe(0);
+  expect(again.due(now).map((m) => m.id)).toEqual([mine.id]);
+
+  // A chain of one-time wake-ups, each set from the last one, slows down too. One set well ahead is on time.
+  for (let i = 0; i < 5; i++) again.turnEnded("chain", "own", false);
+  const soon = again.create("chain", agent, { reason: "next", at: new Date(now + M).toISOString() }, now, by, { self: "idea" });
+  const late = again.create("chain", agent, { reason: "tomorrow", at: new Date(now + 24 * H).toISOString() }, now, by, { self: "idea" });
+  expect([soon.nextWakeAt! - now, soon.slowed, late.nextWakeAt! - now, late.slowed]).toEqual([8 * M, 5, 24 * H, undefined]);
+  // Whose a wake-up is. One the agent removed during a turn that a restart cut off never passes for an order.
+  again.remove("chain", soon.id);
+  expect([again.setByAgent("ci", ordered.id), again.setByAgent("ci", mine.id), again.setByAgent("chain", soon.id)]).toEqual([false, true, true]);
+  // A check from somebody else's schedule that finds nothing leaves the count alone.
+  again.turnEnded("chain", "check", false);
+  expect(again.quiet("chain")).toBe(5);
+  again.removeAll("chain");
+  expect(again.quiet("chain")).toBe(0);
+});
+
+test("a schedule from a person's message is theirs; one from an agent's own turn or given work is the agent's (task 668)", async () => {
+  const { s } = store();
+  let start: "person" | "own" | "work" | undefined;
+  const tool = monitorsTool({ store: s, worker: "ci", now: () => T0, guard: () => null, initiator: () => ({ kind: "user", id: "owner" }), start: () => start });
+  const self = async (from: typeof start, author: Principal) => {
+    start = from;
+    const { monitor } = JSON.parse(String(await tool.run({ action: "create", reason: "x", every: "1h" }, { author, sessionId: "s" } as unknown as ToolCtx)));
+    return monitor.self;
+  };
+  const agent: Principal = { kind: "agent", id: "ci" };
+  expect([await self("person", owner), await self("person", agent), await self("work", agent), await self("own", agent)]).toEqual([null, null, "work", "idea"]);
 });

@@ -1,11 +1,14 @@
 import { instructionsBlock, loadInstructions } from "../agent/instructions";
 import type { TurnResult } from "../agent/loop";
 import type { EventKind, LedgerEvent, Principal } from "../types";
-import { InitiatorRefused, type Account, type Adapter, type Engine, type Limits, type Meter, type SessionEngine, type SessionRequest, type UserPrincipal } from "./session";
+import { InitiatorRefused, NoModelOutput, type Account, type Adapter, type Engine, type Limits, type Meter, type SessionEngine, type SessionRequest, type UserPrincipal } from "./session";
 import { createHash } from "node:crypto";
 import { nativeEffort } from "../agent/effort";
-import { attributedRequest, checkpoint } from "./continuity";
+import { attributedRequest, checkpoint, fromOutside } from "./continuity";
 import { withFilesManifest } from "../agent/files";
+import { boardInput, boardNewsOf } from "../agent/board";
+import { teamNowOf } from "../agent/team";
+import { inPrompt } from "../factory/people";
 import { QUEUE_WAKE, QUEUE_WAKE_CHANNEL, queueWakeOf, threadOf, turnsByThread, wakeInput as wakeText } from "../agent/wake";
 
 export interface Pool {
@@ -54,6 +57,8 @@ export function candidates(accounts: Account[], pool: Pool, route: Routing, last
     )
     .sort(
       (a, b) =>
+        // A person's own accounts first, whatever the engine. One shared with them only when none of theirs is left.
+        Number(!!a.lent) - Number(!!b.lent) ||
         Number(b.provider === route.preferred) - Number(a.provider === route.preferred) ||
         Number(b.name === last) - Number(a.name === last) ||
         used(a) - used(b),
@@ -105,12 +110,19 @@ export class AutoEngine implements SessionEngine {
     // The turn's input: a person's or peer's message.user, or a host Queue wake.
     const request = [...all].reverse().find((e) => e.kind === "message.user" || e.kind === QUEUE_WAKE)!;
     const wake = queueWakeOf(request);
+    // The board news this turn starts with. The loop records it right after the input.
+    const opening = all.slice(all.indexOf(request));
+    const news = opening.map(boardNewsOf).find((n) => n);
+    // The people and their work as this turn starts. Older ones are out of date, so no handoff has them.
+    const team = opening.map(teamNowOf).find((t) => t);
+    const teamInput = team ? team + "\n\n" : "";
     // A delegated job has its own conversation, so nothing from the worker's
     // other jobs fills its context. Reopening the job continues that one. Each
     // scheduled check starts clean, and everything else continues the main one.
     const thread = threadOf(request) ?? null;
-    const history = () => turnsByThread(ledger.branch(sessionId), request.id).filter((t) => t.thread === thread).flatMap((t) => t.events);
-    const start = history();
+    const own = () => turnsByThread(ledger.branch(sessionId), request.id).filter((t) => t.thread === thread);
+    const history = () => own().flatMap((t) => t.events);
+    const mine = own(), start = mine.flatMap((t) => t.events);
     // The main conversation has not seen the jobs done since its last turn.
     const turns = turnsByThread(all, request.id);
     const since = turns.slice(0, -1).map((t) => t.thread).lastIndexOf(null);
@@ -119,12 +131,16 @@ export class AutoEngine implements SessionEngine {
     // the last successful binding through older failed-start handoff events.
     // Binding, role, model, account and branch checks below still apply.
     const lastStop = [...start].reverse().find(e => e.kind === "turn.completed");
-    const recovering = ["aborted", "error"].includes((lastStop?.payload as {stopReason?: string})?.stopReason ?? "");
+    // A host that was killed closed nothing. Its last turn here still names the native session it ran in.
+    const before = mine.at(-2)?.events;
+    const killed = before && !before.some((e) => e.kind === "turn.completed") ? new Set(before) : undefined;
+    const recovering = !!killed || ["aborted", "error"].includes((lastStop?.payload as {stopReason?: string})?.stopReason ?? "");
     const previous = [...start]
       .reverse()
       .find(
         (e) =>
           e.kind === "ext.engine.saved" ||
+          (e.kind === "ext.engine.session" && !!killed?.has(e)) ||
           (e.kind === "session.compacted" && (!recovering || (e.payload as {reason?: string}).reason !== "session change")) ||
           (e.kind === "ext.engine.started" && !recovering) ||
           e.kind === "branch.merged" ||
@@ -134,18 +150,22 @@ export class AutoEngine implements SessionEngine {
     // A worker can be reconfigured during an active turn. Its late save
     // must not revive the old skill when the next assignment starts.
     const roleRevision = [...all].reverse().find((e) => e.kind === "ext.agent.configured")?.id;
-    const prior = previous?.kind === "ext.engine.saved" ? (previous.payload as Saved) : undefined;
+    const prior = previous?.kind === "ext.engine.saved" || previous?.kind === "ext.engine.session" ? (previous.payload as Saved) : undefined;
     const saved = prior?.roleRevision === roleRevision ? prior : undefined;
     const lastStarted = [...start].reverse().find((e) => e.kind === "ext.engine.started") ??
       [...all].reverse().find((e) => e.kind === "ext.engine.started");
     const sticky = (lastStarted?.payload as { account?: string } | undefined)?.account;
     const initiator = author.kind === "user" ? author : req.initiator;
-    const personal = initiator?.id === this.opts.owner ? req.nativeTools : undefined;
+    const apart = !!req.apart || (!!initiator && initiator.id !== this.opts.owner);
+    const personal = !apart && initiator?.id === this.opts.owner ? req.nativeTools : undefined;
     const workspaceTools = new Set(["bash", "read", "ls", "write", "edit"]);
-    const choices = candidates(await pool.accounts(author, initiator), pool, route, sticky);
+    const offered = await pool.accounts(author, initiator);
+    const choices = candidates(offered, pool, route, sticky);
     if (!choices.length)
       throw initiator && initiator.id !== this.opts.owner
-        ? new InitiatorRefused(`No subscription of ${initiator.id} is available for this work (quota or provider). It was not run on another account.`)
+        ? new InitiatorRefused(offered.some((a) => a.lent)
+          ? `No account ${initiator.id} can use is available for this work (quota or provider), so it was not run.`
+          : `No subscription of ${initiator.id} is available for this work (quota or provider). It was not run on another account.`)
         : new Error(pool.unavailable?.() ?? "No matching subscription available. Check lm accounts list and quota resets.");
     const result: TurnResult = {
       text: "",
@@ -168,6 +188,8 @@ export class AutoEngine implements SessionEngine {
       return summary;
     };
     const attempted = new Set<string>();
+    // Whether the model did anything in this turn, and whether an empty one was already tried again.
+    let worked = false, again = false;
     const notes = () =>
       ledger.branch(sessionId).filter((e) => e.kind === "message.user" || e.kind === "message.agent" || e.kind === "tool.result");
     const recall = {
@@ -182,17 +204,21 @@ export class AutoEngine implements SessionEngine {
     // A session whose tool list changed since it was saved starts fresh on a
     // provider that cannot gain tools, with the usual ledger handoff.
     // Read again every turn, so an edit reaches running agents without a restart.
-    const rules = loadInstructions(cwd);
+    const rules = loadInstructions(cwd, { projectOnly: apart });
     const rulesKey = createHash("sha256").update(instructionsBlock(rules)).digest("hex").slice(0, 32);
     outer: for (const account of choices) {
       if (signal.aborted) break;
       if (attempted.has(account.name)) continue;
       attempted.add(account.name);
       // Adapters with a native offline benchmark profile. Others keep the dispatcher.
-      const shared = account.name.startsWith("team-") || account.name.startsWith("sub-");
-      const nativeTools = shared || (this.opts.benchmark && !NATIVE_BENCHMARK.has(account.provider)) ? undefined : personal;
+      const dispatcher = !!account.lent || account.name.startsWith("team-") || account.name.startsWith("sub-");
+      const nativeTools = dispatcher || (this.opts.benchmark && !NATIVE_BENCHMARK.has(account.provider)) ? undefined : personal;
       const scope = (this.opts.scope ?? "main") +
-        (!nativeTools ? "" : this.opts.benchmark ? ":native-benchmark" : ":native-workspace");
+        (!nativeTools ? "" : this.opts.benchmark ? ":native-benchmark" : ":native-workspace") +
+        // Each person's sessions on a shared account are their own, apart from the holder's.
+        (account.lent ? ":lent:" + (initiator?.id ?? "") : "") +
+        // Never one that the owner's own turns filled with their setup.
+        (apart ? ":apart" : "");
       // A coordination-only turn continues the native session with the CLI's own tools off.
       const builtins = nativeTools?.off ? undefined : nativeTools;
       // A CLI with its own tools reads its own rules file, except Claude Code in a benchmark, which loads
@@ -213,8 +239,9 @@ export class AutoEngine implements SessionEngine {
           ? saved.session
           : undefined;
       let selectedModel = resume ? saved?.model : undefined;
-      const prefix = start.slice(0, start.indexOf(request));
-      let prompt =
+      const prefix = start.slice(0, start.findIndex((e) => e.id === request.id));
+      // What the person in this turn didn't write themselves. It comes before their message (Attempt.prelude).
+      let prelude =
         (reason !== "selection" || resume || !prefix.some((e) => e.kind === "message.user" || e.kind === QUEUE_WAKE)
           ? ""
           : handoff(prefix, "session change") + "\n\n") +
@@ -222,19 +249,21 @@ export class AutoEngine implements SessionEngine {
           ? "Since your last turn here you worked on Queue tasks " + elsewhere.map((id) => "#" + id).join(", ") +
             " in their own conversations. Read them with factory_task when they matter.\n\n"
           : "") +
-        (wake ? wakeText(wake) : withFilesManifest(attributedRequest(author, request.payload), request));
+        teamInput +
+        (news ? boardInput(news) + "\n\n" : "");
+      let prompt = prelude + (wake ? wakeText(wake) : withFilesManifest(attributedRequest(author, request.payload), request));
+      if (author.kind !== "user") prelude = prompt;
       // A wake turn's prompt is host-written throughout: the reference, plus any
-      // handoff of earlier history. A steering continuation is checked again below.
-      let wakeInput = !!wake;
+      // handoff of earlier history, the people's open work and labelled board news. A steering continuation is checked again below.
+      // A scheduled wake-up carries an agent's own words and a message over MCP those of an agent outside LM. They go out
+      // the same way: never as something a person typed.
+      let wakeInput = !!wake || (author.kind === "agent" && author.id.startsWith("monitor:")) || fromOutside(author);
       // The wake events this attempt's prompt carries, for the channel trace.
       let wakeIds = wake ? [request.id] : [];
       if (reason !== "selection") {
         resume = undefined;
-        prompt =
-          handoff(history(), reason) +
-          "\nContinue request " +
-          request.id +
-          " (retrieve with recall_session if shortened).";
+        prelude = teamInput + handoff(history(), reason);
+        prompt = prelude += "\nContinue request " + request.id + " (retrieve with recall_session if shortened).";
       }
       for (;;) {
         if (signal.aborted) break outer;
@@ -242,6 +271,8 @@ export class AutoEngine implements SessionEngine {
           provider: account.provider,
           account: account.name,
           tags: account.tags,
+          ...(account.holder ? { holder: account.holder } : {}),
+          ...(account.lent ? { lent: true } : {}),
           reason,
           from: last,
         });
@@ -251,30 +282,41 @@ export class AutoEngine implements SessionEngine {
         let preparedForQuota = false;
         // Never let an old partial response stand in for the new engine's answer.
         result.text = "";
+        const binding = (session: string): Saved => ({
+          account: account.name, provider: account.provider, session, ...(selectedModel ? { model: selectedModel } : {}),
+          cwd, scope, tools, rules: rulesKey,
+          ...(roleRevision ? { roleRevision } : {}),
+        });
+        let named: string | undefined;
         const effort = nativeEffort(req.settings ?? (req.effort ? { shared: req.effort } : {}))[account.provider];
         // Wakes mixed with a person's or peer's steer go out as plain text with them.
         if (!wakeInput && wakeIds.length)
           log(QUEUE_WAKE_CHANNEL, { wakes: wakeIds, provider: account.provider, channel: "text", reason });
         const attempt = await adapters[account.provider].run({
           account,
+          ...(apart ? { apart: true as const } : {}),
           ...(initiator ? { initiator } : {}),
+          turn: { id: request.id, agent: req.agent.id },
           cwd,
           prompt,
+          ...(prelude ? { prelude: prelude.length } : {}),
           ...(wakeInput ? {
             wake: true,
             // The trace of what the model received for this host input.
-            inputChannel: (channel: "synthetic" | "text") =>
-              log(QUEUE_WAKE_CHANNEL, { wakes: wakeIds, provider: account.provider, channel, reason }),
+            ...(wakeIds.length ? { inputChannel: (channel: "synthetic" | "text") =>
+              log(QUEUE_WAKE_CHANNEL, { wakes: wakeIds, provider: account.provider, channel, reason }) } : {}),
           } : {}),
           instructions: [...(projectRules ? [projectRules] : []), ...req.instructions].join("\n\n"),
           ...(builtins ? { nativeTools: {
             ...(this.opts.benchmark ? { benchmark: true } : {}),
+            job: req.sessionId,
             ...(builtins.noEdits ? { noEdits: true } : {}),
             confirm: builtins.confirm,
             ...(builtins.workdir ? { workdir: builtins.workdir } : {}),
-            trace(callId, tool, phase, step) {
+            trace(callId, tool, phase, step, command) {
+              worked = true;
               if (phase === "started") result.toolRounds++;
-              builtins.trace(callId, tool, phase, step);
+              builtins.trace(callId, tool, phase, step, command);
             },
           } } : {}),
           tools: [...specs, recall],
@@ -289,6 +331,7 @@ export class AutoEngine implements SessionEngine {
           call: async (call, callSignal) => {
             if (nativeTools && workspaceTools.has(call.tool)) return "denied: use the CLI's native workspace tools";
             if (signal.aborted || callSignal?.aborted) return "denied: interrupted";
+            worked = true;
             result.toolRounds++;
             if (call.tool === "recall_session") {
               const originals = notes();
@@ -305,7 +348,7 @@ export class AutoEngine implements SessionEngine {
                 originals
                   .filter((e) => (term ? original(e).toLowerCase().includes(term) : e.kind === "message.user"))
                   .slice(-20)
-                  .map((e) => ({ id: e.id, author: e.author, kind: e.kind, preview: original(e).slice(0, 240) })),
+                  .map((e) => ({ id: e.id, author: e.author.kind === "user" ? { kind: "user", id: inPrompt(e.author.id) } : e.author, kind: e.kind, preview: original(e).slice(0, 240) })),
               );
             }
             let output = await req.call(call, callSignal);
@@ -334,11 +377,15 @@ export class AutoEngine implements SessionEngine {
             if (state === "selected") selectedModel = model;
             log("ext.engine.model", { model, state });
           },
+          nativeSession(id) {
+            if (id !== named) log("ext.engine.session", binding(named = id));
+          },
           effortResult(requested, sent, why) {
             log("ext.engine.effort", { provider: account.provider, requested, sent, ...(why ? { reason: why } : {}) });
           },
           text(value) {
             if (value) {
+              worked = true;
               result.text = value;
               log("message.agent", value);
             }
@@ -362,19 +409,18 @@ export class AutoEngine implements SessionEngine {
         if (usage)
           for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const)
             result.usage[key] += usage[key];
+        if (result.usage.outputTokens) worked = true;
         if (signal.aborted || attempt.outcome === "aborted") {
           const session = attempt.session ?? resume;
-          if (session) log("ext.engine.saved", {
-            account: account.name, provider: account.provider, session, model: selectedModel, cwd, scope, tools, rules: rulesKey,
-            ...(roleRevision ? { roleRevision } : {}),
-          });
+          if (session) log("ext.engine.saved", binding(session));
           log("turn.completed", { ...result, text: undefined, requestedBy: author });
           return result;
         }
         if (attempt.outcome === "resume" && resume) {
           reason = "native session unavailable";
           resume = undefined;
-          prompt = handoff(history(), reason) + "\nContinue request " + request.id + ".";
+          prelude = teamInput + handoff(history(), reason);
+          prompt = prelude += "\nContinue request " + request.id + ".";
           continue;
         }
         if (attempt.outcome === "limit" || attempt.outcome === "auth") {
@@ -387,30 +433,34 @@ export class AutoEngine implements SessionEngine {
           continue outer;
         }
         if (attempt.outcome !== "end" && attempt.outcome !== "context") throw new Error("Could not open session.");
+        // The engine closed the turn before the model did anything, so the message is still unhandled.
+        // Try it once more, away from the native session that swallowed it. Never repeat a turn that worked.
+        if (attempt.outcome === "end" && !worked) {
+          if (again)
+            throw new NoModelOutput("The model gave no output for this message, also after a retry in a fresh session. " +
+              "Nothing was done. Send the message again, or check the " + account.provider + " account.");
+          again = true;
+          reason = "no model output";
+          resume = undefined;
+          prelude = teamInput + handoff(history(), reason);
+          prompt = prelude += "\nContinue request " + request.id + ".";
+          continue;
+        }
         // Both CLIs compact in place. Keep the native ID even if the CLI rejects
         // an oversized turn, so the next request can resume without replaying it.
         resume = attempt.session ?? resume;
         const waiting = attempt.outcome === "end" ? req.steering() : [];
         if (waiting.length) {
-          prompt = (resume ? "" : checkpoint(history()) + "\n") + waiting.map((s) => (typeof s === "string" ? s : s.text)).join("\n");
-          // Host input only if every joined input is a Queue wake reference.
-          wakeInput = waiting.every((s) => typeof s !== "string");
-          wakeIds = waiting.flatMap((s) => (typeof s === "string" ? [] : [s.id]));
+          const said = waiting.filter((s) => typeof s === "string"), others = waiting.filter((s) => typeof s !== "string");
+          prelude = [...(resume ? [] : [checkpoint(history())]), ...others.map((s) => s.text)].join("\n") + (said.length && (!resume || others.length) ? "\n" : "");
+          prompt = prelude + said.join("\n");
+          // Host input only if every joined input is a Queue wake reference or board news.
+          wakeInput = waiting.every((s) => typeof s !== "string" && !("agent" in s));
+          wakeIds = waiting.flatMap((s) => (typeof s !== "string" && "wake" in s ? [s.id] : []));
           reason = "steering";
           continue;
         }
-        if (resume)
-          log("ext.engine.saved", {
-            account: account.name,
-            provider: account.provider,
-            session: resume,
-            model: selectedModel,
-            cwd,
-            scope,
-            tools,
-            rules: rulesKey,
-            ...(roleRevision ? { roleRevision } : {}),
-          });
+        if (resume) log("ext.engine.saved", binding(resume));
         if (attempt.outcome === "context")
           throw new Error("The provider reached its context limit. Loxomi did not retry the request. Try a shorter message.");
         result.stopReason = "end";

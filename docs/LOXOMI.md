@@ -87,6 +87,10 @@ An approval card pauses the working indicator and shows the requested tool, purp
 
 Claude tool requests keep their connection open during approval, with a ten-minute tool timeout. If Claude cancels a request or disconnects while it waits, the pending approval is withdrawn. Closing an attached terminal leaves the agent host running, so you can reattach to a pending request.
 
+While a job in the Queue waits for your approval, its card is under **Needs you** with the exact call and **Approve** and **Deny**. The call itself waits up to 4 minutes. After that the agent goes on with other work, and your answer still counts once for exactly that call. The coordinator hears about it after 2 minutes and can't answer it. Closing the task or giving it to another agent closes the request.
+
+Claude Code's own `EnterWorktree` and `ExitWorktree` tools need no approval in work you started, if the worktree is registered with Git and lies directly under `.worktrees` in the project. Removing one follows the rules for `git worktree remove`.
+
 Use `/approvals` to list pending requests in this session. For multiple requests, use `/approve ID` or `/deny ID` with a unique ID prefix. Text-only terminals retain these commands.
 
 ## Context and recovery
@@ -99,7 +103,7 @@ At 90% of subscription quota, Loxomi saves a recovery checkpoint without switchi
 
 For personal coding, run `loxomi agents start --local-only`. Coding agents are Claude Code and Codex with their own tools: Claude Code uses Auto and Codex uses the selected CLI profile. The host passes the CLI's outstanding command and edit questions back to the owner. See [the self-build workflow](lm-self-build.md) for scope, activation and verification. The shell and file defaults below describe the Loxomi dispatcher.
 
-Run these commands from the project where you want the agents to work. Each workspace has its own roster, inboxes, skills and sessions. Starting it also lists the project in the web app (`lm web start`). The host listens on loopback, stays available in the background and makes no model calls while idle.
+Run these commands from the project where you want the agents to work. Each workspace has its own roster, inboxes, skills and sessions. Starting it also lists the project in the web app (`lm web open`). The host listens on loopback, stays available in the background and makes no model calls while idle.
 
 ```sh
 loxomi agents start
@@ -117,6 +121,12 @@ Run `lm agents status` to see each role’s `agentId`. It is the role’s persis
 By default, any agent can message any other agent in the same workspace. Each agent knows its own name and ID. It can call `list_agents` to look up peers, then use `message` with a name or full ID in `to`. The peer directory contains names, IDs and availability. It omits private paths and webhook settings. Paused agents reject new messages.
 
 Loxomi checks the sending session against the registry. At delivery it verifies the original sender, recipient, message text and current role permissions against the recorded assignment. A failed check stops the job before the recipient runs and increments its `failed` count. The receiver sees the verified sender’s name and ID separately from the message text, including after a handoff. An ID typed into the body cannot change the sender.
+
+#### Links to a chat
+
+An agent that asks you to go to another agent's chat puts a link to it in its message. The `chat_link` tool makes the link from an agent's ID or name, or from a task number, which means the chat of that task's worker. With `card: true` it links the task's Queue card. An unknown, retired or ambiguous target gives an error and no link.
+
+A link is Markdown: `[Fix the login page](lm:chat/<agentId>)` or `[Task #12](lm:task/12)`. The ID decides where it goes. The page and the iPhone app show the chat's current name from your sidebar in place of the written words, so a link can't name one agent and open another. A click opens the chat in the same window, selects it in the sidebar and puts the cursor in the message field. Back returns to the message, the card or the post. A link only moves the view: it sends nothing and approves nothing. If the chat is gone or you can't open it, a click says so. A teammate reaches only the chats in their own sidebar. An app that doesn't know these links shows the written words as text.
 
 Agents can reply directly with `message`. Completion receipts return to the sender. Only assignments from the orchestrator automatically wake it with a completion report. Peer messages grant no owner permissions or agent management access.
 
@@ -148,9 +158,9 @@ For a webhook, find the role's local URL and private `keyFile` path in `agents s
 
 `lm agents stop` interrupts all active agents and parallel streams in the current workspace, cancels pending approvals and questions, detaches clients and shuts down the host. It works while agents are busy. Running it again succeeds. Completed file changes stay on disk. Use **Esc** in an attached terminal to interrupt just the selected turn.
 
-Use `lm serve --agents` for foreground diagnostics. On macOS, `lm agents install` starts a workspace login service that launchd keeps running. Stop any standalone host first. For installed services, `lm agents stop` unloads the service until the next login or `lm agents start`. The saved startup options stay in place. `lm agents uninstall` removes the service and preserves the data. Each agent needs a running host to receive events.
+Use `lm serve --agents` for foreground diagnostics. On macOS, `lm agents install` starts a workspace login service that launchd keeps running. Stop any standalone host first. For installed services, `lm agents stop` unloads the service until the next login or `lm agents start`. The saved startup options stay in place. `lm agents uninstall` removes the service and preserves the data. It removes nothing while an agent works, or when a host is there but doesn't say whether one does. Each agent needs a running host to receive events.
 
-Loxomi stores profiles, the queue, webhook keys and generated skills under `~/.loxomi/agents/<workspace-id>/`. The session ledger lives in `~/.loxomi/sessions.db` and the private owner connection in `~/.loxomi/servers/`. Restarting drains queued work. Jobs interrupted mid-turn are counted in `agents status`. Inspect their sessions and check for partial changes before reissuing them. Use `loxomi attach <role>` for an agent. Ordinary chat resume skips those sessions.
+Loxomi stores profiles, the queue, webhook keys and generated skills under `~/.loxomi/agents/<workspace-id>/`. The session ledger lives in `~/.loxomi/sessions.db` and the private owner connection in `~/.loxomi/servers/`. Restarting drains queued work. Turns that the stop cut off go on by themselves, once, in the same session, and messages that a busy agent had not read yet are delivered once ([details](factory-task-queue.md#after-a-restart)). Jobs that you interrupted are counted in `agents status`. Use `loxomi attach <role>` for an agent. Ordinary chat resume skips those sessions.
 
 ### Reset this workspace's agents
 
@@ -276,9 +286,9 @@ Writable macOS shell sandboxes normally receive development network access unles
 
 - general outbound internet access over TCP and UDP to any host and port. That covers ordinary web and API requests (`curl`, `fetch`, `requests`), registries for `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv` and `cargo`, `git fetch`, and services on custom ports
 - name resolution through the system resolver, and TLS verification through the macOS trust services. `NODE_USE_SYSTEM_CA=1` is set. `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` from the host are passed through when they name a readable file outside the home directory's dot-folders.
-- listening and connecting on loopback (`localhost`, `127.0.0.1`, `::1`) on any port. Start servers bound to loopback, for example `next dev -H 127.0.0.1` or `vite --host 127.0.0.1`.
+- listening and connecting on loopback (`localhost`, `127.0.0.1`, `::1`) on any port. Start servers bound to loopback, for example `next dev -H 127.0.0.1` or `vite --host 127.0.0.1`. LM's own ports are closed: each registered project's host, the web app (3410), LM.app's server (3430 to 3449), other ports that the web app was opened on, and the local relay. Each command gets the current list when it starts. A host of a project that is added later is protected by its token, and a page by the owner's key.
 
-A command can leave a server running with `&`. The tool call returns when the shell exits, even if the server keeps printing. Its output then reports the process group with `kill -- -PGID`. Running that command, or `kill PID` with the PID from `$!`, stops it. Only background processes started from the same workspace can be stopped this way. They end when the host stops, including on `lm agents stop`.
+A command can leave a server running with `&`. The tool call returns when the shell exits, even if the server keeps printing. Its output then reports the process group with `kill -- -PGID`. Running that command, or `kill PID` with the PID from `$!`, stops it. Only background processes started from the same workspace can be stopped this way. Within one command, a script or program can also stop what that command started. macOS refuses a signal to anything else. Background processes end when the host stops, including on `lm agents stop`.
 
 These limits still apply:
 
@@ -286,12 +296,43 @@ These limits still apply:
 - Always bind servers explicitly to `127.0.0.1` or `::1`. On some macOS versions the sandbox allows a wildcard bind and a local connection through a LAN address despite the localhost rule. A development shell cannot guarantee loopback isolation.
 - Local Unix sockets other than the system resolver stay closed, including the Docker socket, `ssh-agent` and other local daemons.
 - By default, publishing and deploying need the owner's approval, as do pushing, `git remote` changes, uploads with `curl` or `wget`, SSH and cloud or deployment CLIs (`vercel`, `netlify`, `wrangler`, `aws`, `gcloud`, `kubectl apply` and similar). The same applies to package scripts named `deploy`, `publish` or `release`. Force pushes are refused. An explicit allow rule, such as `Bash(git push:*)`, lets a matching command run.
-- On macOS, the development sandbox can load the AWS CLI installed in `/usr/local/aws-cli`. Running `aws --version` only checks the program. Factories configured with `"aws": "local-cli"` make the local profile available read-only to owner requests, delegated work, verified follow-ups on the owner's open task assigned to that worker, and the owner's scheduled monitors. The host checks the active delivery and task records on each turn, including after a restart. Approving a command alone does not attach a profile.
+- On macOS, the development sandbox can load the AWS CLI installed in `/usr/local/aws-cli`. Running `aws --version` only checks the program. Factories configured with `"aws": "local-cli"` make the local profile available read-only to owner requests, delegated work, verified follow-ups on the owner's open task assigned to that worker, and the owner's scheduled monitors. A wake-up that an agent set itself and a task that an agent started itself do not get the profile. The host checks the active delivery and task records on each turn, including after a restart. Approving a command alone does not attach a profile.
 - This check reads the command line. Once a program runs, it can send project data to any internet host, so treat coding workers as having full outbound internet access.
 - Explicit deny and ask rules, read-only settings, review-only workers, required reviews and peer or report boundaries are unchanged. Set `network_access = false` under `[sandbox_workspace_write]` in `~/.codex/config.toml` to turn the network off for all Loxomi shells. Invalid settings also turn it off.
 - Tools installed under your home directory, such as nvm, `~/.bun` or pyenv, are unreadable in the sandbox. Use Homebrew under `/opt/homebrew` or `/usr/local`, or project-local binaries.
 - Without the macOS sandbox, shell commands still need confirmation. Loxomi never falls back to unrestricted execution.
-- A browser or app outside the sandbox can reach a loopback server started there. A server inside the sandbox can reach the Loxomi host or another local service only on a loopback address.
+- A browser or app outside the sandbox can reach a loopback server started there. A command inside the sandbox can reach another local service only on a loopback address, and it can't reach LM's own ports.
+
+#### Commands that act as the owner
+
+Some `lm` commands use the owner's token or accounts, so what they do counts as done by the owner. An agent is refused when it runs one, in LM's sandbox and in the shells of Claude Code and Codex, also from a script.
+
+| An agent may run | Refused for an agent |
+| --- | --- |
+| `lm agents list`, `status`, `start`, `stop`, `install`, `uninstall`, `prompt NAME show` | `lm agents create`, `configure`, `pause`, `resume`, `reset`, `prompt NAME set`, `append`, `reset` |
+| `lm web status`, `start`, `stop`, `restart` | `lm web open`, `sign-out` |
+| `lm accounts list` | every other `lm accounts` command |
+| `lm remote local status` | `lm remote local start`, `stop` |
+| `lm machines list`, `status`, `hosts`, `keys`, `test`, `check`, `projects`, `here`, `up`, `down`, `daemon`, `setup`, `connect`, `disconnect` | `lm machines add`, `edit`, `remove`, `token`, `trust`, `replace-host-key`, `key-create`, `key-install` |
+| `lm factory inspect`, `upgrade` | `lm factory init` |
+| `lm serve`, `gateway`, `monitor`, `memory`, `config show`, `org serve`, `org users` | `lm`, `lm chat`, `lm run`, `lm send`, `lm attach`, `lm config`, other `lm org` commands |
+
+LM knows an agent by a mark in the environment and by the LM host above it. An LM of its own in another home folder, as tests start one, is not refused. A shell of Claude Code or Codex runs as your user, outside LM's sandbox. A program there that clears the mark and detaches itself on purpose is not recognized. It could then also read a host's token in `~/.loxomi/servers` or write a browser key of its own in `~/.loxomi/web-keys`.
+
+#### Programs an agent can stop
+
+`kill`, `pkill` and `killall` reach only what the agent's own job started: its servers, test hosts and headless browsers, also from an earlier command or turn. LM's hosts, the web app, LM.app, other agents and your own programs are left alone. `kill` says in one sentence why it sent no signal. `pkill` and `killall` stop the agent's own matches and say how many others matched.
+
+In LM's sandbox, macOS itself refuses every other signal. The shells of Claude Code and Codex run as your user, so there LM puts its own three commands in front of the system's. That prevents accidents, such as a pattern that matches more than the agent meant. These ways around it remain in those shells:
+
+- `/bin/kill`, `/usr/bin/pkill` and `/usr/bin/killall` by their full path
+- a program that sends the signal itself, for example `os.kill` in Python or `process.kill` in Node
+- the built-in `kill` of a script that runs with `sh` or `zsh -f`, which read no startup file
+- other ways to end a program, such as `launchctl` or `osascript`
+
+Codex's own sandbox, when it is on, refuses all signals to programs outside it.
+
+Two things that an agent did start are left alone, because macOS doesn't show who started them: an app opened with `open`, and one of macOS's own programs or Chrome when it was started in a session of its own by a program that has ended. For the iOS simulator, use `xcrun simctl shutdown`. On Linux hosts these shells still use the system's commands.
 
 The host reads this policy at startup. Restart it with `lm agents stop` and then `lm agents start` for the change to apply. The startup policy summary shows `writable shells: outbound internet, DNS and loopback servers` when it is active.
 

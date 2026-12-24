@@ -5,6 +5,7 @@ import SwiftUI
 struct MainView: View {
     @Environment(AppModel.self) private var app
     @State private var columns: NavigationSplitViewVisibility = .all
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         @Bindable var app = app
@@ -12,33 +13,74 @@ struct MainView: View {
             SidebarView()
         } content: {
             if let ref = app.selectedProject, let model = app.projectModel(ref) {
-                ProjectView(model: model)
+                ProjectView(model: model, beside: width == .regular)
                     .id(ref)
             } else {
                 ContentUnavailableView("Choose a Project", systemImage: "folder",
                                        description: Text("Projects on every connected machine are listed in the sidebar."))
             }
         } detail: {
-            NavigationStack {
-                DetailView()
-            }
+            DetailView()
         }
     }
 }
 
+/// The open screen, with what was opened from it on top.
 struct DetailView: View {
     @Environment(AppModel.self) private var app
+    private var project: ProjectModel? { app.selectedProject.flatMap(app.projectModel) }
 
     var body: some View {
-        if let ref = app.selectedProject, let project = app.projectModel(ref) {
+        @Bindable var app = app
+        // The stack gives its environment to every screen in it, but a pushed screen gets its own openURL.
+        NavigationStack(path: $app.path) {
+            root.environment(\.openURL, places).navigationDestination(for: AppModel.Step.self) { step in
+                if let project { pushed(step, in: project).environment(\.openURL, places) }
+            }
+        }
+        .id(app.route)
+        .environment(\.chatNames, project?.chatNames ?? [:])
+        .environment(\.agentNames, project?.agentNames ?? [:])
+        .alert("This chat is gone, or you can’t open it.", isPresented: $app.chatMissing) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    /// Links to places in LM open here. Other links open as always.
+    private var places: OpenURLAction {
+        OpenURLAction { url in
+            guard let link = PlaceLink(url.absoluteString) else { return .systemAction }
+            if let project { Task { await app.follow(link, in: project) } }
+            return .handled
+        }
+    }
+
+    @ViewBuilder private func pushed(_ step: AppModel.Step, in project: ProjectModel) -> some View {
+        switch step {
+        case .chat(let session): chat(session, in: project, arrived: true)
+        case .task(let id): TaskDetailView(model: project, id: id)
+        case .post(let id):
+            if let board = project.messageBoard { BoardThreadView(project: project, thread: board.thread(id)) }
+        }
+    }
+
+    @ViewBuilder private func chat(_ session: String, in project: ProjectModel, arrived: Bool = false) -> some View {
+        if let chat = app.chatModel(project.ref, session: session) {
+            ConversationView(chat: chat, project: project, title: project.directory?.title(ofChat: session) ?? "", arrived: arrived)
+                .id(session)
+        }
+    }
+
+    @ViewBuilder private var root: some View {
+        if let project {
             switch app.route {
-            case .chat(let session, let title):
-                if let chat = app.chatModel(ref, session: session) {
-                    ConversationView(chat: chat, project: project, title: title)
-                        .id(session)
-                }
+            case .chat(let session):
+                chat(session, in: project)
             case .board:
                 BoardView(model: project)
+            case .messageBoard:
+                if let board = project.messageBoard { MessageBoardView(project: project, board: board) }
+                else { ContentUnavailableView("Nothing Open", systemImage: "rectangle.on.rectangle") }
             case .approvals:
                 ApprovalsView(model: project)
             case .accounts:

@@ -1,0 +1,5 @@
+[[ ${HISTFILE-} == $LOXOMI_GUARD/* ]] && HISTFILE=$LOXOMI_ZDOTDIR/.zsh_history
+ZDOTDIR=$LOXOMI_ZDOTDIR
+[[ -r $ZDOTDIR/.zshrc ]] && . "$ZDOTDIR/.zshrc"
+ZDOTDIR=$LOXOMI_GUARD
+. "$LOXOMI_GUARD/shell.sh"

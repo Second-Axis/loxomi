@@ -4,6 +4,7 @@
 // never prompts, replies, intents, ids, paths, tool names, arguments or results.
 // The job an agent is on also shows its last steps in a few words: never a command, a path or a result.
 import type { LedgerEvent } from "@secondaxis/core";
+import { shellCommandName } from "./shellCommandName";
 
 export type ActivityState = "working" | "waiting_approval" | "waiting_answer" | "idle" | "offline";
 export type ToolCategory = "read" | "edit" | "shell" | "web" | "git" | "queue" | "other";
@@ -17,7 +18,7 @@ const CATEGORY: Record<string, ToolCategory> = {
   write: "edit", edit: "edit", memory_save: "edit", skill_save: "edit",
   bash: "shell",
   web_search: "web", web_fetch: "web",
-  list_agents: "queue",
+  list_agents: "queue", chat_link: "queue",
   // Native engine names, should an engine report its own tools.
   Read: "read", LS: "read", Glob: "read", Grep: "read", Write: "edit", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit",
   commandExecution: "shell", fileChange: "edit", Bash: "shell", WebFetch: "web", WebSearch: "web",
@@ -49,25 +50,38 @@ const SIGNS_OF_LIFE = new Set(["tool.call", "tool.result", "ext.native.tool", "e
 export interface Step { at: string; text: string }
 export const STEPS = 6;
 
+/** What a running call is, for a note: the short name of a shell command, or the tool's own name. Never an argument. */
+function callName(tool: string, command: unknown) {
+  const name = tool.replace(/^(claude|codex)\./, "");
+  return name === "background" ? "a background job" : name === "mcp" || name === "mcpToolCall" ? "an MCP tool"
+    : toolCategory(name) === "shell" ? (typeof command === "string" ? command : shellCommandName(undefined)) : "the tool " + name;
+}
+
+type OpenCall = { tool: ToolCategory; name: string; since: number };
+
 /** Tracks open tool calls per session (main stream) and when each worker's projected state last changed. */
 export class ActivityTracker {
-  private open = new Map<string, Map<string, ToolCategory>>();
+  private open = new Map<string, Map<string, OpenCall>>();
+  private asked = new Map<string, number>();
   private memo = new Map<string, { key: string; since: number }>();
   private seen = new Map<string, number>();
   private recent = new Map<string, Step[]>();
 
   /** Feed main-stream ledger events. Returns true when the event can change a projection. */
   observe(e: LedgerEvent): boolean {
+    this.observeAsk(e);
     if (e.streamId) return false;
     if (SIGNS_OF_LIFE.has(e.kind)) this.seen.set(e.sessionId, Date.parse(e.ts));
-    const p = e.payload as { tool?: unknown; callId?: unknown; phase?: string; step?: unknown; intent?: unknown } | null;
+    const p = e.payload as { tool?: unknown; callId?: unknown; phase?: string; step?: unknown; intent?: unknown; command?: unknown; input?: unknown } | null;
     const native = e.kind === "ext.native.tool";
     if ((e.kind === "tool.call" || (native && p?.phase === "started")) && typeof p?.callId === "string") {
-      const calls = this.open.get(e.sessionId) ?? new Map<string, ToolCategory>();
-      calls.set(p.callId, toolCategory(native && typeof p.tool === "string" ? p.tool.replace(/^(claude|codex)\./, "") : p.tool));
+      const calls = this.open.get(e.sessionId) ?? new Map<string, OpenCall>();
+      const tool = toolCategory(native && typeof p.tool === "string" ? p.tool.replace(/^(claude|codex)\./, "") : p.tool);
+      const command = native ? p.command : tool === "shell" ? shellCommandName((p.input as { command?: unknown } | null)?.command) : undefined;
+      calls.set(p.callId, { tool, name: callName(String(p.tool), command), since: Date.parse(e.ts) });
       this.open.set(e.sessionId, calls);
       // Queue bookkeeping is not a step: the agent's progress notes say it better.
-      const text = native ? p.step : calls.get(p.callId) === "queue" ? undefined : p.intent;
+      const text = native ? p.step : tool === "queue" ? undefined : p.intent;
       const steps = this.recent.get(e.sessionId) ?? [];
       if (typeof text === "string" && text.trim() && steps.at(-1)?.text !== text)
         this.recent.set(e.sessionId, [...steps, { at: e.ts, text: text.slice(0, 120) }].slice(-STEPS));
@@ -88,7 +102,23 @@ export class ActivityTracker {
   /** The most recent tool call still running on the session's main stream. */
   tool(session: string): ToolCategory | undefined {
     const calls = this.open.get(session);
-    return calls && calls.size ? [...calls.values()].at(-1) : undefined;
+    return calls && calls.size ? [...calls.values()].at(-1)!.tool : undefined;
+  }
+
+  /** That call, with a name a note can show and the time it started. */
+  running(session: string): { id: string; name: string; since: number } | undefined {
+    const last = [...this.open.get(session) ?? []].at(-1);
+    return last && { id: last[0], name: last[1].name, since: last[1].since };
+  }
+
+  /** When a live approval or question was asked, on any stream. */
+  askedAt(id: string) { return this.asked.get(id); }
+  private observeAsk(e: LedgerEvent) {
+    const p = e.payload as { approvalId?: unknown; id?: unknown } | null;
+    const id = e.kind.startsWith("approval.") ? p?.approvalId : e.kind.startsWith("question.") ? p?.id : undefined;
+    if (typeof id !== "string") return;
+    if (e.kind === "approval.requested" || e.kind === "question.asked") this.asked.set(id, Date.parse(e.ts));
+    else this.asked.delete(id);
   }
 
   /** What the running turn did last, oldest first. */

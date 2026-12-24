@@ -22,7 +22,11 @@ final class AppModel {
     var lastRefresh: Date?
     /// The project open in the content column, and what is open in the detail column.
     var selectedProject: ProjectRef?
-    var route: Route?
+    var route: Route? { didSet { path = [] } }
+    /// What was opened from there: a card, or a chat that an agent's text or a card links to. Back returns through it.
+    var path: [Step] = []
+    /// A link led to a chat that isn't there.
+    var chatMissing = false
 
     /// Machine actions in flight, by machine id.
     var busyMachines = Set<String>()
@@ -58,10 +62,45 @@ final class AppModel {
     }
 
     enum Route: Hashable {
-        case chat(session: String, title: String)
+        case chat(String)
         case board
+        case messageBoard
         case approvals
         case accounts
+    }
+
+    enum Step: Hashable {
+        case chat(String)
+        case task(Int)
+        /// A post on the message board.
+        case post(Int)
+    }
+
+    /// The row of the project's list that stands for what the detail column shows.
+    var shown: Route? {
+        switch path.last {
+        case nil: route
+        case .chat(let session): .chat(session)
+        case .task: path.count == 1 && route == .board ? .board : nil
+        case .post: path.count == 1 && route == .messageBoard ? .messageBoard : nil
+        }
+    }
+
+    /// Opens a chat over what is open now, so Back returns here.
+    func push(chat session: String) {
+        if shown != .chat(session) { path.append(.chat(session)) }
+    }
+
+    /// A tap on a link in an agent's text. It only moves the view.
+    func follow(_ link: PlaceLink, in project: ProjectModel) async {
+        switch link {
+        case .task(let id): path.append(.task(id))
+        case .chat(let id):
+            // The message may be newer than the list.
+            if project.chatNames[id] == nil { await project.refreshDirectory() }
+            guard selectedProject == project.ref else { return }
+            if project.chatNames[id] == nil { chatMissing = true } else { push(chat: id) }
+        }
     }
 
     init() {

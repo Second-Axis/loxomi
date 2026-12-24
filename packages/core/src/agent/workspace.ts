@@ -151,7 +151,7 @@ export interface Workspace {
 export class LocalWorkspace implements Workspace {
   readonly id: string;
   readonly kind = "local" as const;
-  private root: string;
+  protected root: string;
 
   constructor(
     root: string,
@@ -163,7 +163,7 @@ export class LocalWorkspace implements Workspace {
     this.id = id;
   }
 
-  private confine(path: string): string {
+  protected confine(path: string): string {
     const abs = resolve(this.root, path);
     if (abs !== this.root && !abs.startsWith(this.root + sep)) {
       throw new Error(`workspace: path escapes root: ${path}`);
@@ -322,6 +322,62 @@ export class LocalWorkspace implements Workspace {
     // Never let that location become the root for reads, writes or exec.
     const directory = requester && this.externalListing?.(path, requester);
     return readdir(directory ?? this.confine(path));
+  }
+}
+
+/**
+ * A workspace whose file tools run in the same OS sandbox as its shell (task 551). LocalWorkspace opens files in the
+ * host's own process, where a link that a job made, or swaps in at the right moment, leads anywhere the owner can
+ * write. Here the kernel decides on the file that is really opened.
+ */
+export class SandboxedWorkspace extends LocalWorkspace {
+  constructor(root: string, id: string, shell: ShellSandbox, private readonly files: ShellSandbox) {
+    super(root, id, shell);
+  }
+
+  /** Runs `script` in the sandbox with the confined path as $1. */
+  async run(script: string, args: string[] = [], input?: Uint8Array): Promise<Uint8Array> {
+    const launch = this.files.launch(this.root, script);
+    try {
+      const proc = Bun.spawn([...launch.argv, "loxomi", ...args], { cwd: this.root, env: launch.env,
+        stdin: input ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text(), proc.exited]);
+      if (code !== 0) throw new Error("workspace: " + (err.trim().split("\n").at(-1) || "the file tool stopped with code " + code));
+      return new Uint8Array(out);
+    } finally {
+      launch.dispose();
+    }
+  }
+
+  override async readFile(path: string): Promise<string> {
+    return new TextDecoder().decode(await this.run('[ -f "$1" ] || { echo "$1: not a file" >&2; exit 1; }; exec cat -- "$1"', [this.confine(path)]));
+  }
+
+  override async writeFile(path: string, content: string): Promise<void> {
+    await this.run('mkdir -p -- "${1%/*}" && cat > "$1"', [this.confine(path)], new TextEncoder().encode(content));
+  }
+
+  override async editFile(path: string, oldText: string, newText: string): Promise<void> {
+    const current = await this.readFile(path);
+    const first = current.indexOf(oldText);
+    if (first === -1) throw new Error(`workspace: oldText not found in ${path}`);
+    if (current.indexOf(oldText, first + 1) !== -1) throw new Error(`workspace: oldText is not unique in ${path}`);
+    await this.writeFile(path, current.replace(oldText, () => newText));
+  }
+
+  override async createFile(path: string, bytes: Uint8Array, sha256: string): Promise<void> {
+    const abs = this.confine(path);
+    if (abs === this.root) throw new Error(`workspace: not a file path: ${path}`);
+    // noclobber creates the file exclusively, so an existing file or link is refused, never replaced.
+    await this.run('mkdir -p -- "${1%/*}" && set -C && cat > "$1"', [abs], bytes);
+    const digest = createHash("sha256").update(await this.run('exec cat -- "$1"', [abs])).digest("hex");
+    if (digest === sha256) return;
+    await this.run('rm -f -- "$1"', [abs]).catch(() => {});
+    throw new Error(`workspace: ${path} did not verify after writing; it was removed`);
+  }
+
+  override async ls(path: string): Promise<string[]> {
+    return new TextDecoder().decode(await this.run('exec ls -A -- "$1/"', [this.confine(path)])).split("\n").filter(Boolean);
   }
 }
 

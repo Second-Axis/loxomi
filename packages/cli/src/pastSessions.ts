@@ -29,7 +29,7 @@ const remote = (url: string) => url.trim().replace(/^\w+:\/\/(?:[^@/]+@)?/, "").
 const encoded = (path: string) => path.replace(/[^a-zA-Z0-9]/g, "-");
 
 /** The project's checkouts: the repository itself and each linked worktree. */
-function checkouts(cwd: string) {
+export function checkoutsOf(cwd: string) {
   const listed = git(cwd, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
   const common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
   const main = basename(common) === ".git" ? [dirname(common)] : [];
@@ -74,11 +74,24 @@ const clean = (text: string, limit: number) =>
 const textOf = (content: unknown): string => typeof content === "string" ? content
   : Array.isArray(content) ? content.filter((b) => typeof b?.text === "string").map((b) => b.text).join("\n") : "";
 const count = (map: Map<string, number>, key: string) => { if (key) map.set(key, (map.get(key) ?? 0) + 1); };
-/** "cd x && aws logs tail /app --since 1h" counts as "aws logs tail /app". */
+/** Options that carry a login, a name or a header. They go, and their value with them. */
+const PRIVATE_OPTION = /^--?(?:[\w-]*(?:pass|pwd|secret|token|key|auth|credential|header|cookie|user)[\w-]*|[puH])(?:=|$)/i;
+const OPTION = /^(?:--?|--[a-z][\w-]*(?:=.*)?|-[a-z]{1,3}|-\d+)$/i;
+/** "cd x && aws logs tail /app --since 1h" counts as "aws logs tail /app --since 1h". Options stay, as "bun run import
+ *  --dry-run" is another command than "bun run import". Text in quotes goes: "git commit -m …". */
 function command(text: unknown) {
   if (typeof text !== "string") return "";
   const last = text.split("\n")[0]!.split(/&&|;/).map((s) => s.trim()).find((s) => s && !/^(cd|export|set|source|echo)\b/.test(s)) ?? "";
-  return clip(redact(last.split("|")[0]!.trim().split(/\s+/).filter((w) => !w.startsWith("-") && !/^\w+=/.test(w)).slice(0, 4).join(" ")), 80);
+  const words = last.split("|")[0]!.trim().split(/\s+/), kept: string[] = [];
+  for (let i = 0; i < words.length && kept.length < 8; i++) {
+    const w = words[i]!;
+    if (/^\w+=/.test(w) || (w.startsWith("-") && !OPTION.test(w))) continue;
+    if (PRIVATE_OPTION.test(w)) { if (!w.includes("=") && words[i + 1] && !words[i + 1]!.startsWith("-")) i++; continue; }
+    // A quote that goes on past this word is a sentence, not a name.
+    if ((w.match(/["'`]/g)?.length ?? 0) % 2) { kept.push(/^--?[\w-]+=/.exec(w)?.[0].concat("…") ?? "…"); break; }
+    kept.push(w);
+  }
+  return clip(redact(kept.join(" ")), 120);
 }
 
 const empty = (tool: SessionDigest["tool"], file: string): SessionDigest =>
@@ -175,7 +188,7 @@ function render(d: SessionDigest, cwd: string) {
 export async function digestSessions(cwd: string, folder: string, home = {
   claude: process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), codex: process.env.CODEX_HOME ?? join(homedir(), ".codex"),
 }): Promise<PastSessions> {
-  const roots = checkouts(cwd);
+  const roots = checkoutsOf(cwd);
   const inside = (path: string) => roots.some((r) => path === r || path.startsWith(r + sep));
   const jobs: (() => Promise<SessionDigest | null>)[] = [];
   const projects = join(home.claude, "projects"), names = roots.map(encoded);

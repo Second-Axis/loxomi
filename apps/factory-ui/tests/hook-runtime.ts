@@ -50,6 +50,8 @@ const hooks = {
   useCallback(fn: unknown, deps: readonly unknown[]) {
     const s = slot(); if (!same(s.deps, deps)) { s.value = fn; s.deps = deps; } return s.value;
   },
+  // No provider is ever mounted here, so a context has its default value.
+  useContext(context: { _currentValue: unknown }) { return context._currentValue; },
   useId() { const s = slot(); if (!("value" in s)) s.value = ":t" + ++ids + ":"; return s.value; },
   useEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
     const s = slot(); if (!deps || !same(s.deps, deps)) { s.effect = effect; s.deps = deps; s.run = true; }

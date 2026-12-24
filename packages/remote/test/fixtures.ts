@@ -85,7 +85,8 @@ export function fakeHost(members: Record<string, Record<string, Role>>, o: { rev
       const k = bearers.get(auth.replace(/^Bearer /, ""));
       if (!k) return err(401, "missing or unknown bearer token", "unauthenticated");
       if (url.pathname === "/factories" && req.method === "GET")
-        return Response.json({ factories: Object.keys(members).flatMap(f => (role(f, k) ? [{ id: f, role: role(f, k) }] : [])) });
+        return Response.json({ factories: Object.keys(members).flatMap(f => (role(f, k) ? [{ id: f, role: role(f, k),
+          owner: { name: "Olivia" }, you: { id: k, name: k.slice(5, 6).toUpperCase() + k.slice(6).split("@")[0] }, remotes: ["github.com/acme/atlas"] }] : [])) });
       const tm = url.pathname.match(/^\/factories\/([^/]+)\/tasks(?:\/([^/]+))?(?:\/([^/]+))?$/);
       if (tm) {
         const f = decodeURIComponent(tm[1]!), item = tm[2], sub = tm[3];
@@ -138,9 +139,10 @@ export function fakeHost(members: Record<string, Record<string, Role>>, o: { rev
       });
       if (area === "settings") return err(403, "Only the owner changes capacity.", "forbidden");
       if (area === "members") {
-        if (r !== "admin") return err(403, "Admins only.", "forbidden");
         let id = decodeURIComponent(item!);
         if (id.startsWith("user:")) id = id.slice(5);
+        // A teammate may leave; anything else takes an admin.
+        if (r !== "admin" && !(req.method === "DELETE" && k === "user:" + id)) return err(403, "Admins only.", "forbidden");
         if (id.includes(":")) return err(400, "Invalid member ID", "invalid");
         const who = "user:" + id;
         if (req.method === "PUT") { members[f]![who] = body.role; removed.delete(f + "|" + who);

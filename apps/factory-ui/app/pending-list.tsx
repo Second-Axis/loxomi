@@ -1,6 +1,6 @@
 "use client";
 
-import { Image as ImageIcon, RotateCcw, Send, X } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { awaitingText, busyText, checkingText, expiredText, lost, uncertainText, type Pending } from "../lib/pending";
@@ -52,29 +52,29 @@ export default function PendingList({ items, target, retry, resend, remove, canc
             {/* eslint-disable-next-line @next/next/no-img-element -- local data: preview of the outgoing bytes */}
             {item.images.map((image, i) => <li key={i}><img src={"data:" + image.mediaType + ";base64," + image.data} alt=""/></li>)}
             {Array.from({ length: item.placeholders ?? 0 }, (_, i) => <li key={"p" + i} className="pendingPlaceholder">
-              <ImageIcon aria-hidden="true"/><span className="sr-only">Image attachment</span></li>)}
+              <Icon name="image"/><span className="sr-only">Image attachment</span></li>)}
           </ul>}
           <AttachmentChips className="mb-1.5 justify-end" error={item.fileError}
             files={item.files?.length ? item.files.map(f => ({ name: f.name, size: base64Size(f.data) })) : item.listedFiles}/>
-          {(item.text || !(item.files?.length || item.listedFiles?.length)) && <div className="plain">{item.text}</div>}
+          {(item.text || !(item.files?.length || item.listedFiles?.length || item.images.length || item.placeholders || item.imagesUnknown)) && <div className="plain">{item.text}</div>}
           {awaiting ? <Alert className="pendingError">
             <AlertDescription>{awaitingText}{until && <span className="block text-muted-foreground">Cancelled automatically at {until}.</span>}</AlertDescription>
             {cancel && <div className="pendingActions">
-              <Button variant="ghost" size="sm" aria-label="Remove message" disabled={item.removing} onClick={() => cancel(item.key)}><X/> Remove</Button>
+              <Button variant="ghost" size="sm" aria-label="Remove message" disabled={item.removing} onClick={() => cancel(item.key)}><Icon name="close"/> Remove</Button>
             </div>}
           </Alert> : stuck ? <Alert variant="destructive" className="pendingError">
             <AlertDescription>{failed ? item.error === busyText ? busyText : uncertainText : item.error || "Couldn't send."}
               {lost(item) && item.error !== expiredText ? lostText(item, failed) : ""}</AlertDescription>
             <div className="pendingActions">
-              {failed && !lost(item) && <Button variant="outline" size="sm" onClick={() => retry(item.key)}><RotateCcw/> Retry</Button>}
-              {dropped && !lost(item) && !item.refused && <Button variant="outline" size="sm" onClick={() => resend(item.key)}><Send/> Resend</Button>}
-              <Button variant="ghost" size="sm" onClick={() => remove(item.key)}><X/> Remove</Button>
+              {failed && !lost(item) && <Button variant="outline" size="sm" onClick={() => retry(item.key)}><Icon name="retry"/> Retry</Button>}
+              {dropped && !lost(item) && !item.refused && <Button variant="outline" size="sm" onClick={() => resend(item.key)}><Icon name="resend"/> Resend</Button>}
+              <Button variant="ghost" size="sm" onClick={() => remove(item.key)}><Icon name="close"/> Remove</Button>
             </div>
           </Alert> : !note && <>
             <span className="sr-only">Waiting for {target}</span>
             {/* The host can't take back a steer it is holding for the running turn (#648: not_queued). */}
             {item.state === "waiting" && cancel && !item.steer && <Button variant="ghost" size="icon-xs" className="pendingRemove"
-              aria-label="Remove message" title="Remove message" disabled={item.removing} onClick={() => cancel(item.key)}><X/></Button>}
+              aria-label="Remove message" title="Remove message" disabled={item.removing} onClick={() => cancel(item.key)}><Icon name="close"/></Button>}
           </>}
         </article>
         {/* Outside the faded bubble, so the note keeps the muted token's full contrast. */}
