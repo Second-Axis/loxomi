@@ -4,7 +4,7 @@ LM (Loxomi) is a Mac app where a team of AI agents works on your projects, using
 
 ![LM's desktop app: the user reports checkout totals that are a cent off, and the orchestrator reports the fix that the backend-lead agent made](docs/images/orchestrator-chat.png)
 
-**[Download for Mac](../../releases/latest)** · [Build it from source](#build-it-from-source) · [Take the tour](#a-short-tour) · [Terminal and advanced use](#terminal-and-advanced-use)
+**[Download for Mac](../../releases/latest)** · [Install from npm](#install-from-npm) · [Build it from source](#build-it-from-source) · [Take the tour](#a-short-tour) · [Terminal and advanced use](#terminal-and-advanced-use)
 
 For Apple silicon Macs with macOS 13 or later, and a Claude plan that includes Claude Code or a ChatGPT plan that includes Codex. The app has everything else built in, or helps you install it.
 
@@ -33,6 +33,23 @@ Do this only for a copy you downloaded from this repository's releases page. An 
 Quit LM, download the new `.dmg` and drag **LM** to **Applications** again. Your projects, agents, conversations and accounts are in `~/.loxomi`, and they stay. When you open the new version, it moves each idle project to the new LM by itself. A project whose agents are busy keeps running and shows **Restart Host** in the Projects list.
 
 If you chose an LM folder in the app's Settings, as version 0.1.0 required, the app keeps using it. To switch, choose **LM › Settings… › Use the Built-in LM**.
+
+### Install from npm
+
+If you prefer the terminal, npm installs everything except the Mac app: the `lm` command, the agents' host, the web app and remote access. It needs an Apple silicon Mac with macOS 13 or later and Node.js 22 or later.
+
+```sh
+npm install -g loxomi
+cd ~/src/my-project
+lm agents start     # starts this project's agents in the background
+lm web open         # starts the web app and opens it in your browser
+```
+
+Connect your account in **Settings › Accounts**. If you don't have Claude Code or Codex yet, [install one](#requirements) first. The app and the npm package share your projects and accounts in `~/.loxomi`, so you can use both.
+
+`lm web open` signs that browser in as you, and it stays signed in after restarts and updates. The address alone, http://127.0.0.1:3410, opens nothing in a browser that isn't signed in. For a browser that isn't your default one, `lm web open --print` prints an address that works once, within 2 minutes.
+
+To update, run `npm install -g loxomi@latest && lm web restart`. Agents that are running keep their version until you run `lm agents stop && lm agents start` in their project. The [package's page](apps/npm/README.md) also covers uninstalling.
 
 ### Build it from source
 
@@ -94,14 +111,14 @@ The app also runs projects on other computers over SSH, from **Machines**. See [
 
 ## Terminal and advanced use
 
-LM also runs without the app, from the `lm` command and a local web app. You run it from a clone of the code. The sections below cover the command line, how LM works, accounts, SSH machines, remote access, the iOS app and troubleshooting. Agents work under your approval rules, contracts and role limits, share memory and a durable ledger, and you can reach them from a browser, the terminal, the Mac app or an iPhone, alone or with teammates.
+LM also runs without the app, from the `lm` command and a local web app. You can [install it from npm](#install-from-npm) or run it from a clone of the code. The sections below cover the command line, how LM works, accounts, SSH machines, remote access, the iOS app and troubleshooting. Agents work under your approval rules, contracts and role limits, share memory and a durable ledger, and you can reach them from a browser, the terminal, the Mac app or an iPhone, alone or with teammates.
 
 ### Requirements
 
 | Need | Details |
 | --- | --- |
 | Host computer | macOS. Linux computers and other Macs can run LM projects as [SSH machines](#ssh-machines) driven from your Mac. |
-| Bun | 1.3 or later. The downloaded app has its own. |
+| Bun | 1.3 or later. The downloaded app and the npm package have their own. |
 | Git | Any recent version |
 | Node.js | 22 or later, with npm. Needed for `lm web` and to build the desktop app. The downloaded app doesn't need it. |
 | Agent CLIs | Claude Code, the Codex CLI, or both |
@@ -119,7 +136,7 @@ Claude Code needs no login of its own. LM gives it the credentials of the Claude
 
 ### Install the command line
 
-The `lm` command runs from a clone of the code:
+If you [installed LM from npm](#install-from-npm), you have the `lm` command already. To run it from a clone:
 
 ```sh
 git clone https://github.com/Second-Axis/loxomi.git loxomi
