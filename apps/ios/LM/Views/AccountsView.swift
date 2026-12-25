@@ -20,7 +20,7 @@ struct AccountsView: View {
                 ContentUnavailableView("No Access to This Factory", systemImage: "person.crop.circle.badge.exclamationmark", description: Text(text))
             case .unsupported(let text):
                 ContentUnavailableView("Team Settings Aren't Available", systemImage: "person.crop.circle.badge.exclamationmark", description: Text(text))
-            case .ok(let canSignIn, let accounts):
+            case .ok(let canSignIn, let accounts, _):
                 if let error = model.teamError {
                     Section {
                         Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.red)
@@ -87,7 +87,7 @@ private struct AccountSection: View {
 }
 
 /// One account: its name and status, then each plan window with what is left and when it resets.
-private struct AccountRow: View {
+struct AccountRow: View {
     let account: ConnectedAccount
     let stalled: Bool
     @Environment(\.dynamicTypeSize) private var typeSize

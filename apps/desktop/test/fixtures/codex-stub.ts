@@ -41,7 +41,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     out({ id, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: now + 9_000 },
       secondary: { usedPercent: 4, windowDurationMins: 10_080, resetsAt: now + 400_000 } } } });
   } else if (method === "model/list") out({ id, result: { data: [{ model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", isDefault: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"].map(reasoningEffort => ({ reasoningEffort })) }] } });
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"].map(reasoningEffort => ({ reasoningEffort })) }] } });
   else if (/^thread\/(start|resume)$/.test(method)) {
     if (p.cwd) cwd = p.cwd;
     out({ id, result: { thread: { id: p.threadId ?? "stub-thread-" + process.pid }, model: p.model ?? "gpt-6.3-astra" } });

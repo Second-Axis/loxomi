@@ -898,12 +898,12 @@ try {
     assert.ok(names.length > 0 && names.every((n: string) => n.startsWith(tc.SUB_PREFIX)), "only the member's own subscription");
     assert.ok(!names.some((n: string) => n.startsWith(tc.TEAM_PREFIX)), "API keys are never selected");
     assert.ok(!names.includes("owner-max"), "a member's job never runs on the owner's personal account");
-    // 56f4b56 returns []; 51456ae and later refuse with initiator_refused. Either way nothing runs.
-    const nothing = async (who: Principal) => {
+    // Nothing runs: for a stranger the host refuses, and a member reads that they have no account.
+    const nothing = async (who: Principal, code: string) => {
       try { assert.deepEqual(await pool.accounts(who), []); }
-      catch (e) { assert.equal((e as { code?: string }).code, "initiator_refused", String(e)); }
+      catch (e) { assert.equal((e as { code?: string }).code, code, String(e)); }
     };
-    await nothing({ kind: "user", id: "mallory" });
+    await nothing({ kind: "user", id: "mallory" }, "initiator_refused");
     // A supported team job from a member, with zero API keys in this Factory.
     const teamNow = await run("team", F, kabirCookie);
     assert.deepEqual(teamNow.json.credentials, []);
@@ -917,7 +917,7 @@ try {
     assert.notEqual(gone.json.state, "connected");
     assert.equal(gone.json.pool.eligible, false);
     assert.ok(!(await run("team", F, kabirCookie)).json.accounts.some((a: { id: string; state: string }) => a.id === sub.id && a.state === "connected"));
-    await nothing(kabir); // nothing left to run the member's jobs
+    await nothing(kabir, "no_account"); // nothing left to run the member's jobs
   });
 
   await test("identity isolation: another workspace, another Factory and foreign IDs", async () => {

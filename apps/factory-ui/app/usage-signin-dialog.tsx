@@ -53,8 +53,8 @@ type Phase =
   | { at: "waiting"; signin: UsageSignin; since: number }
   // failed or cancelled; text when the host no longer knows the sign-in
   | { at: "ended"; signin: UsageSignin; text?: string }
-  // This host can't run usage sign-ins: start answered 404, or start or code answered 409 unsupported (#2442 r27:
-  // no Agent SDK, or an older Claude Code). The host's sentence, verbatim.
+  // This host can't sign in: start answered 404, or start or code answered 409 unsupported (#2442 r27: an older LM,
+  // or an older Claude Code). The host's sentence, verbatim.
   | { at: "unavailable"; text: string };
 type Failure = Error & { status?: number; code?: string };
 const unsupported = (f: Failure) => f.status === 409 && f.code === "unsupported";
@@ -84,7 +84,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
   teammate?: boolean;
   // signed_in: the caller closes the dialog and moves focus to the new row.
   done: (signin: UsageSignin) => void;
-  // This host can't run usage sign-ins (a 404, or 409 unsupported): the caller stops offering Add in this view.
+  // This host can't sign in (a 404, or 409 unsupported): the caller stops offering Add in this view.
   unavailable: () => void;
   // Where focus goes when the dialog closes without a new row.
   restoreFocus: () => void;
@@ -148,7 +148,7 @@ export function UsageSigninDialog({ project, factory, close, done, unavailable, 
     }
   }
 
-  // This host can't run usage sign-ins: the host's sentence and Close, and the caller hides Add.
+  // This host can't sign in: the host's sentence and Close, and the caller hides Add.
   function cannotRun(f: Failure) {
     setError(""); setPhase({ at: "unavailable", text: f.message }); unavailable();
   }

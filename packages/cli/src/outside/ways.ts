@@ -1,7 +1,7 @@
 // What a person pastes into Claude Code, Codex or another client to use a connection (task 884). The host makes the
 // lines, so LM's web page, the Mac app and the iPhone show the same ones.
-import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { readConnectorStatus } from "../../../remote/src/connectorConfig";
 import type { Connection } from "./connections";
 import { addressOf, starter } from "./stdio";
 
@@ -16,10 +16,8 @@ export type Place = {
 
 /** The address on the internet, while remote access is on (task 886). A client that runs elsewhere needs only this to sign in. */
 export function hosted(root: string): string | undefined {
-  try {
-    const { state, mcpUrl } = JSON.parse(readFileSync(join(root, "remote", "connector-status.json"), "utf8")) as { state?: string; mcpUrl?: unknown };
-    return state === "connected" && typeof mcpUrl === "string" && /^https:\/\/[^\s"'\\]+$/.test(mcpUrl) ? mcpUrl : undefined;
-  } catch { return undefined; }
+  const { state, mcpUrl } = readConnectorStatus(join(root, "remote"));
+  return state === "connected" && mcpUrl && /^https:\/\/[^\s"'\\]+$/.test(mcpUrl) ? mcpUrl : undefined;
 }
 export const place = (root: string, workspace: string, cwd: string, base: string): Place => ({ root, workspace, project: basename(cwd), base });
 

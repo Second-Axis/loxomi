@@ -3,8 +3,11 @@ import { ownerText } from "./ownerMessage";
 import type { ToolDef } from "../agent/tools";
 import { fields, nonempty, type AgentDefinition } from "./definition";
 import type { FactoryRuntime } from "./runtime";
+import { BRING_LIMITS } from "./contribution";
 import { TOUCHES } from "./proposals";
 import { BOARD_SORTS } from "./board";
+import { STOPPED_ASKED } from "./stoppedCalls";
+import { WITHDRAW_WHY } from "./asks";
 import { STATUSES, URGENCIES, type Change, type TaskActivity } from "./queue";
 
 const operations = ["list", "inspect", "create", "attach", "release"] as const;
@@ -55,7 +58,7 @@ export function factoryTools(
     return task;
   };
   // An agent may be given by name.
-  const who = (value: unknown) => typeof value === "string" ? runtime.resolve(value) : value;
+  const who = (value: unknown) => runtime.named(id, value);
   function expose(
     name: string,
     description: string | (() => string),
@@ -145,11 +148,12 @@ export function factoryTools(
         "version is the one factory_brought gave you. parts covers each brought agent exactly once. action: add makes a new agent out of it, change improves the agent that is here and does this already, " +
         "leave leaves it out because the team covers it or it isn't worth an agent. why is the reason, one or two sentences the teammate reads. " +
         "add: what you leave out stays as the teammate wrote it. agent is the new id. Several brought agents can become one: then give agent, name, does, jobs and instructions. " +
-        "change: agent and revision, summary (what gets better, one or two sentences), and the full new instructions, with everything of the old text that still holds. Give does and jobs if they change. " +
+        "change: agent and revision, summary (what gets better, one or two sentences), and the full new instructions, with everything of the old text that still holds. Give does and jobs if they change, and always if factory_brought shows none for that agent. " +
         "leave: agent names the one that covers it. does says what the agent does and jobs when it gets a job, one or two sentences each. " +
         "skills are the brought skills that come along, all if left out. Rename one with as. Give description or text only to change it. Its files stay as they are. removeSkills drops earlier contributed ones. " +
         "checks replace the ones it has from contributions, with every like \"6h\" or \"1d\". " +
-        "changed: if the agent does something else than the teammate meant, say what, for the owner and the teammate.",
+        "changed: if the agent does something else than the teammate meant, say what, for the owner and the teammate. " +
+        `At most ${BRING_LIMITS.line} characters each: why, summary, does, jobs and changed. ${BRING_LIMITS.name} for name, ${BRING_LIMITS.check} for a check. A longer text is refused, never cut.`,
       { task: integer, version: integer, request: string, parts: { type: "array", minItems: 1, maxItems: 60, items: { type: "object", additionalProperties: false, required: ["brought", "action", "why"], properties: {
         brought: { type: "array", minItems: 1, items: string }, action: { type: "string", enum: ["add", "change", "leave"] }, agent: string, name: string, does: string, jobs: string,
         role: { type: "string", enum: runtime.spawnRoles() }, revision: integer, summary: string, instructions: string,
@@ -323,18 +327,23 @@ export function factoryTools(
     (a) => {
       const task = number(a.task);
       const reason = runtime.waitReason(task, !runtime.viewerOf(id)), waiting = reason ? { waiting: reason } : {};
+      const read = <T extends { task: { revision: number } }>(answer: T) => {
+        // The host then knows that a wake up to this revision needs no second look. The answer never depends on it.
+        try { runtime.queue.noteRead(id, task, answer.task.revision); } catch { /* one more wake at most */ }
+        return answer;
+      };
       if (a.since === undefined && !a.changesOnly) {
         const detail = runtime.queue.detail(task);
-        return { ...detail, activity: history(detail.activity), ...waiting };
+        return read({ ...detail, activity: history(detail.activity), ...waiting });
       }
       const since = number(a.since);
       if (a.changesOnly === true) {
         const current = runtime.queue.get(task);
         if (!since || since > current.revision) throw new Error("Use a revision already read for this task, or omit since and changesOnly for a full read");
-        return { version: 1, task: current, ...waiting, since, activity: history(runtime.queue.since(task, since)) };
+        return read({ version: 1, task: current, ...waiting, since, activity: history(runtime.queue.since(task, since)) });
       }
       // Legacy callers still expect the original request and latest result.
-      return { ...runtime.queue.detail(task, 0), ...waiting, activity: history(runtime.queue.since(task, since)) };
+      return read({ ...runtime.queue.detail(task, 0), ...waiting, activity: history(runtime.queue.since(task, since)) });
     },
     true,
   );
@@ -360,7 +369,7 @@ export function factoryTools(
       "Pass revision to refuse a stale write. Progress notes do not wake anyone. " +
       "title (5–60 characters) renames the task's outcome; only its requester, its assignee or a coordinator may, and the request text never changes. " +
       "Coordinators link tasks: parent (0 clears it) and related (the full set, up to 20). Links wake no one. " +
-      "With status=blocked, name the tasks you wait for in waitingFor, so the host can tell when two tasks wait for each other.",
+      "With status=blocked, name the tasks you wait for in waitingFor. LM wakes you when the last of them is closed, and can tell when two tasks wait for each other.",
     { task: integer, revision: integer, status: { type: "string", enum: STATUSES }, assignee: string,
       urgency: { type: "string", enum: URGENCIES }, tags, needsOwner: { type: "boolean" }, result: string, note: string, request: string,
       title: string, parent: integer, related: { type: "array", items: integer, maxItems: 20 },
@@ -439,35 +448,41 @@ export function factoryTools(
       "factory_ask_owner",
       "Ask the owner about one step on this task: their own sign-in, payment or permission, or a step that cannot be undone or reaches beyond " +
         "the project. Decide everything else yourself or with your coordinator. For a step send action, changes and canUndo. action is the exact " +
-        "step in plain words, with every name, place and number that matters. changes is what will be different afterwards. The owner gets the host's " +
+        "step in plain words, with every name, place and number that matters. changes is what will be different afterwards, with each effect the owner " +
+        "may not know: for a mail its exact text and how many people get it. The owner gets the host's " +
         "buttons Approve and Deny. For a choice only the owner can make, send question and 2–4 short answers of your own instead: the owner's choice " +
         "comes back as chose: and the answer, and approves no step. It returns the ask's id at once and does not wait: finish what does not depend " +
         "on it, then end your turn. The answer arrives in the session of the worker on the task. The text cannot be changed, so a different step needs a " +
         "new ask. Characters that can't be seen or that change the direction of the text are refused. " +
         "A question about a teammate's job goes to that teammate instead. Set forOwner when only the owner can decide it, also when it concerns both: " +
-        "approvals, main, releases, settings, accounts, money. A step always goes to the owner.",
+        "approvals, main, releases, settings, accounts, money. A step always goes to the owner. " +
+        "If Claude Code's own check stopped a call in this task, LM lists it and you say in stoppedCall whether the ask is about it. " +
+        "The card then tells the owner that an answer here doesn't lift that check, and what does.",
       { task: integer, action: string, changes: string, canUndo: { type: "boolean" }, question: string,
-        answers: { type: "array", items: string, minItems: 2, maxItems: 4 }, forOwner: { type: "boolean" }, request: string },
+        answers: { type: "array", items: string, minItems: 2, maxItems: 4 }, forOwner: { type: "boolean" }, stoppedCall: integer, request: string },
       ["task", "request"],
       (a) => {
         if (runtime.contributions.holds(theirs(a.task))) throw Error("LM writes the owner's card for this task. Hand in the merge with factory_merge.");
         const askedOf = a.question === undefined || a.forOwner === true ? undefined : runtime.personToAsk(theirs(a.task));
         const change = runtime.queue.ask(me, theirs(a.task), { action: a.action, changes: a.changes, canUndo: a.canUndo, question: a.question,
-          answers: a.answers, request: nonempty(a.request, "request"), coordinator: askedOf === undefined ? runtime.coordinatorOf(id) : runtime.orchestratorOf(askedOf),
+          answers: a.answers, stoppedCall: a.stoppedCall, called: (agent) => runtime.nameOf(agent), request: nonempty(a.request, "request"), coordinator: askedOf === undefined ? runtime.reaches(id, runtime.coordinatorOf(id)) : runtime.orchestratorOf(askedOf),
           ...(askedOf === undefined ? {} : { askedOf }) });
-        return { ask: change.ask, askedOf: askedOf === undefined ? "the owner" : runtime.nameOfPerson(askedOf), ...changed(change) };
+        return { ask: change.ask, askedOf: askedOf === undefined ? "the owner" : runtime.nameOfPerson(askedOf), ...(change.ask.stopped ? { note: STOPPED_ASKED } : {}), ...changed(change) };
       },
     );
     expose(
       "factory_withdraw_ask",
       "Take back a question that is open for the owner, with the reason. The coordinator does this when the step needs no owner, " +
-        "and puts what the worker should do in answer. The worker does it when the step is no longer needed or has changed. It approves nothing.",
-      { task: integer, ask: string, reason: string, answer: string },
+        "and puts what the worker should do in answer. The worker does it when the step is no longer needed or has changed. It approves nothing. " +
+        "An ask for a step that can't be undone also needs why: step_changed, step_not_needed (nobody will do it), or owner_said_yes with the owner's " +
+        "own sentence in ownerWords, which names this step and was written when they knew its effect. A wish for the result, a deadline or silence is not a yes. " +
+        "LM then tells the worker that nothing is approved.",
+      { task: integer, ask: string, reason: string, answer: string, why: { type: "string", enum: WITHDRAW_WHY }, ownerWords: string },
       ["task", "ask", "reason"],
       (a) => {
         if (runtime.contributions.holds(theirs(a.task))) throw Error("Only the owner decides about the agents a teammate brings.");
-        const change = runtime.queue.withdrawAsk(me, theirs(a.task), nonempty(a.ask, "ask"), { reason: a.reason, answer: a.answer });
-        return { ask: change.ask, ...changed(change) };
+        const change = runtime.queue.withdrawAsk(me, theirs(a.task), nonempty(a.ask, "ask"), { reason: a.reason, answer: a.answer, why: a.why, ownerWords: a.ownerWords });
+        return { ask: change.ask, ...(change.note ? { note: change.note } : {}), ...changed(change) };
       },
     );
   }

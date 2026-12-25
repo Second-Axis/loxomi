@@ -45,7 +45,7 @@ lm factory init --defaults
 lm factory init --model orchestrator=opus --workers opus
 ```
 
-Use `--template PATH` with `init` to start from another team. The initializer validates LM's model names, assigns the new factory a unique ID and writes an independent copy. It leaves running agents alone. `inspect` renders the files on disk. Live personal prompt revisions are stored separately by the core.
+Use `--template PATH` with `init` to start from another team. A model name without a version, such as `opus`, means the newest one, and the exact model is written. The initializer validates LM's model names, assigns the new factory a unique ID and writes an independent copy. It leaves running agents alone. `inspect` renders the files on disk. Live personal prompt revisions are stored separately by the core.
 
 ## Personalize a member
 

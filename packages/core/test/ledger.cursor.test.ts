@@ -141,3 +141,26 @@ test("a machine turn flags every event it appends, except approvals and question
     ["human steer", false], ["answer to the human", false], ["later", false],
   ]);
 });
+
+test("what the host shows from a machine turn is visible, with the end of that turn, and nothing else of it", async () => {
+  const { Ledger, contextProjection } = await import("../src");
+  const ledger = new Ledger(), id = ledger.createSession();
+  const main = { kind: "agent" as const, id: "main" };
+  const turn = (shown: boolean) => {
+    ledger.internalTurn(id, undefined, true);
+    expect([ledger.isInternalTurn(id), ledger.isInternalTurn(id, "side")]).toEqual([true, false]);
+    ledger.append(id, { kind: "tool.call", author: main, payload: { callId: "c", tool: "chat_tell", input: {} } });
+    if (shown) ledger.append(id, { kind: "message.agent", author: main, payload: "Done." }, { shown: true });
+    ledger.append(id, { kind: "tool.result", author: main, payload: { callId: "c", output: "ok" } });
+    ledger.append(id, { kind: "message.agent", author: main, payload: "nothing else" });
+    ledger.append(id, { kind: "turn.completed", author: main, payload: { stopReason: "end" } });
+    ledger.internalTurn(id, undefined, false);
+  };
+  turn(true);
+  expect(ledger.events(id).filter((e) => !e.internal).map((e) => e.kind)).toEqual(["message.agent", "turn.completed"]);
+  // The model gets the call and its result side by side, then what the call wrote into the chat.
+  expect(contextProjection(ledger.branch(id)).map((m) => m.toolCall ? "call" : m.toolResult ? "result" : m.text)).toEqual(["call", "result", "Done.", "nothing else"]);
+  // The next turn starts hidden again.
+  turn(false);
+  expect(ledger.events(id).filter((e) => !e.internal)).toHaveLength(2);
+});

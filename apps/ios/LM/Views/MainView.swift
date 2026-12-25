@@ -1,27 +1,58 @@
 import SwiftUI
 
 /// Machines and projects in the sidebar, the open project in the content column, and its
-/// conversation, Queue or approvals in the detail column. On iPhone this collapses into one stack.
+/// conversation, Queue or approvals in the detail column. On an iPhone with room for one column this collapses into
+/// one stack. With room for two, the project and its conversation are side by side.
 struct MainView: View {
     @Environment(AppModel.self) private var app
-    @State private var columns: NavigationSplitViewVisibility = .all
     @Environment(\.horizontalSizeClass) private var width
+    @State private var columns: NavigationSplitViewVisibility = UIDeviceIdiom.isPad ? .all : .doubleColumn
+    /// The column that shows when there is room for one only.
+    @State private var single: NavigationSplitViewColumn = .sidebar
 
     var body: some View {
         @Bindable var app = app
-        NavigationSplitView(columnVisibility: $columns) {
-            SidebarView()
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $single) {
+            SidebarView(chosen: showProject)
+                .phoneColumn(min: 280, ideal: 320)
         } content: {
-            if let ref = app.selectedProject, let model = app.projectModel(ref) {
-                ProjectView(model: model, beside: width == .regular)
-                    .id(ref)
-            } else {
-                ContentUnavailableView("Choose a Project", systemImage: "folder",
-                                       description: Text("Projects on every connected machine are listed in the sidebar."))
+            Group {
+                if let ref = app.selectedProject, let model = app.projectModel(ref) {
+                    ProjectView(model: model, beside: width == .regular)
+                        .id(ref)
+                } else if UIDeviceIdiom.isPad {
+                    ContentUnavailableView("Choose a Project", systemImage: "folder",
+                                           description: Text("Projects on every connected machine are listed in the sidebar."))
+                } else {
+                    // An iPhone hides the sidebar when it shows two columns, so the projects to choose from stand here.
+                    SidebarView()
+                }
             }
+            .phoneColumn(min: 280, ideal: 320)
         } detail: {
             DetailView()
+                .phoneColumn(min: 340, ideal: 600)
         }
+        .onChange(of: app.selectedProject) { showProject() }
+        // With one column SwiftUI keeps `single` itself. With more, a folding iPhone that closes shows what was open.
+        .onChange(of: width == .regular ? open : nil) { _, open in if let open { single = open } }
+    }
+
+    private var open: NavigationSplitViewColumn {
+        app.selectedProject == nil ? .sidebar : app.route == nil ? .content : .detail
+    }
+
+    /// On an iPhone with two columns the sidebar lies over the project. Choosing a project shows it.
+    private func showProject() {
+        if !UIDeviceIdiom.isPad { columns = .doubleColumn }
+    }
+}
+
+private extension View {
+    /// Widths with which two columns fit side by side on every iPhone screen that has room for them. With the system's
+    /// own widths the list lies over the conversation when the window is taller than it is wide. The iPad keeps those.
+    @ViewBuilder func phoneColumn(min: CGFloat, ideal: CGFloat) -> some View {
+        if UIDeviceIdiom.isPad { self } else { navigationSplitViewColumnWidth(min: min, ideal: ideal) }
     }
 }
 
@@ -44,6 +75,7 @@ struct DetailView: View {
         .alert("This chat is gone, or you can’t open it.", isPresented: $app.chatMissing) {
             Button("OK", role: .cancel) {}
         }
+        .sheet(item: Binding { project?.invite } set: { project?.invite = $0 }) { InviteSheet(flow: $0) }
     }
 
     /// Links to places in LM open here. Other links open as always.
@@ -61,6 +93,7 @@ struct DetailView: View {
         case .task(let id): TaskDetailView(model: project, id: id)
         case .post(let id):
             if let board = project.messageBoard { BoardThreadView(project: project, thread: board.thread(id)) }
+        case .teammate(let principal): TeammateView(model: project, principal: principal)
         }
     }
 
@@ -85,6 +118,8 @@ struct DetailView: View {
                 ApprovalsView(model: project)
             case .accounts:
                 AccountsView(model: project)
+            case .teammates:
+                TeammatesView(model: project)
             case nil:
                 ContentUnavailableView("Nothing Open", systemImage: "rectangle.on.rectangle",
                                        description: Text("Open the conversation, the Queue or approvals."))
@@ -96,14 +131,15 @@ struct DetailView: View {
 }
 
 struct SidebarView: View {
+    /// Called for every tap on a project, also on the one that is open already.
+    var chosen: () -> Void = {}
     @Environment(AppModel.self) private var app
     @State private var adding = false
     @State private var managing = false
     @State private var machineSheet: Machine?
 
     var body: some View {
-        @Bindable var app = app
-        List(selection: $app.selectedProject) {
+        List(selection: Binding { app.selectedProject } set: { app.selectedProject = $0; if $0 != nil { chosen() } }) {
             Section {
                 ForEach(app.machines) { m in
                     Button { machineSheet = m } label: { MachineRow(machine: m, busy: app.busyMachines.contains(m.id)) }
@@ -113,13 +149,9 @@ struct SidebarView: View {
                         .contextMenu { MachineActions(machine: m) }
                 }
             } header: {
-                HStack {
-                    Text("Machines")
-                    Spacer()
-                    Button("Manage") { managing = true }
-                        .font(.footnote)
-                        .textCase(nil)
-                        .accessibilityIdentifier("manageMachines")
+                ViewThatFits(in: .horizontal) {
+                    HStack { machinesHeader }
+                    VStack(alignment: .leading) { machinesHeader }
                 }
             } footer: {
                 if let error = app.machinesError { Text(error).foregroundStyle(.red) }
@@ -188,30 +220,47 @@ struct SidebarView: View {
             .presentationDetents([.medium, .large])
         }
     }
+
+    @ViewBuilder private var machinesHeader: some View {
+        Text("Machines")
+        Spacer(minLength: 0)
+        Button("Manage") { managing = true }
+            .font(.footnote)
+            .textCase(nil)
+            .accessibilityIdentifier("manageMachines")
+    }
 }
 
 struct MachineRow: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let machine: Machine
     var busy = false
 
     var body: some View {
+        // The largest text needs the whole width for the name, so the state goes under it.
+        let below = textSize.isAccessibilitySize
         HStack(spacing: 12) {
             Image(systemName: machine.symbol)
                 .font(.title3)
                 .foregroundStyle(.tint)
-                .frame(width: 30)
+                .frame(width: below ? nil : 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(machine.name).font(.body)
                 Text(machine.lastError ?? machine.detail)
                     .font(.footnote)
                     .foregroundStyle(machine.lastError == nil ? Color.secondary : Color.red)
                     .lineLimit(2)
+                if below { state }
             }
             Spacer(minLength: 8)
-            if busy || machine.isBusy { ProgressView() }
-            StateBadge(machine: machine)
+            if !below { state }
         }
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var state: some View {
+        if busy || machine.isBusy { ProgressView() }
+        StateBadge(machine: machine)
     }
 }
 
@@ -229,6 +278,8 @@ struct StateBadge: View {
     var body: some View {
         Text(machine.stateLabel)
             .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(color.opacity(0.18), in: Capsule())

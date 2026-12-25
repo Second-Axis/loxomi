@@ -1,23 +1,25 @@
 // The shared task queue through the real host: Roles' durable job queue and
 // scheduler, HarnessServer HTTP routes, AgentLoop and AutoEngine with a fake
 // adapter that calls the real factory tools. No provider is contacted.
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  AgentLoop, ANSWER_AGAIN, ANSWER_LABEL, AttachmentStore, CHOICE_LABEL, ATTACHMENT_ID, attachmentTool, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager,
+  AgentLoop, EngineCut, ANSWER_AGAIN, ANSWER_LABEL, AttachmentStore, CHOICE_LABEL, ATTACHMENT_ID, attachmentTool, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager,
   type Adapter, type Attempt, type FileRef, type ImageAttachment, type Pool, type Principal, type ToolDef,
 } from "@secondaxis/core";
 import { HarnessServer, SEND_WINDOW_MS } from "@secondaxis/server";
-import { APPROVAL_RULE, fileOnlyLine, Roles } from "../src/roles";
+import { APPROVAL_RULE, ASK_RULE, fileOnlyLine, Roles } from "../src/roles";
 import { AgentStore } from "../src/agentStore";
 import { Accounts } from "../src/accounts";
 import { Claude } from "../src/claude";
-import { doctrine } from "../src/protocol";
+import { answersTooLong, doctrine } from "../src/protocol";
 import { factoryCommand } from "../src/factoryInit";
 import { TeamStore, teamSettingsApi, type LoginClient } from "../src/teamCredentials";
 import { factoryRoutes, queueRole, taskQueueApi } from "../src/taskQueueApi";
+import { opensWakes } from "./opensWakes";
+import { turnFacts, turnTask } from "./turnTask";
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 
 // Simulate an adapter acknowledging a separate turn/steer input.
@@ -85,9 +87,10 @@ const codexPool: Pool = {
 
 /** engine: the owner's capacity provider. native: the fake returns a native
  *  session, so later turns resume it. gated: workers get an approval-gated
- *  `confirm` tool that resolves only through the owner's approval route. */
+ *  `confirm` tool that resolves only through the owner's approval route.
+ *  ignoresWakes: the fake opens a task only where its script does. */
 async function host(script: Script, home = mkdtempSync(join(tmpdir(), "lm-task-queue-")),
-  opts: { reopen?: boolean; secrets?: typeof Bun.secrets; engine?: "claude" | "codex"; native?: boolean; gated?: boolean; files?: boolean; tools?: ToolDef[]; chat?: boolean; parallelWorkers?: number; unattended?: boolean; atLimit?: () => boolean; adapter?: (agent: string) => Adapter | undefined } = {}) {
+  opts: { reopen?: boolean; secrets?: typeof Bun.secrets; engine?: "claude" | "codex"; native?: boolean; gated?: boolean; files?: boolean; tools?: ToolDef[]; chat?: boolean; parallelWorkers?: number; unattended?: boolean; atLimit?: () => boolean; ignoresWakes?: boolean; adapter?: (agent: string) => Adapter | undefined } = {}) {
   const cwd = join(home, "project");
   mkdirSync(cwd, { recursive: true });
   if (!opts.reopen) await factoryCommand(["init", "--defaults", "--template", LEAD_TEAM], undefined, () => {}, { root: home, cwd });
@@ -141,7 +144,7 @@ async function host(script: Script, home = mkdtempSync(join(tmpdir(), "lm-task-q
         t.text("done");
         return { outcome: "end", ...(session ? { session } : {}) };
       } };
-      const used = opts.adapter?.(role.name) ?? adapter;
+      const used = opts.adapter?.(role.name) ?? (opts.ignoresWakes ? adapter : opensWakes(adapter));
       const engine = new AutoEngine({
         owner: owner.id, cwd, scope: role.name, accepts: role.accepts, members: capacity.members,
         route: { preferred: opts.engine ?? "codex" }, adapters: { claude: used, codex: used },
@@ -155,7 +158,7 @@ async function host(script: Script, home = mkdtempSync(join(tmpdir(), "lm-task-q
           spec: { name: "confirm", description: "Owner-approved action", inputSchema: { type: "object" } },
           grounded: false, capability: () => null,
           run: async () => { confirmed.push(role.name); return "confirmed"; },
-        }] : []), ...(opts.tools ?? [])], roleInstructions: role.instructions, turnPolicy: role.turnPolicy, team: role.team,
+        }] : []), ...(opts.tools ?? [])], roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, team: role.team,
         workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
         ...(opts.gated ? { owner, onApprovalNeeded: awaitApproval, policy: { confirm: { "*": "ask" as const } } } : {}),
       });
@@ -210,10 +213,10 @@ function assignment(i:number, candidates:string[] = []) {
     coordination:"Own only module " + i, verify:"Return the test count", candidates };
 }
 
-test("exhausted quota blocks the accepted parent until an explicit retry of the same task", async () => {
+test("a job whose plan is used up waits, and goes on by itself in the same task when there is room", async () => {
   let exhausted = true;
   const h = await host(async (name, t, call) => {
-    const task = wakeIn(t.prompt)!.task!;
+    const task = turnTask(t);
     expect((await call("task", { task })).request.text).toBe("Process the batch");
     await call("task_update", { task, status: "done", result: "Completed the batch" });
   }, undefined, { engine: "codex", atLimit: () => exhausted });
@@ -221,35 +224,36 @@ test("exhausted quota blocks the accepted parent until an explicit retry of the 
     const ack = h.roles.ownerMessage(h.session("orchestrator"), owner, "Process the batch")!;
     expect(ack.status).toBe(202);
     const id = (await ack.json() as { task: number }).task;
-    await h.idle();
-    const blocked = h.queue.get(id);
-    expect(blocked.status).toBe("blocked");
-    expect(blocked.blocker).toContain("limit");
-    expect(h.store.count("orchestrator", "failed")).toBe(1);
+    const waits = async () => { while (!h.runs.length || h.store.count("orchestrator", "running")) await Bun.sleep(5); };
+    await waits();
+    expect(h.queue.get(id)).toMatchObject({ status: "queued", blocker: null });
+    expect([h.store.count("orchestrator", "failed"), h.store.count("orchestrator", "queued")]).toEqual([0, 1]);
     exhausted = false;
-    h.roles.tick(Date.now() + 120_000);
-    await h.idle();
-    expect(h.runs).toHaveLength(1);
-    const retry = await h.http(h.server.ownerToken, "PATCH", h.base + "/tasks/" + id, { status: "queued", revision: blocked.revision });
-    expect(retry.status).toBe(200);
+    setSystemTime(new Date(Date.now() + 61_000));
+    h.roles.tick(Date.now());
     await h.idle();
     expect(h.queue.get(id).status).toBe("done");
     expect(h.queue.list({scope:"all"})).toHaveLength(1);
     expect(h.runs).toHaveLength(2);
     expect(h.errors).toEqual([]);
-  } finally { h.close(); }
+  } finally { setSystemTime(); h.close(); }
 });
 
-test("a failed initial turn preserves a concurrent owner pause", async () => {
-  const h = await host(async () => {}, undefined, { engine: "codex", atLimit: () => true });
+test("a pause of the owner stays while the job waits for an account", async () => {
+  let exhausted = true;
+  const h = await host(async () => {}, undefined, { engine: "codex", atLimit: () => exhausted });
   try {
     h.roles.ownerMessage(h.session("orchestrator"), owner, "Process the batch");
     const { id } = h.queue.list({ scope: "all" })[0]!;
     h.queue.update(owner, id, { status: "paused", note: "Wait for the new inputs." });
+    while (!h.runs.length || h.store.count("orchestrator", "running")) await Bun.sleep(5);
+    exhausted = false;
+    setSystemTime(new Date(Date.now() + 61_000));
+    h.roles.tick(Date.now());
     await h.idle();
-    expect(h.store.count("orchestrator", "failed")).toBe(1);
+    expect(h.store.count("orchestrator", "failed")).toBe(0);
     expect(h.queue.get(id)).toMatchObject({ status: "paused", blocker: "Wait for the new inputs." });
-  } finally { h.close(); }
+  } finally { setSystemTime(); h.close(); }
 });
 
 test("one benchmark parent collects 18 independent results across multiple worker waves", async () => {
@@ -262,7 +266,7 @@ test("one benchmark parent collects 18 independent results across multiple worke
   const h = await host(async (name, t, call) => {
     if (name === "orchestrator") {
       if (!parent) {
-        parent = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+        parent = turnTask(t);
         const batch = { jobs: items.map(item => ({ ...item, parent })), request: "batch", spawnLimit: items.length };
         const first = await call("dispatch", batch);
         const retry = await call("dispatch", batch);
@@ -305,7 +309,7 @@ test("in a benchmark every independent job starts at once on its own worker, and
   const h = await host(async (name, t, call) => {
     if (name === "orchestrator") {
       if (parent) return;
-      parent = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+      parent = turnTask(t);
       const jobs = Array.from({ length: 18 }, (_, i) => ({ ...assignment(i, ["frontend-lead", "backend-lead"]), parent }));
       const receipt = await call("dispatch", { request: "all", jobs });
       expect(receipt.assignments.filter((a: { spawned: boolean }) => a.spawned)).toHaveLength(16);
@@ -339,7 +343,7 @@ test("with more jobs than workers, a free worker keeps taking waiting jobs while
   const h = await host(async (name, t, call) => {
     if (name === "orchestrator") {
       if (parent) return;
-      parent = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+      parent = turnTask(t);
       const receipt = await call("dispatch", { request: "line", spawnLimit: 0, jobs: Array.from({ length: 6 }, (_, i) => ({ ...assignment(i, workers), parent })) });
       expect(receipt.assignments.filter((a: { worker: string | null }) => a.worker === null)).toHaveLength(4);
       return;
@@ -377,7 +381,7 @@ test("a busy agent's job goes to a general worker with that agent's rules, and t
   };
   const h = await host(async (name, t, call) => {
     if (name === "orchestrator") {
-      const parent = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+      const parent = turnTask(t);
       receipt ??= await call("dispatch", { request: "area", jobs: [0, 1].map(i => ({ ...assignment(i, ["backend-lead"]), title: "Backend job " + i, parent })) });
       return;
     }
@@ -506,7 +510,7 @@ test("two jobs that wait for each other wake the coordinator, who gets them goin
     const wake = wakeIn(t.prompt);
     if (name === "orchestrator") {
       if (!parent) {
-        parent = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+        parent = turnTask(t);
         const receipt = await call("dispatch", { request: "pair", jobs: [
           { ...assignment(1, ["backend-lead"]), parent }, { ...assignment(2, ["frontend-lead"]), parent }] });
         [first, second] = receipt.assignments.map((a: { task: number }) => a.task);
@@ -547,6 +551,129 @@ test("two jobs that wait for each other wake the coordinator, who gets them goin
     expect(report).toStartWith("Running the tool take_slot for 10 min. #" + first + " waits for this job.");
     expect(wakes.filter(w => w === "long_running")).toHaveLength(1);
     expect(wakes).not.toContain("stuck");
+    expect(h.errors).toEqual([]);
+  } finally { release(); h.close(); }
+}, 10_000);
+
+test("a finding that waits for a running job is not called stuck. Then its agent hears first, and the coordinator only if that agent does nothing", async () => {
+  let job = 0, finding = 0;
+  const stuck: number[] = [], told: string[] = [];
+  const { promise: slot, resolve: release } = Promise.withResolvers<void>();
+  const hold: ToolDef = {
+    spec: { name: "take_slot", description: "Take the shared slot.", inputSchema: { type: "object", properties: {} } },
+    grounded: false, intentExempt: true, capability: () => null,
+    run: async () => { await slot; return "taken"; },
+  };
+  const h = await host(async (name, t, call) => {
+    const wake = wakeIn(t.prompt);
+    if (name === "orchestrator") {
+      if (!job) {
+        const make = async (title: string, assignee: string, tags: string[] = []) =>
+          (await call("task_create", { title, text: title, assignee, tags, ownerText: title + ".", request: title })).task.id as number;
+        job = await make("Use the only simulator", "frontend-lead");
+        finding = await make("Run the skipped tests", "backend-lead", ["finding"]);
+      } else if (wake?.reason?.includes("stuck")) { stuck.push(wake.task!); told.push("coordinator"); }
+    } else if (name === "frontend-lead") {
+      await t.call({ id: crypto.randomUUID(), tool: "take_slot", input: {} });
+      await call("task_update", { task: job, status: "done", result: "The simulator is free" });
+    } else if (wake?.reason === "assigned") {
+      while (!finding) await Bun.sleep(5);
+      await call("task_update", { task: finding, status: "blocked", note: "Waiting for the simulator.", waitingFor: [job] });
+    } else told.push(wake!.reason!);
+  }, undefined, { tools: [hold] });
+  const until = async (ok: () => boolean) => {
+    const start = performance.now();
+    while (!ok() && performance.now() - start < 3_000) await Bun.sleep(10);
+    expect(ok()).toBe(true);
+  };
+  const notes = () => h.queue.detail(finding).activity.filter(a => a.kind === "note" && a.actor.kind === "system");
+  try {
+    h.roles.ownerMessage(h.session("orchestrator"), owner, "Run the skipped tests too");
+    await until(() => !!finding && h.queue.get(finding).status === "blocked");
+    const now = Date.now();
+    for (let minute = 0; minute < 60; minute++) h.roles.tick(now + minute * 60_000);
+    await Bun.sleep(50);
+    expect(notes()).toEqual([]);
+    expect(stuck).toEqual([]);
+    release();
+    await until(() => h.queue.get(job).status === "done");
+    await h.idle();
+    h.roles.tick(Date.now()); // LM's note carries the real time. The coordinator's three minutes count from it.
+    await until(() => told.length > 0);
+    await h.idle();
+    expect(told).toEqual(["wait_over"]);
+    expect(notes()).toHaveLength(1);
+    h.roles.tick(now + 60 * 60_000);
+    await until(() => stuck.length > 0);
+    expect(told).toEqual(["wait_over", "coordinator"]);
+    expect(notes()).toHaveLength(2);
+    expect(stuck).toEqual([finding]);
+    expect(h.errors).toEqual([]);
+  } finally { release(); h.close(); }
+}, 10_000);
+
+test("jobs that wait for each other's results run one after the other, and the coordinator is not asked to get them going", async () => {
+  // The second waits for the first, the third for both. A person closes the second one on the page.
+  const step: Record<string, number> = {}, agents = ["frontend-lead", "backend-lead", "ci-management"];
+  const turns: [string, string][] = [], coordinator: string[] = [];
+  const { promise: slot, resolve: release } = Promise.withResolvers<void>();
+  const hold: ToolDef = {
+    spec: { name: "take_slot", description: "Take the shared slot.", inputSchema: { type: "object", properties: {} } },
+    grounded: false, intentExempt: true, capability: () => null,
+    run: async () => { await slot; return "taken"; },
+  };
+  const h = await host(async (name, t, call) => {
+    const wake = wakeIn(t.prompt);
+    if (name === "orchestrator") {
+      if (step["frontend-lead"]) { coordinator.push(...wake!.reason!.split(",")); return; }
+      const receipt = await call("dispatch", { request: "three", jobs: agents.map((agent, i) => assignment(i + 1, [agent])) });
+      for (const a of receipt.assignments as { worker: string; task: number }[]) step[a.worker] = a.task;
+      return;
+    }
+    while (!step[name]) await Bun.sleep(5);
+    turns.push([name, wake!.reason!]);
+    expect(wake!.task).toBe(step[name]);
+    const [first, second, third] = agents.map((agent) => step[agent]!);
+    if (name === "frontend-lead") {
+      await t.call({ id: crypto.randomUUID(), tool: "take_slot", input: {} });
+      await call("task_update", { task: first, status: "done", result: "Ready" });
+    } else if (wake!.reason === "assigned") {
+      await call("task_update", { task: step[name], status: "blocked", note: "Waiting for what comes first.", waitingFor: name === "backend-lead" ? [first] : [first, second] });
+    } else if (name === "backend-lead") {
+      await call("task_update", { task: second, status: "in_progress" });
+    } else await call("task_update", { task: third, status: "done", result: "All three ran" });
+  }, undefined, { tools: [hold] });
+  const until = async (ok: () => boolean) => {
+    const start = performance.now();
+    while (!ok() && performance.now() - start < 3_000) await Bun.sleep(10);
+    expect(ok()).toBe(true);
+  };
+  const status = () => agents.map((agent) => h.queue.get(step[agent]!).status);
+  let now = Date.now();
+  /** The host's own clock: each look comes 5 seconds after the last. */
+  const looks = async (n: number) => { for (let i = 0; i < n; i++) h.roles.tick(now += 5_000); await Bun.sleep(30); };
+  try {
+    h.roles.ownerMessage(h.session("orchestrator"), owner, "Run the three jobs");
+    await until(() => Object.keys(step).length === 3 && status().slice(1).every((s) => s === "blocked"));
+    await looks(20);
+    expect(turns.map(([, reason]) => reason)).toEqual(["assigned", "assigned", "assigned"]);
+    release();
+    await until(() => status()[0] === "done");
+    await h.idle();
+    await looks(1);
+    await until(() => status()[1] === "in_progress");
+    await h.idle();
+    // The third one still waits for the second.
+    await looks(3);
+    expect(turns.slice(3)).toEqual([["backend-lead", "wait_over"]]);
+    const second = h.queue.get(step["backend-lead"]!);
+    expect((await h.http(h.server.ownerToken, "PATCH", h.base + "/tasks/" + second.id, { status: "done", revision: second.revision })).status).toBe(200);
+    await looks(1);
+    await until(() => status()[2] === "done");
+    await h.idle();
+    await looks(20);
+    expect(turns.slice(3)).toEqual([["backend-lead", "wait_over"], ["ci-management", "wait_over"]]);
+    expect(coordinator).not.toContain("stuck");
     expect(h.errors).toEqual([]);
   } finally { release(); h.close(); }
 }, 10_000);
@@ -595,7 +722,7 @@ test("benchmark intake keeps the owner task and can dispatch both workers in one
   const h = await host(async (name, t, call) => {
     if (name === "orchestrator") {
       if (parent) return;
-      parent = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+      parent = turnTask(t);
       const jobs = ["backend-lead", "frontend-lead"].map((worker, index) =>
         ({ ...assignment(index + 1, [worker]), parent }));
       const directory = JSON.parse(await t.call({ id: crypto.randomUUID(), tool: "list_agents", input: {} }));
@@ -705,6 +832,39 @@ test("a completed assignment can resume through the host without a separate peer
     expect(observed).toEqual([1, handoffs[0]!]);
     expect(h.queue.detail(task!).result?.text).toBe("Checked version 2");
     expect(h.queue.list({scope:"all"})).toHaveLength(1);
+  } finally { h.close(); }
+});
+
+test("closing a task names the worktrees that still have its number, and never touches them or refuses", async () => {
+  const answers: Record<string, any> = {};
+  const h = await host(async (name, t, call) => {
+    if (name === "orchestrator") {
+      if (t.prompt.includes("Hand out three jobs")) for (const text of ["No Git here", "No worktree", "One worktree"])
+        await call("task_create", { text, assignee: "backend-lead", request: text });
+      return;
+    }
+    const wake = wakeIn(t.prompt);
+    if (wake?.reason !== "assigned") return;
+    const text = (await call("task", { task: wake.task })).task.title as string;
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: project }).exitCode).toBe(0);
+    if (text === "No worktree") { git("init", "-q"); git("commit", "-q", "--allow-empty", "-m", "start"); }
+    if (text === "One worktree") for (const id of [wake.task + "", wake.task + "1"]) git("worktree", "add", "-q", "--detach", ".worktrees/heron-" + id);
+    answers[text] = { id: wake.task, open: await call("task_update", { task: wake.task, status: "in_progress" }), done: await call("task_update", { task: wake.task, status: "done", result: "Built" }) };
+  });
+  const project = join(h.home, "project");
+  try {
+    h.roles.ownerMessage(h.session("orchestrator"), owner, "Hand out three jobs");
+    await until(() => Object.keys(answers).length === 3, "three closed tasks");
+    await h.idle();
+    expect(h.errors).toEqual([]);
+    for (const { id, open, done } of Object.values(answers)) {
+      expect([open.worktrees, done.task.status, h.queue.detail(id).task.status]).toEqual([undefined, "done", "done"]);
+    }
+    expect([answers["No Git here"].done.worktrees, answers["No worktree"].done.worktrees]).toEqual([undefined, undefined]);
+    const { id, done } = answers["One worktree"];
+    expect(done.worktrees).toEqual([".worktrees/heron-" + id]);
+    expect(done.worktreesNote).toContain("Remove yours, or say why it stays");
+    expect([id + "", id + "1"].map((n) => existsSync(join(project, ".worktrees/heron-" + n)))).toEqual([true, true]);
   } finally { h.close(); }
 });
 
@@ -818,7 +978,7 @@ test("direct chat to a worker and to the Orchestrator, steering, peer delegation
   let seenBeforeModel: unknown;
   const h = await host(async (name, t, call) => {
     if (name === "frontend-lead" && !parentTask && t.prompt.includes("Fix the login redirect")) {
-      parentTask = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+      parentTask = turnTask(t);
       seenBeforeModel = h.queue.detail(parentTask).request.text;
       await call("task_update", { task: parentTask, status: "in_progress", note: "Splitting out the API" });
       started();
@@ -1278,12 +1438,12 @@ test("a plain peer message during task work lands on the task, and chats get onl
   let sent: any;
   const h = await host(async (name, t, call) => {
     if (name === "frontend-lead" && !parentId && t.prompt.includes("Coordinate the export")) {
-      parentId = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+      parentId = turnTask(t);
       child = (await call("task_create", { text: "Export endpoint", assignee: "backend-lead", parent: parentId, request: "exp" })).task.id;
     } else if (name === "backend-lead" && !sent) {
       sent = await call("send", { to: "frontend-lead", kind: "message", text: "PEER-REPORT-TEXT endpoint ready", request: "rep" });
     }
-  });
+  }, undefined, { ignoresWakes: true });
   try {
     await h.roles.ownerMessage(h.session("frontend-lead"), owner, "Coordinate the export")!.json();
     await h.idle();
@@ -1319,7 +1479,7 @@ test("attributed notices queued behind a busy coordinator join its active turn i
   const h = await host(async (name, t, call) => {
     if (name === "orchestrator" && t.prompt.includes("Dispatch the work")) {
       try {
-        const own = Number(/queue task (\d+)/.exec(t.instructions)![1]);
+        const own = turnTask(t);
         jobs.push((await call("send", { to: "frontend-lead", kind: "assign", text: "First job", request: "j1" })).task);
         jobs.push((await call("send", { to: "frontend-lead", kind: "assign", text: "Second job", request: "j2" })).task);
         // An explicit message on the orchestrator's task makes frontend-lead a participant.
@@ -1334,6 +1494,7 @@ test("attributed notices queued behind a busy coordinator join its active turn i
       prompts.push(t.prompt + peers);
       const joined = receiveSteering(t);
       raw.push({ prompt: t.prompt, result: peers, joined });
+      for (const wake of wakesIn(joined)) await t.call({ id: crypto.randomUUID(), tool: "factory_task", input: { task: wake.task } });
       // The turn's own wake ends its prompt (after any handoff); joined wakes are separate inputs.
       turns.push({ input: wakesIn(t.prompt).at(-1), steered: wakesIn(joined), wake: t.wake === true });
     }
@@ -1356,9 +1517,10 @@ test("attributed notices queued behind a busy coordinator join its active turn i
       { input: assigned(jobs[2]!), steered: [], wake: true },
     ]);
     for (const p of prompts) expect(p).not.toMatch(/First job|Second job|Last job/);
-    // #1382 exact bytes: each turn's input ends with the labelled reference; each joined
-    // wake is one labelled line on the independent input channel.
-    const labelled = (w: object) => "Host Queue wake (not a person; read it with factory_task): " + JSON.stringify({ queueWake: w });
+    // #1382 exact bytes: each turn's input ends with the labelled reference and the call to read it now;
+    // each joined wake is the same two lines on the independent input channel.
+    const labelled = (w: object) => "Host Queue wake (not a person; read it with factory_task): " + JSON.stringify({ queueWake: w }) +
+      "\nfactory_task works in this turn, whatever an earlier message said about missing tools: call it now. If you see only its name, load it first.";
     raw.forEach((r, i) => expect(r.prompt.endsWith(labelled(turns[i]!.input!))).toBe(true));
     expect(raw[1]!.joined).toBe([results[0], results[1], results[2]].map((r) => labelled(notice(r))).join("\n"));
     for (const r of raw) expect(r.result).not.toContain("New messages from Loxomi:");
@@ -1419,7 +1581,13 @@ async function hostReopen(home: string, prompts: string[]) {
     ledger, owner, broker: new CapabilityBroker(), agents: roles, ownerTurnsOnly: true,
     makeLoop(sessionId, l, broker) {
       const role = roles.forSession(sessionId)!;
-      const adapter: Adapter = { async run(t) { prompts.push(t.prompt); t.text("done"); return { outcome: "end" }; } };
+      const adapter: Adapter = { async run(t) {
+        prompts.push(t.prompt);
+        const task = t.wake ? wakeIn(t.prompt)?.task : undefined;
+        if (task) await t.call({ id: crypto.randomUUID(), tool: "factory_task", input: { task } });
+        t.text("done");
+        return { outcome: "end" };
+      } };
       const engine = new AutoEngine({ owner: owner.id, cwd, scope: role.name, accepts: role.accepts,
         route: { preferred: "claude" }, adapters: { claude: adapter, codex: adapter }, pool: ownerPool });
       return new AgentLoop({ ledger: l, sessionId, provider: engine, broker, agent: { kind: "agent", id: role.name },
@@ -1617,7 +1785,7 @@ test("list_agents counts each worker's tasks exactly; runtime jobs, notices and 
     if (name === "backend-lead" && t.prompt.includes("Long owner job") && !claimed) {
       claimed = true;
       // The worker accepts its job, then stays busy executing it.
-      await call("task_update", { task: Number(/queue task (\d+)/.exec(t.instructions)![1]), status: "in_progress", request: "own" });
+      await call("task_update", { task: turnTask(t), status: "in_progress", request: "own" });
       busy(); await hold;
     }
     else if (name === "orchestrator" && t.prompt.includes("Count the work")) {
@@ -1777,12 +1945,12 @@ test("initiator: an agent working on a member's task creates a child → the chi
   let root = 0;
   const h = await host(async (name, t, call) => {
     // Agents reach a member's work through the Queue; members cannot drive factory tools (#489 option A).
-    if (name === "orchestrator" && root && wakeIn(t.prompt)?.task === root && !made.child)
+    if (name === "orchestrator-anna" && root && wakeIn(t.prompt)?.task === root && !made.child)
       made.child = (await call("task_create", { text: "Child work", assignee: "backend-lead", parent: root, request: "c1" })).task.id;
     else if (name === "backend-lead" && !made.grandchild) {
-      // The child's notice can arrive before the orchestrator's tool call returns, so read its id from the notice.
+      // The child's notice can arrive before her Orchestrator's tool call returns, so read its id from the notice.
       const w = wakeIn(t.prompt);
-      const child = w?.from === "orchestrator" ? w.task : undefined;
+      const child = w?.from === "orchestrator-anna" ? w.task : undefined;
       if (child) made.grandchild = (await call("task_create", { text: "Grandchild work", assignee: "frontend-lead", parent: child, request: "g1" })).task.id;
     }
   });
@@ -1795,7 +1963,7 @@ test("initiator: an agent working on a member's task creates a child → the chi
     const annaSub = (await connect(http, anna, base, "anna-plus")).replace(/^ms_/, "sub-");
     root = (await http(anna, "POST", base + "/tasks", { request: "Anna root", assignee: "frontend-lead", requestKey: "r" })).json.task.id;
     await h.idle();
-    // A peer note on Anna's task, written outside any turn, wakes the orchestrator; its initiator comes from the task chain.
+    // A peer note on Anna's task, written outside any turn, wakes her Orchestrator, not the owner's; its initiator comes from the task chain.
     const runtime = (h.roles as any).factory;
     runtime.send("frontend-lead", "orchestrator", "message", "Please split this", "n1", root);
     await (h.roles as any).flushFactory("orchestrator");
@@ -1805,7 +1973,8 @@ test("initiator: an agent working on a member's task creates a child → the chi
     expect(made.child && made.grandchild).toBeTruthy();
     const annaI = { kind: "user" as const, id: "anna" };
     for (const id of [root, made.child!, made.grandchild!]) expect(h.queue.initiatorOf(id)?.initiator).toEqual(annaI);
-    for (const name of ["orchestrator", "backend-lead"]) {
+    expect(h.runs.filter((r) => r.agent === "orchestrator")).toEqual([]);
+    for (const name of ["orchestrator-anna", "backend-lead"]) {
       expect(jobInitiators(h, name).map((r) => r.initiator && JSON.parse(r.initiator))).toEqual([annaI]);
       expect(submits.filter((x) => x.agent === h.session(name)).map((x) => x.initiator?.id)).toEqual(["anna"]);
       // Each hop ran on Anna's own subscription, never the owner's.
@@ -2070,6 +2239,8 @@ async function memberUpgrade(revoke: boolean) {
       made.memberRoot = (await call("task_create", { text: "Member-driven root", assignee: "backend-lead", request: "m" })).task.id;
     }
   });
+  // A host that old ran a member's work in the owner's own chat too.
+  (h.roles as any).orderedFrom = (agent: string) => agent;
   const { http, base } = h;
   const enrollment = (await http(h.server.ownerToken, "PUT", base + "/members/anna", { role: "user" })).json.enrollmentToken;
   const anna = (await http(null, "POST", "/auth", { identityToken: enrollment })).json.token as string;
@@ -2165,11 +2336,22 @@ for (const engine of ["claude", "codex"] as const)
         expect(assembled).not.toMatch(WARNINGS);
         for (const tool of QUEUE_TOOLS) expect(r.tools).toContain(tool);
       }
+      // A provider reads a conversation from its cache only while the text in front of it stays the same. So nothing in it
+      // may change by itself: not with the task, the Queue or who started the turn (task 1347).
+      const texts = (agent: string) => [...new Set(h.runs.filter((r) => r.agent === agent).map((r) => r.instructions))];
+      expect(texts("orchestrator")).toHaveLength(1);
+      const jobs = texts("backend-lead").map((text) => text.replace(/This conversation is about shared queue task \d+\./, ""));
+      expect([jobs.length, new Set(jobs).size]).toEqual([2, 1]);
+      for (const r of h.runs) {
+        const w = wakeIn(r.prompt), facts = turnFacts(r);
+        expect(facts.startedBy).toBe(r.agent !== "orchestrator" ? undefined : w ? "agent" : "teammate");
+        if (w) expect(facts.task).toBe(w.task!);
+      }
       const back = h.runs.filter((r) => r.agent === "backend-lead");
       // Each job starts clean. More about the first job continues that job's conversation.
       expect(back.map((r) => [r.resume ?? null, r.wake])).toEqual([[null, true], [null, true], ["native-backend-lead-" + engine, true]]);
-      // A resumed worker receives the labelled structured reference and nothing else (#1382).
-      expect(back[2]!.prompt).toMatch(/^Host Queue wake \(not a person; read it with factory_task\): \{"queueWake":\{[^{}]*\}\}$/);
+      // A resumed worker receives LM's line about the turn, the labelled structured reference and nothing else (#1382).
+      expect(back[2]!.prompt).toMatch(/^LM about this turn: \{"chat":"hidden","task":\d+,"closed":\[\d+\]\}\n\nHost Queue wake \(not a person; read it with factory_task\): \{"queueWake":\{[^{}]*\}\}\nfactory_task works in this turn, [^\n{}]+$/);
       expect(wakeIn(back[2]!.prompt)).toMatchObject({ task: wakeIn(back[0]!.prompt)!.task!, reason: "message", from: "orchestrator" });
       // The owner's own messages are never host input; later ones resume too.
       const human = h.runs.filter((r) => r.agent === "orchestrator" && /Ship part/.test(r.prompt) && !wakeIn(r.prompt));
@@ -2269,7 +2451,7 @@ for (const failures of [1, 2])
       const w = wakeIn(t.prompt);
       if (name === "backend-lead" && w?.reason === "message")
         reads.push(await t.call({ id: crypto.randomUUID(), tool: "factory_task", input: { task: w.task, since: w.revision! - 1 } }));
-    });
+    }, undefined, { ignoresWakes: true });
     try {
       const task = h.queue.create(owner, { text: "Owner item", assignee: "backend-lead", source: "api" }).task.id;
       const runtime = (h.roles as any).factory;
@@ -2300,6 +2482,83 @@ for (const failures of [1, 2])
     } finally {
       h.close();
     }
+  });
+
+/** The wakes in an agent's own history, and what LM noted about unread ones on this task. */
+const wakesOf = (h: Awaited<ReturnType<typeof host>>, agent: string) =>
+  h.ledger.events(h.session(agent)).filter((e) => e.kind === "ext.queue.wake").map((e) => e.payload as any);
+const unread = (h: Awaited<ReturnType<typeof host>>, task: number) => h.queue.detail(task).activity.filter((a: any) => a.code === "wake_unread");
+const settled = async (h: Awaited<ReturnType<typeof host>>) => { for (let i = 0; i < 3; i++) { h.roles.tick(Date.now()); await h.idle(); } };
+
+test("#1244: a wake turn that never opens the task is repeated once, then the task says so; each says that the tool works now", async () => {
+  const h = await host(async (name, t) => { if (name === "backend-lead") t.text("The Queue tools are gone, so I wait."); }, undefined, { ignoresWakes: true });
+  try {
+    const task = h.queue.create(owner, { text: "Owner item", assignee: "backend-lead", source: "api" }).task.id;
+    const key = await messageWorker(h, task, "PING-BODY");
+    await settled(h);
+    const runs = h.runs.filter((r) => r.agent === "backend-lead"), { revision } = wakesOf(h, "backend-lead")[0];
+    expect(runs).toHaveLength(2);
+    for (const r of runs) expect(r.prompt.split("\n").at(-1)).toBe(
+      "factory_task works in this turn, whatever an earlier message said about missing tools: call it now. If you see only its name, load it first.");
+    // The history that the second turn got does not repeat the sentence: it is about this turn only.
+    expect(runs[1]!.prompt.split("factory_task works in this turn")).toHaveLength(2);
+    expect(wakesOf(h, "backend-lead").map((w) => [w.eventId, w.task, w.revision])).toEqual([[key, task, revision], [key, task, revision]]);
+    expect(jobRow(h, key)).toMatchObject([{ status: "done", attempts: 1 }]);
+    expect(unread(h, task).map((a) => [a.actor, (a as any).wakeRevision, a.text])).toEqual([[{ kind: "system", id: "loxomi" }, revision,
+      "Queue wake for revision " + revision + " (message) was not read: the worker was woken twice and never opened the task."]]);
+    // It costs one more turn, not the owner's attention.
+    expect(h.queue.get(task)).toMatchObject({ status: "queued", needsOwner: false });
+    expect(wakesOf(h, "orchestrator")).toEqual([]);
+  } finally { h.close(); }
+});
+
+test("#1244: an agent that opens its task at the second wake, or had read that revision before, gets no further wake", async () => {
+  let turns = 0;
+  const h = await host(async (name, t, call) => {
+    const w = wakeIn(t.prompt);
+    if (name === "backend-lead" && w?.task && ++turns === 2) await call("task", { task: w.task });
+  }, undefined, { ignoresWakes: true });
+  try {
+    const task = h.queue.create(owner, { text: "Owner item", assignee: "backend-lead", source: "api" }).task.id;
+    const key = await messageWorker(h, task, "First");
+    await settled(h);
+    expect([turns, jobRow(h, key)[0]!.attempts, unread(h, task)]).toEqual([2, 1, []]);
+    // The agent has read everything up to here. A wake that comes late about it needs no second turn.
+    h.queue.noteRead("backend-lead", task, h.queue.get(task).revision + 1);
+    const late = await messageWorker(h, task, "Second");
+    await settled(h);
+    expect([turns, jobRow(h, late), unread(h, task)]).toEqual([3, [expect.objectContaining({ status: "done", attempts: null })], []]);
+    // The next message is news again.
+    const news = await messageWorker(h, task, "Third");
+    await settled(h);
+    expect([turns, jobRow(h, news)[0]!.attempts, unread(h, task).length]).toEqual([5, 1, 1]);
+  } finally { h.close(); }
+});
+
+for (const opens of [true, false])
+  test("#1244: a wake that joins a running turn " + (opens ? "and is read there is done" : "and is ignored there comes once more, in its own turn"), async () => {
+    const started = Promise.withResolvers<void>(), joins: Wake[] = [];
+    let release = () => {};
+    const h = await host(async (name, t, call, steered) => {
+      if (name !== "backend-lead" || t.wake) return;
+      started.resolve();
+      await new Promise<void>((r) => { release = r; });
+      await t.call({ id: crypto.randomUUID(), tool: "list_agents", input: {} });
+      joins.push(...wakesIn(receiveSteering(t)), ...steered);
+      if (opens) await call("task", { task: joins[0]!.task });
+    }, undefined, { ignoresWakes: true, chat: true });
+    try {
+      const task = h.queue.create(owner, { text: "Owner item", assignee: "backend-lead", source: "api" }).task.id;
+      await h.roles.ownerMessage(h.session("backend-lead"), owner, "Fix the header")!.json();
+      await started.promise;
+      const key = await messageWorker(h, task, "PING-BODY", false);
+      release();
+      await settled(h);
+      expect(joins).toEqual([expect.objectContaining({ task, reason: "message" })]);
+      expect(wakesOf(h, "backend-lead").map((w) => [w.eventId, w.channel])).toEqual(opens ? [[key, "steer"]] : [[key, "steer"], [key, undefined]]);
+      expect(jobRow(h, key)).toMatchObject([{ status: "done", attempts: opens ? null : 1 }]);
+      expect(unread(h, task)).toHaveLength(opens ? 0 : 1);
+    } finally { release(); h.close(); }
   });
 
 for (const readFirst of [false, true])
@@ -2405,6 +2664,7 @@ for await (const line of console) {
     expect(before.filter((e) => e.kind === "turn.completed").map((e) => (e.payload as any).stopReason)).toEqual(["aborted", "end"]);
     expect(before.filter((e) => e.kind === "message.agent").map((e) => e.payload)).toEqual(["Started a long command.", "RESUMED-WORK"]);
     expect(starts().slice(1).map((s) => [s.resume, /cut off your last turn[^]*Long job$/.test(s.text)])).toEqual([["s1", true]]);
+    r.queue.noteRead("backend-lead", task, 1_000); // The fake CLI has no tools. An agent that has read the task needs no second wake.
     const key = await messageWorker(r, task, "Resume from your saved state");
     const after = r.ledger.events(session).slice(before.length);
     expect(after.filter((e) => e.kind === "message.agent").map((e) => e.payload)).toEqual(["RESUMED-WORK"]);
@@ -2509,7 +2769,7 @@ test("restart: an owner's message goes on once with what the owner added, and it
   });
   try {
     expect(r.runs).toHaveLength(1);
-    expect(r.runs[0]!.prompt).toMatch(/^Host note \(not a person\): LM stopped or restarted[^]*message from owner:\nCheck the build\nDuring that turn, owner also wrote:\nand the tests$/);
+    expect(r.runs[0]!.prompt).toMatch(/^LM about this turn: \{[^\n]*\}\n\nHost note \(not a person\): LM stopped or restarted[^]*message from owner:\nCheck the build\nDuring that turn, owner also wrote:\nand the tests$/);
     const events = r.ledger.events(r.session("orchestrator"));
     expect(events.filter((e) => e.kind === "message.user").map((e) => e.payload)).toEqual(["Check the build", "and the tests"]);
     expect(events.filter((e) => e.kind === "message.agent").map((e) => [e.payload, !!e.internal])).toEqual([["done", false]]);
@@ -2646,6 +2906,154 @@ test("restart: a job that can't go on is blocked with a reason that names the re
   } finally { r.close(); }
 });
 
+// Task 1164: the CLI ends early while the host runs on.
+const cutShort = () => new EngineCut("Claude Code disconnected without a completed turn: something other than LM ended it (signal SIGKILL).",
+  { by: "other", exitCode: null, signal: "SIGKILL" });
+const quietly = async <T>(run: () => Promise<T>) => {
+  const said: string[] = [], log = spyOn(console, "error").mockImplementation((line) => { said.push(String(line)); });
+  try { return { result: await run(), said }; } finally { log.mockRestore(); }
+};
+
+const TOO_LONG = "API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+const PROGRAM_ENDED = "The program you run in ended and cut off your last turn.";
+for (const [how, end, message, told] of [
+  ["exits with a code", `console.error("Error: spawn EAGAIN"); process.exit(7);`,
+    "Claude Code disconnected without a completed turn: it ended by itself (exit code 7). Its last error output: Error: spawn EAGAIN", PROGRAM_ENDED],
+  ["is killed by a signal", `process.kill(process.pid, "SIGKILL"); await Bun.sleep(5_000);`,
+    "Claude Code disconnected without a completed turn: something other than LM ended it (signal SIGKILL).", PROGRAM_ENDED],
+  // Task 1419: Claude Code runs on, but gives up on the turn after several answers in a row reached the maximum length.
+  ["ends a turn whose answers are too long", `
+    send({ type: "assistant", error: "max_output_tokens", message: { content: [{ type: "text", text: ${JSON.stringify(TOO_LONG)} }] } });
+    send({ type: "result", subtype: "success", is_error: true, session_id: "native-7", result: ${JSON.stringify(TOO_LONG)} });
+    continue;`,
+    "Claude Code ended the turn: its answers reached the maximum length several times in a row.",
+    "Your last answers reached the maximum length, so your program ended the turn. Break the remaining work into smaller pieces."],
+] as const)
+  test("a Claude Code that " + how + " in the middle of a job goes on with it in the same session, and its step is done once", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lm-cut-")), bin = join(home, "cli"), log = join(home, "starts.jsonl");
+    // The real adapter starts this stand-in. The first one records a step with LM's own tool and ends. The next one looks first.
+    writeFileSync(bin, `#!/usr/bin/env bun
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+if (process.argv.includes("--version")) { console.log("2.1.358"); process.exit(0); }
+const send = (x) => console.log(JSON.stringify(x));
+const { url, headers } = JSON.parse(readFileSync(process.argv[process.argv.indexOf("--mcp-config") + 1], "utf8")).mcpServers.loxomi;
+const call = async (name, args) => (await fetch(url, { method: "POST", headers: { ...headers, "content-type": "application/json" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) })).text();
+for await (const line of console) {
+  const text = JSON.stringify(JSON.parse(line).message.content), again = existsSync(${JSON.stringify(log)});
+  const resume = process.argv.includes("--resume") ? process.argv[process.argv.indexOf("--resume") + 1] : null;
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify({ resume, text }) + "\\n");
+  send({ type: "system", subtype: "init", session_id: "native-7" });
+  const task = Number(/\\\\"task\\\\":(\\d+)/.exec(text)[1]);
+  const seen = await call("factory_task", { task });
+  if (!seen.includes("Sent the mail")) await call("factory_task_update", { task, status: "in_progress", note: "Sent the mail", _intent: "record" });
+  if (!again) { ${end} }
+  await call("factory_task_update", { task, status: "done", result: "Mail sent", _intent: "finish" });
+  send({ type: "result", subtype: "success", session_id: "native-7", result: "finished" });
+}`, { mode: 0o700 });
+    const accounts = new Accounts(home);
+    accounts.token = async () => "fake-oauth";
+    const h = await host(async () => {}, undefined, { chat: true, engine: "claude", adapter: (agent) => agent === "backend-lead" ? new Claude(accounts, bin) : undefined });
+    try {
+      const task = agentTask(h, "Send one mail");
+      const { result: key, said } = await quietly(async () => {
+        const key = await messageWorker(h, task, "Go on", false);
+        await until(() => h.queue.get(task).status === "done", "the job to be finished");
+        await h.idle();
+        for (let i = 0; i < 3; i++) { h.roles.tick(Date.now()); await h.idle(); }
+        return key;
+      });
+      const starts = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { resume: string | null; text: string });
+      expect(starts.map((s) => s.resume)).toEqual([null, "native-7"]);
+      expect(starts[1]!.text).toContain(told + " Go on with it now. First check what it already did");
+      expect(h.queue.detail(task).activity.filter((a) => a.kind === "note").map((a) => a.text)).toEqual(["Sent the mail"]);
+      expect(jobRow(h, key)).toMatchObject([{ status: "done", attempts: null }]);
+      const ends = h.ledger.events(h.session("backend-lead")).filter((e) => e.kind === "turn.completed").map((e) => e.payload as { stopReason: string; error?: string });
+      expect(ends.map((e) => [e.stopReason, e.error])).toEqual([["error", message], ["end", undefined]]);
+      // The host's log says it too, with the time.
+      expect(said.filter((l) => l.includes("was cut off"))).toEqual([expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z A turn of @backend-lead was cut off\. Claude Code (?:disconnected|ended the turn)/)]);
+    } finally { h.close(); rmSync(home, { recursive: true, force: true }); }
+  }, 20_000);
+
+test("a CLI that ends early: a scheduled check and an owner's message go on once too, and a wake that joined is not lost", async () => {
+  const cutOnce = new Set<string>();
+  let release = () => {}, joined = 0;
+  const h = await host(async (name, t, call, steered) => {
+    if (cutOnce.has(name)) return;
+    cutOnce.add(name);
+    if (name === "backend-lead") {
+      // The wake joins the turn, which ends before it reads that task.
+      const w = wakeIn(t.prompt)!;
+      while (!steered.some((x) => x.task === joined)) { await call("task", { task: w.task }); await Bun.sleep(5); }
+    } else await new Promise<void>((done) => { release = done; });
+    throw cutShort();
+  }, undefined, { chat: true, engine: "claude", native: true });
+  try {
+    await quietly(async () => {
+      expect((await h.http(h.server.ownerToken, "POST", "/session/" + h.session("orchestrator") + "/message", { text: "Check the build", requestKey: "o-1" })).status).toBe(202);
+      await until(() => h.runs.length === 1, "the owner's turn");
+      release();
+      await until(() => h.runs.length === 2, "the owner's turn to go on");
+      await h.idle();
+      (h.roles as any).push("frontend-lead", { kind: "agent", id: "monitor:frontend-lead" }, "Look at the daily report",
+        { delivery: "monitor:mon_0123456789ab:1", initiator: { kind: "user", id: owner.id } });
+      (h.roles as any).drain("frontend-lead");
+      await until(() => h.runs.length === 3, "the check");
+      release();
+      await until(() => h.runs.length === 4, "the check to go on");
+      await h.idle();
+      const first = agentTask(h, "First");
+      joined = agentTask(h, "Second");
+      await messageWorker(h, first, "Go on", false);
+      await messageWorker(h, joined, "This one too", false);
+      await until(() => h.runs.length >= 6, "both tasks after the cut");
+      await h.idle();
+      for (let i = 0; i < 3; i++) { h.roles.tick(Date.now()); await h.idle(); }
+      const by = (agent: string) => h.runs.filter((r) => r.agent === agent).map((r) => r.prompt);
+      expect(by("orchestrator")).toHaveLength(2);
+      expect(by("orchestrator")[1]).toContain("You were answering this message from owner:\nCheck the build");
+      expect(h.ledger.events(h.session("orchestrator")).filter((e) => e.kind === "message.user").map((e) => e.payload)).toEqual(["Check the build"]);
+      expect(by("frontend-lead")).toHaveLength(2);
+      expect(by("frontend-lead")[1]).toContain("You were doing this scheduled check:\nLook at the daily report");
+      expect(by("backend-lead").map((p) => [wakeIn(p)?.task, wakeIn(p)?.reason])).toEqual([[first, "message"], [first, "restart"], [joined, "message"]]);
+      expect([first, joined].flatMap((id) => hostNotes(h, id))).toEqual([]);
+    });
+  } finally { h.close(); }
+}, 20_000);
+
+test("a job whose CLI ends every time is given up after three more turns, with the reason on its task", async () => {
+  const h = await host(async (name) => { if (name === "backend-lead") throw cutShort(); }, undefined, { chat: true, engine: "claude", native: true });
+  try {
+    await quietly(async () => {
+      const task = agentTask(h, "Long job"), key = await messageWorker(h, task, "Go on");
+      for (let i = 0; i < 3; i++) { h.roles.tick(Date.now()); await h.idle(); }
+      expect(h.runs.filter((r) => r.agent === "backend-lead")).toHaveLength(4);
+      expect(jobRow(h, key)).toMatchObject([{ status: "failed" }]);
+      expect(h.queue.get(task).status).toBe("blocked");
+      expect(hostNotes(h, task)).toEqual(["The agent's program ended in the middle of this job, and it could not go on by itself: that happened 4 times. The last time: " +
+        cutShort().message + " Check what is already done before it starts again."]);
+    });
+  } finally { h.close(); }
+});
+
+test("answers that are too long count together with a CLI that ends: after three more turns the job is given up", async () => {
+  let n = 0;
+  const h = await host(async (name) => { if (name === "backend-lead") throw n++ % 2 ? cutShort() : answersTooLong("Claude Code"); }, undefined, { chat: true, engine: "claude", native: true });
+  try {
+    await quietly(async () => {
+      const task = agentTask(h, "Long job"), key = await messageWorker(h, task, "Go on");
+      for (let i = 0; i < 3; i++) { h.roles.tick(Date.now()); await h.idle(); }
+      const prompts = h.runs.filter((r) => r.agent === "backend-lead").map((r) => r.prompt);
+      expect(prompts).toHaveLength(4);
+      // The third turn starts a new conversation. Its handoff quotes the earlier note, so the last one counts.
+      expect(prompts.slice(1).map((p) => p.match(/Your last answers reached|The program you run in/g)?.at(-1)))
+        .toEqual(["Your last answers reached", "The program you run in", "Your last answers reached"]);
+      expect(jobRow(h, key)).toMatchObject([{ status: "failed" }]);
+      expect(h.queue.get(task).status).toBe("blocked");
+    });
+  } finally { h.close(); }
+});
+
 test("a message that gets no model output is tried once more, then fails and its reason is on the task", async () => {
   const runs: Attempt[] = [];
   const h = await host(async () => {}, undefined, { adapter: (agent) => agent !== "backend-lead" ? undefined :
@@ -2672,6 +3080,7 @@ test("a turn that did work is never run again, even when it ends without a word"
   const h = await host(async () => {}, undefined, { adapter: (agent) => agent !== "backend-lead" ? undefined :
     { async run(t) {
       runs++;
+      await t.call({ id: crypto.randomUUID(), tool: "factory_task", input: { task: wakeIn(t.prompt)!.task } });
       await t.call({ id: crypto.randomUUID(), tool: "factory_task_update", input: { task: wakeIn(t.prompt)!.task, note: "Sent the mail", _intent: "record" } });
       return { outcome: "end", session: "native-1" };
     } } });
@@ -2972,11 +3381,12 @@ test("#986 (g): a keyed job refused before hand-over is dropped once by the inbo
 });
 
 /** The inbox's store fails the next `count` pushes, as a disk or lock error would. */
+/** The next push of a person's message fails. A wake that LM itself pushes meanwhile isn't touched. */
 function failPushes(h: Host, count = 1) {
   const push = h.store.push.bind(h.store);
   let left = count;
   h.store.push = ((...args: Parameters<typeof push>) => {
-    if (left > 0) { left--; throw new Error("store fault"); }
+    if (left > 0 && args[1].kind === "user") { left--; throw new Error("store fault"); }
     return push(...args);
   }) as typeof push;
 }
@@ -4111,7 +4521,7 @@ function drivenWorkers(names: string[]) {
     const c = ctl[name];
     if (!c) return false;
     if (c.auto) return true;
-    c.opened.push(Number(/This turn delivers shared queue task (\d+)/.exec(t.instructions)?.[1] ?? NaN) || null);
+    c.opened.push(turnTask(t) || null);
     for (;;) {
       const cmd = await c.cmds.next();
       if (cmd === "end") return true;
@@ -4441,7 +4851,7 @@ function answerIn(prompt: string) {
 /** A coordinator that hands out one job, and a worker that files an ask for its
  *  step and does the step only on the owner's approval of exactly that step. */
 async function askingJob(opts: { home?: string; secrets?: typeof Bun.secrets; question?: object; gated?: boolean;
-  coordinator?: (t: Attempt, call: (tool: string, input: object) => Promise<any>) => Promise<void>; after?: (t: Attempt, answer: any) => Promise<void> } = {}) {
+  coordinator?: (t: Attempt, call: (tool: string, input: object) => Promise<any>) => Promise<void>; ignoresWakes?: boolean; after?: (t: Attempt, answer: any) => Promise<void> } = {}) {
   const steps: string[] = [], answers: any[] = [], tried: string[] = [];
   const h = await host(async (name, t, call) => {
     const wake = wakeIn(t.prompt);
@@ -4452,7 +4862,7 @@ async function askingJob(opts: { home?: string; secrets?: typeof Bun.secrets; qu
       return;
     }
     // A person's own request comes as their words, with the task named in the instructions.
-    const task = wake?.task ?? Number(/queue task (\d+)/.exec(t.instructions)?.[1]);
+    const task = wake?.task ?? turnTask(t);
     if (name !== "backend-lead" || !task) return;
     const answer = answerIn(t.prompt);
     if (answer) answers.push(answer);
@@ -4464,7 +4874,7 @@ async function askingJob(opts: { home?: string; secrets?: typeof Bun.secrets; qu
       steps.push(answer.ask);
       await call("task_update", { task, status: "done", result: "The repository is public." });
     }
-  }, opts.home, { chat: true, ...(opts.gated ? { gated: true } : {}), ...(opts.home ? { reopen: true, secrets: opts.secrets! } : {}) });
+  }, opts.home, { chat: true, ...(opts.ignoresWakes ? { ignoresWakes: true } : {}), ...(opts.gated ? { gated: true } : {}), ...(opts.home ? { reopen: true, secrets: opts.secrets! } : {}) });
   const O = h.server.ownerToken as string;
   const resolve = async (t: Attempt, approvalId: string, decision = "approve") => {
     tried.push(await t.call({ id: crypto.randomUUID(), tool: "resolve_approval", input: { approvalId, decision } }));
@@ -4536,6 +4946,45 @@ test("one yes is enough: a job files an ask, the owner answers once on the card,
     expect([h.runs.length, j.steps.length]).toEqual([runs, 1]);
     expect(h.errors).toEqual([]);
   } finally { h.close(); }
+});
+
+/** As in the practice run of task 1299: the ask comes in, and the coordinator takes it back because the owner had asked for the result. */
+async function takenBack(args: object) {
+  const said: string[] = [];
+  const j = await askingJob({ coordinator: async (t, call) => {
+    const wake = wakeIn(t.prompt);
+    if (wake?.reason !== "owner_ask") return;
+    const ask = (await call("task", { task: wake.task })).activity.findLast((a: any) => a.state === "open").ask;
+    said.push(await call("withdraw_ask", { task: wake.task, ask, reason: "The owner asked for it already", answer: "Go on and publish it", ...args }).then((r) => r.note, String));
+  } });
+  await j.say("Publish the project");
+  return { ...j, said };
+}
+test("a coordinator can't take back an ask for a step without undo because the owner wished for the result", async () => {
+  const j = await takenBack({});
+  try {
+    expect(j.said).toEqual([expect.stringContaining("This step can't be undone, so only the owner allows it.")]);
+    const [ask] = await j.list();
+    expect([ask.state, j.steps, (await j.card(ask.task)).needsOwner]).toEqual(["open", [], true]);
+    // Nothing was lost: the owner's yes still starts the step.
+    expect((await j.answer(ask, { answer: "Approve" })).status).toBe(200);
+    expect(j.steps).toEqual([ask.id]);
+    // Every agent has the rule itself.
+    for (const agent of ["orchestrator", "backend-lead"]) expect(j.h.runs.filter((r) => r.agent === agent).at(-1)!.instructions).toContain(ASK_RULE);
+  } finally { j.h.close(); }
+});
+test("a wish that a coordinator quotes as the owner's yes reaches the worker with LM's own line that nothing is approved", async () => {
+  const wish = "As soon as it works, everybody should be able to use it.";
+  const j = await takenBack({ why: "owner_said_yes", ownerWords: wish });
+  try {
+    const told = j.h.runs.filter((r) => r.agent === "backend-lead" && wakeIn(r.prompt)?.reason === "ask_withdrawn");
+    expect(told.length).toBe(1);
+    const lines = told[0]!.prompt.split("\n"), line = lines[lines.map((l) => l.includes('{"queueWake":')).lastIndexOf(true) + 1]!;
+    expect(line).toBe(j.said[0]!);
+    expect(line).toContain("the owner has approved nothing on it, and the step stays undone");
+    expect(line).toContain(JSON.stringify(wish));
+    expect([answerIn(told[0]!.prompt), j.steps, await j.list()]).toEqual([undefined, [], []]);
+  } finally { j.h.close(); }
 });
 
 test("the owner's own message in the coordinator's chat answers an ask by its id, once", async () => {
@@ -4659,7 +5108,7 @@ test("only the owner's own answer to this exact ask counts", async () => {
     await untouched("malformed");
 
     // A withdrawn ask takes its approval with it: neither the old message nor the old id covers the changed action.
-    h.queue.withdrawAsk({ kind: "agent", id: "backend-lead" }, ask.task, ask.id, { reason: "The step changed" });
+    h.queue.withdrawAsk({ kind: "agent", id: "backend-lead" }, ask.task, ask.id, { reason: "The step changed", why: "step_changed" });
     const changed = h.queue.ask({ kind: "agent", id: "backend-lead" }, ask.task, { ...PUBLIC, action: "Delete the repository" }).ask;
     id = changed.id;
     await nudge({ kind: "agent", id: "backend-lead" }, "Please approve");
@@ -4676,7 +5125,7 @@ test("only the owner's own answer to this exact ask counts", async () => {
   } finally { h.close(); }
 });
 
-test("a teammate in both chats neither reads nor answers an ask; their own job stays theirs after the owner answers", async () => {
+test("a teammate neither reads nor answers an ask in the chats it shows in; their own job stays theirs after the owner answers", async () => {
   let id = "", resolve: ((t: Attempt, id: string, decision?: string) => Promise<void>) | undefined;
   const j = await askingJob({ coordinator: async (t) => { if (id) await resolve!(t, id); } });
   resolve = j.resolve;
@@ -4695,19 +5144,22 @@ test("a teammate in both chats neither reads nor answers an ask; their own job s
     const M = (await h.http(null, "POST", "/auth", { identityToken: enrollment })).json.token as string;
     await h.http(O, "PATCH", h.base + "/settings", { capacity: "team" });
     await connect(h.http, M, h.base, "kabir-plus");
-    const live = await chat("orchestrator", M);
+    const live = await chat("backend-lead", M);
     open.push(live.ws);
     await j.say("Publish the project");
     const [ask] = await j.list();
-    for (const agent of ["orchestrator", "backend-lead"]) {
-      const [mine, theirs] = [await chat(agent, O), await chat(agent, M)];
-      open.push(mine.ws, theirs.ws);
-      expect([agent, mine.text().includes(ask.id), theirs.text().includes(ask.id), theirs.text().includes(PUBLIC.changes)]).toEqual([agent, true, false, false]);
-    }
-    // The teammate's own message in the coordinator's chat, with the exact words that count from the owner.
+    // The coordinator opened the task in the turn that the owner started, so the ask is in its chat twice. That chat is the owner's alone.
+    const [coordinator, mine, replayed] = [await chat("orchestrator", O), await chat("backend-lead", O), await chat("backend-lead", M)];
+    open.push(coordinator.ws, mine.ws, replayed.ws);
+    expect([coordinator, mine, replayed, live].map((c) => [c.text().includes(ask.id), c.text().includes(PUBLIC.changes)]))
+      .toEqual([[true, true], [true, true], [false, false], [false, false]]);
+    expect((await h.http(M, "GET", "/session/" + h.session("orchestrator"))).json.code).toBe("owner_chat");
+    // The exact words that count from the owner, by the teammate: refused in the owner's chat, and no decision anywhere else.
     id = ask.id;
-    expect((await h.http(M, "POST", "/session/" + h.session("orchestrator") + "/message", { text: "approve " + id, requestKey: "teammate-1" })).status).toBe(202);
+    expect((await h.http(M, "POST", "/session/" + h.session("orchestrator") + "/message", { text: "approve " + id, requestKey: "teammate-1" })).status).toBe(403);
+    expect((await h.http(M, "POST", "/session/" + h.session("backend-lead") + "/message", { text: "approve " + id, requestKey: "teammate-1" })).status).toBe(202);
     await h.idle();
+    await j.say("Is it answered?");
     expect(j.tried).toEqual([expect.stringContaining("no owner decision for " + id)]);
     expect([(await j.list()).map((a) => a.id), j.steps]).toEqual([[id], []]);
     id = "";
@@ -4725,7 +5177,7 @@ test("a teammate in both chats neither reads nor answers an ask; their own job s
     h.queue.stampInitiator(said, { kind: "user", id: owner.id, work: "kabir" }, h.queue.initiatorOf(theirs.task)!.factory);
     const marked = h.queue.ask({ kind: "agent", id: "orchestrator" }, said, { action: "Publish their part", changes: "Everybody can read it.", canUndo: false }).ask;
     expect((await j.list()).find((a) => a.id === marked.id)).toMatchObject({ startedBy: "kabir" });
-    h.queue.withdrawAsk({ kind: "agent", id: "orchestrator" }, said, marked.id, { reason: "Not needed" });
+    h.queue.withdrawAsk({ kind: "agent", id: "orchestrator" }, said, marked.id, { reason: "Not needed", why: "step_not_needed" });
     const before = h.runs.length;
     expect((await j.answer(theirs, { answer: "Approve" })).status).toBe(200);
     expect(j.steps).toEqual([theirs.id]);
@@ -4916,7 +5368,7 @@ test("the owner's reply on a blocked card starts the worker's turn, and the card
   const read: any[] = [];
   const h = await host(async (name, t, call) => {
     if (name !== "backend-lead") return;
-    const wake = wakeIn(t.prompt), task = Number(/queue task (\d+)/.exec(t.instructions)?.[1]);
+    const wake = wakeIn(t.prompt), task = turnTask(t);
     if (!wake) return void await call("task_update", { task, status: "blocked", note: "The owner must allow this." });
     read.push({ answer: answerIn(t.prompt), activity: (await call("task", { task: wake.task })).activity.at(-1) });
     await release.promise;

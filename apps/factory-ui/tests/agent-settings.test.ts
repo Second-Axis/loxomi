@@ -16,7 +16,7 @@ async function test(name: string, check: () => Promise<void> | void) {
 const [alpha, beta] = projects(JSON.stringify({ Alpha: "/fixtures/alpha", Beta: "/fixtures/beta" }));
 const OWNER = "sah_owner_agent_settings_fixture", OLD = "sah_old_host_fixture", MEMBER = "sah_member_agent_settings_fixture";
 const calls: { path: string; method: string; body: unknown }[] = [];
-let max = 999, fixed = false, dreaming: object | undefined;
+let max = 999, fixed = false, dreaming: object | undefined, awake: object | undefined;
 async function transport(url: string, init: RequestInit) {
   const req = new Request(url, init), u = new URL(req.url), auth = req.headers.get("authorization");
   const body = req.method === "GET" ? undefined : await req.json();
@@ -26,8 +26,11 @@ async function transport(url: string, init: RequestInit) {
   if (u.pathname !== "/agents/settings") return Response.json({ error: "not found" }, { status: 404 });
   if (fixed && req.method === "PATCH") return Response.json({ error: "This host was started with --parallel-workers 4, which sets the number.", code: "conflict" }, { status: 409 });
   if (req.method === "PATCH") max = (body as { maxAgents?: number }).maxAgents ?? max;
-  if (dreaming && req.method === "PATCH" && "dreaming" in (body as object)) dreaming = { ...dreaming, on: (body as { dreaming: boolean }).dreaming };
-  return Response.json({ version: 1, maxAgents: max, defaultMaxAgents: 999, working: 9, ...(fixed ? { fixed: true } : {}), ...(dreaming ? { dreaming } : {}), token: OWNER });
+  if (dreaming && req.method === "PATCH") {
+    const { dreaming: own, dreamingAll: all } = { ...dreaming, dreaming: (dreaming as { own?: boolean | null }).own, dreamingAll: (dreaming as { all?: boolean }).all, ...body as object } as { dreaming?: boolean | null; dreamingAll?: boolean };
+    dreaming = { ...dreaming, on: own ?? !!all, ...(all === undefined ? {} : { own, all }) };
+  }
+  return Response.json({ version: 1, maxAgents: max, defaultMaxAgents: 999, working: 9, ...(fixed ? { fixed: true } : {}), ...(dreaming ? { dreaming } : {}), ...(awake ? { awake } : {}), token: OWNER });
 }
 const hosts: Record<string, string> = { [alpha.id]: OWNER, [beta.id]: OLD };
 const store = new Sessions();
@@ -58,13 +61,28 @@ await test("anything but a whole number from 1 up is refused before the host is 
   assert.deepEqual(["", "0", "2.5", "-4", "1e3", "x"].map(parseMaxAgents), Array(6).fill(undefined));
 });
 
+await test("the owner keeps the Mac awake, and the page gets only what it shows", async () => {
+  awake = { on: true, battery: false, holding: false, waits: "This Mac runs on battery now, so it may go to sleep.", secret: OWNER };
+  const shown = { on: true, battery: false, holding: false, waits: "This Mac runs on battery now, so it may go to sleep." };
+  assert.deepEqual((await run({ keepAwake: true })).json.awake, shown);
+  assert.deepEqual(calls, [{ path: "/agents/settings", method: "PATCH", body: { keepAwake: true } }]);
+  await run({ keepAwakeOnBattery: false });
+  assert.deepEqual(calls, [{ path: "/agents/settings", method: "PATCH", body: { keepAwakeOnBattery: false } }]);
+  for (const bad of [{ keepAwake: "on" }, { keepAwakeOnBattery: 1 }, { keepAwake: null }]) {
+    assert.equal((await run(bad)).status, 400);
+    assert.deepEqual(calls, []);
+  }
+  awake = undefined;
+  assert.equal("awake" in (await run()).json, false);
+});
+
 await test("the owner switches Dreaming, and the page gets only what it shows", async () => {
   dreaming = { on: false, today: 2, most: 12, last: 1, waits: "The account is 72% used.", secret: OWNER };
   const shown = { today: 2, most: 12, waits: "The account is 72% used." };
   assert.deepEqual((await run()).json.dreaming, { on: false, ...shown });
   assert.deepEqual((await run({ dreaming: true })).json, { status: "ok", maxAgents: 3, defaultMaxAgents: 999, fixed: false, working: 9, dreaming: { on: true, ...shown } });
   assert.deepEqual(calls, [{ path: "/agents/settings", method: "PATCH", body: { dreaming: true } }]);
-  for (const bad of ["on", 1, null]) {
+  for (const bad of ["on", 1]) {
     assert.equal((await run({ dreaming: bad })).status, 400);
     assert.deepEqual(calls, []);
   }
@@ -72,6 +90,25 @@ await test("the owner switches Dreaming, and the page gets only what it shows", 
   assert.deepEqual((await run()).json.dreaming, { on: true, today: 2, most: 6, less: "LM can't see how much of the account is used." });
   dreaming = undefined;
   assert.equal("dreaming" in (await run()).json, false);
+});
+
+await test("Dreaming in all projects, and this project's own choice", async () => {
+  const more = { today: 2, most: 48, each: 12, next: 1_800_000_000_000, jobs: { started: 3, finished: 2 } };
+  dreaming = { on: false, own: null, all: false, last: 1, secret: OWNER, ...more };
+  assert.deepEqual((await run()).json.dreaming, { on: false, own: null, all: false, ...more });
+  assert.deepEqual((await run({ dreamingAll: true })).json.dreaming, { on: true, own: null, all: true, ...more });
+  assert.deepEqual(calls, [{ path: "/agents/settings", method: "PATCH", body: { dreamingAll: true } }]);
+  assert.deepEqual((await run({ dreaming: false })).json.dreaming, { on: false, own: false, all: true, ...more });
+  // Null goes back to the choice for all projects.
+  assert.deepEqual((await run({ dreaming: null })).json.dreaming, { on: true, own: null, all: true, ...more });
+  assert.deepEqual(calls, [{ path: "/agents/settings", method: "PATCH", body: { dreaming: null } }]);
+  for (const bad of ["on", 1, null]) {
+    assert.equal((await run({ dreamingAll: bad })).status, 400);
+    assert.deepEqual(calls, []);
+  }
+  dreaming = { on: true, own: true, all: false, ...more, next: null, waits: "It is 90% used.", since: 5, until: 9, less: 4, jobs: "many" };
+  assert.deepEqual((await run()).json.dreaming, { on: true, own: true, all: false, today: 2, most: 48, each: 12, waits: "It is 90% used.", since: 5, until: 9 });
+  dreaming = undefined;
 });
 
 await test("an older host is unsupported, and the host's own refusal keeps its words", async () => {

@@ -183,10 +183,16 @@ async function fresh() {
     await ask(win, "What is in this project?", 1);
     await shot(win, shots, "07-reply");
     pass("the orchestrator answers a message with that account, from the project's folder");
+    // The setup agent starts by itself as soon as an account is there. A person who looks sees its answer, not a failed turn.
+    await win.getByRole("navigation", { name: "Project sessions" }).getByText("Setup", { exact: true }).click();
+    await win.getByText(/Hello from the stub Codex account/).or(win.getByText("Turn failed")).first().waitFor({ timeout: 60_000 });
+    await shot(win, shots, "08-setup-agent");
+    assert.equal(await win.getByText("Turn failed").count(), 0, "the setup agent's first turn failed");
+    pass("the setup agent's first turn goes through as well");
 
     await h.click('[data-view="settings"]');
     await h.getByText("Built-in LM").waitFor();
-    await shot(h, shots, "08-settings");
+    await shot(h, shots, "09-settings");
   } finally { await app.close().catch(() => {}); }
 
   // ---------------------------------------------------------------- the host doesn't need the disk image

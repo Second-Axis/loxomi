@@ -8,16 +8,20 @@ import {
   AgentLoop,
   AutoEngine,
   CapabilityBroker,
+  ENGINE_CUT,
+  EngineCut,
   Ledger,
   LocalWorkspace,
   WorkspaceManager,
   candidates,
   checkpoint,
+  tokensOf,
   type Limits,
   type Pool,
   type Routing,
   type Attempt,
   type ToolDef,
+  TURN_LABEL,
 } from "../src";
 import { speaking } from "./speaking";
 
@@ -195,9 +199,9 @@ describe("Auto subscriptions", () => {
   });
   test("all limited is bounded and pin cannot spill", async () => {
     const { loop, attempts } = setup(async () => ({ outcome: "limit" }), { preferred: "codex", pin: "beta" });
-    await expect(loop.runTurn(user, "hello")).rejects.toThrow("Work saved");
+    await expect(loop.runTurn(user, "hello")).rejects.toThrow("Your Claude plan is used up.");
     expect(attempts).toHaveLength(1);
-    await expect(loop.runTurn(user, "again")).rejects.toThrow("No matching");
+    await expect(loop.runTurn(user, "again")).rejects.toThrow("Your Claude plan is used up.");
     expect(attempts).toHaveLength(1);
   });
   test("Codex first, then Claude after a rejected login", async () => {
@@ -326,6 +330,31 @@ describe("a turn without any model output", () => {
       expect(attempts).toHaveLength(1);
     });
 });
+test("each turn hands on what is counted of its native session, also one that fails, and a failed turn keeps its tokens", async () => {
+  const tokens = (n: number) => ({ inputTokens: n * 10, outputTokens: n, cachedInputTokens: 0 });
+  // What each turn uses, and what the session has used with it.
+  const turns: [used: number, session: number][] = [[5, 5], [7, 12], [4, 16], [1, 17]];
+  const { loop, attempts, ledger, id } = setup(async (t) => {
+    const [used, session] = turns[attempts.length - 1]!;
+    t.usage({ ...tokens(used), context: 1, window: 9, counted: { ...tokens(session), session: "native" } });
+    if (attempts.length === 2) throw new Error("It broke");
+    if (attempts.length === 3) loop.steer(user, "and this");
+    return ok;
+  });
+  expect((await loop.runTurn(user, "one")).usage).toEqual(tokens(5));
+  const error = await loop.runTurn(user, "two").catch((e) => e);
+  expect(error.message).toBe("It broke");
+  expect(tokensOf(error)).toEqual(tokens(7));
+  // The third turn has two attempts, because a message came in.
+  expect((await loop.runTurn(user, "three")).usage).toEqual(tokens(5));
+  expect(attempts.map((t) => t.resume)).toEqual([undefined, "native", "native", "native"]);
+  expect(attempts.map((t) => t.counted?.outputTokens)).toEqual([undefined, 5, 12, 16]);
+  expect(ledger.events(id).filter((e) => e.kind === "turn.completed").map((e) => (e.payload as { usage: unknown }).usage)).toEqual([tokens(5), tokens(5)]);
+});
+test("a turn that no account can finish keeps the tokens of each one it tried", async () => {
+  const { loop } = setup(async (t) => { t.usage({ inputTokens: 10, outputTokens: 1, cachedInputTokens: 0, context: 1, window: 9 }); return { outcome: "limit" }; });
+  expect(tokensOf(await loop.runTurn(user, "go").catch((e) => e))).toEqual({ inputTokens: 30, outputTokens: 3, cachedInputTokens: 0 });
+});
 test("sender checks precede ledger writes and also guard steering", async () => {
   const { loop, ledger, id } = setup(async () => ok);
   const guest = { kind: "user", id: "viewer" } as const;
@@ -402,6 +431,27 @@ test("a turn whose host was killed goes on in the native session it had begun, a
   await after.runTurn(user, "more");
   await after.runTurn(user, "and more");
   expect(attempts.slice(-2).map((t) => t.resume)).toEqual(["native-1", "native-2"]);
+});
+
+test("a turn whose CLI ended early goes on in the native session it had begun, once", async () => {
+  let cut = true;
+  const how = { by: "other", exitCode: null, signal: "SIGKILL" } as const;
+  const { loop, ledger, id, attempts } = setup(async (turn) => {
+    turn.nativeSession?.("native-" + attempts.length);
+    if (cut) throw new EngineCut("The CLI ended.", how);
+    return { outcome: "end", session: "native-" + attempts.length };
+  });
+  const failing = () => expect(loop.runTurn(user, "long work")).rejects.toThrow("The CLI ended.");
+  await failing();
+  expect(ledger.events(id).filter((e) => e.kind === ENGINE_CUT).map((e) => e.payload)).toEqual([{ provider: "claude", ...how }]);
+  ledger.append(id, { kind: "turn.completed", author: { kind: "agent", id: "main" }, payload: { stopReason: "error" } }); // as the server does
+  await failing();
+  ledger.append(id, { kind: "turn.completed", author: { kind: "agent", id: "main" }, payload: { stopReason: "error" } });
+  // Cut off twice in a row, the session itself may be the reason.
+  cut = false;
+  await loop.runTurn(user, "go on");
+  expect(attempts.map((t) => t.resume)).toEqual([undefined, "native-1", undefined]);
+  expect(attempts[2]!.prompt).toContain("long work");
 });
 
 test("a missing native session can recover verbatim instructions omitted from the handoff", async () => {
@@ -663,8 +713,8 @@ for (const provider of ["claude", "codex"] as const)
       ledger, sessionId, broker: new CapabilityBroker(), owner: user, agent: { kind: "agent", id: "orchestrator" }, provider: engine,
       workspaces: new WorkspaceManager("none", async () => { throw Error("unexpected LM execution"); }),
       nativeTools: () => true,
-      turnPolicy: (author) => author.kind === "user" && author.id === user.id ? { instruction: "owner" }
-        : { allowed: new Set(["list_agents"]), instruction: "coordinate" },
+      turnPolicy: (author) => author.kind === "user" && author.id === user.id ? { startedBy: "owner" }
+        : { allowed: new Set(["list_agents"]), startedBy: "agent" },
       tools: ["bash", "read", "edit", "write", "list_agents"].map(name => ({
         spec: { name, description: name, inputSchema: {} }, grounded: false, capability: () => null, run: async () => "ran",
       })),
@@ -678,10 +728,63 @@ for (const provider of ["claude", "codex"] as const)
     expect(steers).toEqual([false, true, false, true]);
     // The worker's turn sees coordination tools only. LM's own workspace tools never reach a native session.
     expect(seen[2]!.tools.map(t => t.name)).toEqual(["list_agents", "recall_session"]);
-    expect(seen[2]!.instructions).toContain("coordinate");
+    // Who started a turn stands in LM's own line at its start. The instructions stay the same.
+    expect(seen.map(t => t.prompt.split("\n")[0]!).map(line => line.startsWith(TURN_LABEL) ? JSON.parse(line.slice(TURN_LABEL.length)).startedBy : null))
+      .toEqual(["owner", null, "agent", null, "owner"]);
+    expect(new Set(seen.map(t => t.instructions)).size).toBe(1);
     ledger.close();
   });
 
+test("a refused turn takes the reset of the window that is full, never of one that isn't (task 1494)", async () => {
+  const week = Date.now() + 5 * 86_400_000, soon = Date.now() + 4 * 60_000;
+  let figures: Limits[] = [];
+  const s = setup(async (t) => { for (const f of figures) t.quota(f); return { outcome: "limit" }; }, { preferred: "codex", only: "codex" });
+  const refused = async () => { s.state.clear(); return s.loop.runTurn(user, "go").then(() => { throw Error("it ran"); }, (e: Error & { code?: string; detail?: { until?: number } }) => e); };
+  // The provider's last figures are from before the turn: 41% of the week. When the full window resets isn't known.
+  figures = [{ used: 41, resetsAt: week }];
+  let e = await refused();
+  expect(e).toMatchObject({ code: "no_account", message: "Your Codex plan is used up. Codex didn't say when it has room again. Send your message again later, or connect another account in Settings › Accounts." });
+  expect(e.detail?.until).toBeUndefined();
+  expect(s.state.get("codex")).toMatchObject({ used: 100, guess: true });
+  expect(s.state.get("codex")!.resetsAt! - Date.now()).toBeLessThanOrEqual(300_000);
+  // Figures that show the full window: its own time.
+  figures = [{ used: 41, resetsAt: week }, { used: 100, resetsAt: soon }];
+  e = await refused();
+  expect(e.detail).toMatchObject({ whose: "u", connect: "another", until: soon });
+  expect(s.state.get("codex")).toEqual({ used: 100, resetsAt: soon });
+  // The next message starts nothing on the empty account, and says the same.
+  const before = s.attempts.length;
+  await expect(s.loop.runTurn(user, "again")).rejects.toThrow(e.message);
+  expect(s.attempts.length).toBe(before);
+  s.ledger.close();
+});
+test("a turn on the account LM chose uses that one only, or first, and later work stays where it was (task 1202)", async () => {
+  const s = setup(async (t) => { t.text("hi"); return t.account.name === "codex" && refuse ? { outcome: "limit" } : ok; }, { preferred: "claude" });
+  let refuse = false;
+  const names = () => s.attempts.splice(0).map((a) => a.account.name);
+  const run = (account?: { name: string; only?: boolean }) => new AgentLoop({ provider: s.engine, ledger: s.ledger, sessionId: s.id, tools: [], agent: { kind: "agent", id: "runner" },
+    broker: new CapabilityBroker(), workspaces: new WorkspaceManager("none", async () => new LocalWorkspace("/tmp")), ...(account ? { turnPolicy: () => ({ account }) } : {}) }).runTurn(user, "go");
+  await run();
+  expect(names()).toEqual(["alpha"]);
+  await run({ name: "codex", only: true });
+  expect(names()).toEqual(["codex"]);
+  // Like every agent's jobs, which start on the account of its last real work.
+  s.ledger.append(s.id, { kind: "ext.agent.configured", author: user, payload: {} });
+  await run();
+  expect(names()).toEqual(["alpha"]);
+  refuse = true;
+  await expect(run({ name: "codex", only: true })).rejects.toThrow("Your Codex plan is used up. Codex didn't say when it has room again.");
+  expect(names()).toEqual(["codex"]);
+  s.state.clear();
+  await run({ name: "codex" });
+  expect(names()).toEqual(["codex", "alpha"]);
+  // One that somebody shares is never the chosen one, whatever it is called.
+  const lent = new AutoEngine({ owner: "u", route: { preferred: "claude" }, cwd: "/tmp", adapters: { claude: { run: async () => ok }, codex: { run: async () => ok } },
+    pool: { accounts: async () => [{ name: "beta", provider: "claude", tags: [], lent: true }], limits: () => undefined, record() {} } });
+  const loop = new AgentLoop({ provider: lent, ledger: s.ledger, sessionId: s.ledger.createSession(), tools: [], agent: { kind: "agent", id: "runner" }, broker: new CapabilityBroker(),
+    workspaces: new WorkspaceManager("none", async () => new LocalWorkspace("/tmp")), turnPolicy: () => ({ account: { name: "beta", only: true } }) });
+  await expect(loop.runTurn(user, "go")).rejects.toThrow();
+});
 test("work someone else started runs apart, and their words reach the owner's next turn only as history", async () => {
   const { engine, ledger, id, attempts } = setup(async (t) => ({ outcome: "end", session: t.apart ? "theirs" : "owners" }));
   let others = false;

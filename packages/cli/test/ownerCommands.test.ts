@@ -1,7 +1,7 @@
 // Which lm commands an LM agent may run (task 504). The refusal itself, in LM's sandbox and in the native shells, is
 // proven by owner-key-run.ts.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { isCommand, ownerOnly, refuseAgent } from "../src/ownerCommands";
@@ -32,6 +32,26 @@ test("every command that acts as the owner is refused in one sentence that names
     expect(refusal!.match(/\.(?:\s|$)/g)).toHaveLength(1);
   }
 });
+
+test("an agent may read every command's help, and each of these lines only prints", async () => {
+  const lines = ["lm attach --help", "lm attach -h", "lm -c --help", "lm -c -h", "lm remote local help", "lm remote local --help", "lm factory init --help", "lm factory init -h",
+    ...["", "send ", "run ", "accounts ", "agents ", "factory ", "web ", "remote ", "machines ", "bring ", "org ", "mcp "].flatMap(cmd => ["help", "--help", "-h"].map(help => "lm " + cmd + help))];
+  for (const line of lines) expect([line, ownerOnly(words(line))]).toEqual([line, undefined]);
+  // The real command, in an empty home folder of its own, with a message waiting on stdin.
+  const dir = mkdtempSync(join(tmpdir(), "lm-help-")), left = [...lines.entries()];
+  const one = async () => {
+    for (let next = left.pop(); next; next = left.pop()) {
+      const [n, line] = next, home = join(dir, String(n));
+      mkdirSync(home);
+      const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../src/main.ts"), ...words(line)],
+        { cwd: home, stdin: new Blob(["say hello\n"]), stdout: "pipe", stderr: "pipe", env: { HOME: home, TMPDIR: home, USER: "dev", PATH: "/usr/bin:/bin" } });
+      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect([line, /usage|\blm (agents|accounts|bring|factory|machines|web|remote) /i.test(out + err), existsSync(join(home, ".loxomi"))]).toEqual([line, true, false]);
+    }
+  };
+  try { await Promise.all([one(), one(), one(), one()]); }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
 
 test("every command that lm has is in one of the two groups", () => {
   const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");

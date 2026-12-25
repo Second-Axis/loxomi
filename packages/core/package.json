@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./answer": "./src/answer.ts",
     "./ledger": "./src/ledger.ts",
     "./projection": "./src/projection.ts",
     "./memory": "./src/memory/store.ts",

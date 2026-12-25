@@ -61,19 +61,26 @@ for await (const line of console) {
   const wake = /"task":(\\d+)/.exec(text), task = wake ? Number(wake[1]) : null;
   const request = task === null ? text : await call("factory_task", { task });
   const asked = /CALLS ([\\w+/=]+)/.exec(text);
-  // News about somebody else's task is only read.
-  const plan = asked || /"reason":"(result|blocked|stuck)"/.test(text) ? null : /PLAN (\\w+) (\\d+) (\\d+)( command)?/.exec(request);
+  // News about somebody else's task is only read, and so is LM's question about one that is closed (untold).
+  const plan = asked || /"reason":"(result|blocked|stuck|untold)"/.test(text) ? null : /PLAN (\\w+) (\\d+) (\\d+)( command)?/.exec(request);
   if (/HOLD/.test(request) && /"reason":"assigned"/.test(text)) await call("factory_task_update", { task, status: "in_progress", note: "Paused behind task A on purpose.", _intent: "wait" });
   note("turns.log", JSON.stringify({ pid: process.pid, resume: resume ?? null, session, task, plan: plan?.[1] ?? null, cut: text.includes("cut off your last turn"), text }));
   const said = [];
   if (!plan) {
-    for (const [name, args] of asked ? JSON.parse(Buffer.from(asked[1], "base64").toString()) : []) said.push((await call(name, args)).slice(0, 60));
+    for (const [name, args] of asked ? JSON.parse(Buffer.from(asked[1], "base64").toString()) : []) {
+      // "in": so many ms from the call, not from when the test asked for it. A call that arrives later than that is made again.
+      const { in: soon, ...rest } = args, make = () => call(name, soon ? { ...rest, at: new Date(Date.now() + soon).toISOString() } : args);
+      let answer = await make();
+      while (soon && answer.includes("in the future")) answer = await make();
+      said.push(answer.slice(0, 60));
+    }
   } else {
     const [, name, steps, ms, command] = plan;
     if (task !== null) await call("factory_task_update", { task, status: "in_progress", _intent: "start" });
     let child;
     if (command) {
-      child = Bun.spawn(["/bin/sh", "-c", "while :; do echo tick >> '" + dir + "/command-" + name + ".log'; sleep 0.1; done"]);
+      // It ends by itself once the folder of the run is gone, also if this process is killed before it wrote the number down.
+      child = Bun.spawn(["/bin/sh", "-c", "while echo tick >> '" + dir + "/command-" + name + ".log'; do sleep 0.1; done"]);
       started(child.pid);
       note("commands.log", String(child.pid));
       process.on("SIGTERM", () => { child.kill(); process.exit(143); }); // as Claude Code does
@@ -125,7 +132,14 @@ const tasks = async (): Promise<Task[]> => {
   return Promise.all(list.map(async (t) => { const d = (await http("GET", path + "/" + t.id)).json; return { ...t, ...(d.task ?? {}), activity: d.activity }; }));
 };
 const named = (all: Task[], name: string) => all.find((t) => t.title.startsWith("Task " + name + " "))!;
+/** No turn has run or waited for 1.5 seconds, also none that only reads news. A host that stops earlier rightly goes on with it. */
+let busy = 0;
+const quiet = () => {
+  if (rows(agentsDb, "SELECT 1 FROM jobs WHERE status IN ('queued','cut','running','steering')").length) busy = Date.now();
+  return Date.now() - busy > 1500;
+};
 const wakes = () => rows<{ sessionId: string; payload: string; at: string }>(ledgerDb, "SELECT * FROM events WHERE kind='ext.queue.wake' ORDER BY rowid");
+const wokenForBlocked = () => wakes().map((w) => JSON.parse(w.payload)).filter((w) => w.reason === "blocked").map((w) => w.task as number);
 
 const { check, finish } = checks();
 /** A CLI that nobody ends has to be at work for long enough to be seen beside the next host. */
@@ -143,7 +157,7 @@ try {
   path = "/factories/" + (await http("GET", "/factories")).json.factories[0].id + "/tasks";
   // One worker with one task and one that it holds on purpose, one worker with two tasks and a command that runs, two
   // messages of the owner, with and without a key, and a scheduled check.
-  await say("ci-management", calls([["monitors", { action: "create", reason: "PLAN K 20 500", at: new Date(Date.now() + 1000).toISOString() }]]));
+  await say("ci-management", calls([["monitors", { action: "create", reason: "PLAN K 20 500", in: 1000 }]]));
   await until("the scheduled check", () => steps("K").length);
   await say("orchestrator", calls([
     assign("Task W waits on purpose", "backend-lead", "HOLD"),
@@ -160,7 +174,8 @@ try {
   for (let i = 1; i <= times; i++) {
     const had = turns().length, done = lines("steps.log").length;
     await stop(i === 1 ? from : to);
-    if (times === 1) writeFileSync(join(h.stub, "host-gone"), "");
+    const goOn = () => writeFileSync(join(h.stub, "host-gone"), "");
+    if (times === 1 && !unknown) goOn();
     console.log("     " + how + " after " + done + " steps, " + turns().length + " turns; CLIs left running: " + turns().filter((t) => alive(t.pid)).length);
     if (existsSync(join(from, "packages/cli/src/resume.ts"))) {
       // The number of the `claude` that was started by hand once belonged to a CLI of this project.
@@ -173,25 +188,34 @@ try {
     await start(to);
     if (unknown) {
       check("the two CLIs that LM can't identify are still at work", kept.length === 2 && kept.every((t) => alive(t.pid)));
-      await until("the first of them to end", () => kept.some((t) => !alive(t.pid)), 30_000);
-      check("nothing was started beside them", turns().filter((t) => ["A", "M"].includes(t.plan!)).length === 2);
+      goOn();
+      // Its turns are read before it is looked for, so a second one of a CLI that is still there was started beside it.
+      const beside = new Set<string>();
+      await until("both of them to end", () => {
+        const now = turns(), left = kept.filter((t) => alive(t.pid));
+        for (const t of left) if (now.filter((x) => x.plan === t.plan).length > 1) beside.add(t.plan!);
+        return !left.length;
+      });
+      check("nothing was started beside them", !beside.size, [...beside]);
       check("the host's log names them", kept.every((t) => h.said().includes("Left process " + t.pid + " of the last LM host alone")), h.said());
       const note = (pid: number) => "LM restarted, and this job waits for process " + pid;
       check("the task and the owner's chat say why", named(await tasks(), "A").activity.some((a) => a.text?.startsWith(note(kept.find((t) => t.plan === "A")!.pid))) &&
         rows<{ payload: string }>(ledgerDb, "SELECT payload FROM events WHERE kind='turn.completed'").some((e) => e.payload.includes(note(kept.find((t) => t.plan === "M")!.pid))));
     }
-    if (i < times) await until("the jobs to go on", () => turns().length >= had + CUT.length, 20_000);
+    if (i < times) await until("the jobs to go on", () => turns().length >= had + CUT.length);
   }
   const settled = async () => { const all = await tasks(); return ["A", "B", "C"].every((n) => ["done", "blocked"].includes(named(all, n).status)); };
-  const went = await until("", async () => await settled() && (times > 1 || CUT.every((n) => LOST.includes(n) || steps(n).length >= JOBS[n]!)), 80_000);
-  await Bun.sleep(1500);
+  const went = await until("", async () => await settled() && (times > 1 || CUT.every((n) => LOST.includes(n) || steps(n).length >= JOBS[n]!)), 150_000);
+  if (times > 1) await until("", () => new Set(wokenForBlocked()).size >= 2);
+  busy = Date.now();
+  await until("every turn to end", quiet);
   const all = await tasks(), seen = turns().filter((t) => t.plan !== "Z");
   check("the other project's host and agent and the claude started by hand were not touched", bystanders.length === 3 && bystanders.every(alive) &&
     turns().filter((t) => t.plan === "Z").length === 1, bystanders.map(alive));
   for (const n of Object.keys(JOBS)) console.log("     " + n + ": " + steps(n).length + " steps by " + new Set(steps(n).map((l) => l.split(" ")[2])).size + " processes; turns " +
     seen.filter((t) => t.plan === n).map((t) => (t.resume ? "resumed" : "new") + (t.cut ? " with the note" : "")).join(", ") + (["A", "B", "C"].includes(n) ? "; task " + named(all, n).status : ""));
   for (const n of ["A", "B", "C", "W"]) for (const a of named(all, n).activity) if (a.actor.id === "loxomi") console.log("     task " + n + ", host: " + (a.text ?? a.kind + " " + (a.to ?? "")));
-  const toOrchestrator = wakes().map((w) => JSON.parse(w.payload)).filter((w) => w.reason === "blocked").map((w) => w.task);
+  const toOrchestrator = wokenForBlocked();
   console.log("     coordinator woken for blocked tasks: " + JSON.stringify(toOrchestrator));
   console.log("     jobs: " + rows<{ id: number; target: string; delivery: string | null; status: string }>(agentsDb, "SELECT id,target,delivery,status FROM jobs ORDER BY id")
     .map((j) => [j.id, j.target, j.delivery ?? "message", j.status].join(" ")).join(" | "));

@@ -30,18 +30,26 @@ export type Pending = {
   imagesUnknown?: true;    // listed with images of unknown count (a record older than image metadata)
   removing?: true;         // a Remove of the host's queued copy is in flight
   steer?: true;            // an explicit /steer: sent with steer:true, settled by the same key rules
+  waits?: Waits;           // no account of the sender has room for it: why, and how it goes on (task 1494)
+  received?: true;         // the agent had it when that happened: it stands in the chat, so only waits is shown here
+  problem?: string;        // why "Send now" didn't work
   steered?: true;          // the host acked it into the running turn: nothing left to remove; it settles
                            // by its key (message.user, or message.dropped if that turn ends first)
 };
+/** Why a message waits for an account, in the host's words (task 1494). connect: whether one has to be connected or another
+ *  would help. ready: there is room again, but it waited more than a day, so it goes only when its sender says so. */
+export type Waits = { text: string; since: string; connect?: "first" | "another"; times?: { text: string; at: number }[]; received?: true; ready?: true };
 export type Ack = { queued?: boolean; accepted?: boolean; started?: boolean; steered?: boolean; requestKey?: string; position?: number; pickup?: string };
 export type Send = (item: Pending) => Promise<Ack>;
 // GET /session/:id/queue (#648): the caller's own keyed inputs only.
 export type Listed = { requestKey: string; text: string; images?: { mediaType: string; size?: number }[]; files?: FileMeta[];
   position?: number; streamId?: string;
   // #1631: a #1411 image send the host holds until its images come again, with when it gives up.
-  state?: "awaiting_attachment"; expiresAt?: string; imagesUnknown?: true };
+  state?: "awaiting_attachment"; expiresAt?: string; imagesUnknown?: true; waits?: Waits };
 type Failure = Error & { status?: number; code?: string; index?: number; limit?: number };
 
+/** How long until the host is asked about a message that waits (ms): at first, and from then on. */
+export const pace = { soon: 1500, again: 10_000 };
 const KEY = /^[A-Za-z0-9_-]{1,128}$/;
 let counter = 0;
 export function newKey(random: () => string = () => globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)) {
@@ -166,6 +174,11 @@ export class PendingQueue {
   private listeners = new Set<() => void>();
   send: Send | null = null;
   unsend: ((key: string) => Promise<unknown>) | null = null;   // DELETE the host's queued copy
+  now: ((key: string) => Promise<unknown>) | null = null;      // it goes although it waited so long (Waits.ready)
+  // While a message waits, the host says why, and that changes there: the plan has room again, or an account was connected.
+  private list: (() => Promise<Listed[]>) | null = null;
+  private stream = "main";
+  private look: { at: number; timer: ReturnType<typeof setTimeout> } | null = null;
   loaded = false;                        // the host listing was asked for once per page load
   private closed = false;                // its identity or project went away: it never sends again
   // The host replays acks by requestKey (#648): one of this chat's acks echoed its key, or the host
@@ -181,9 +194,42 @@ export class PendingQueue {
   // instead (hostNote, and the conversation's queued count).
   pickup = false;
 
-  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  subscribe = (fn: () => void) => { this.listeners.add(fn); this.follow(); return () => { this.listeners.delete(fn); }; };
   snapshot = () => this.items;
-  private set(items: Pending[]) { this.items = items; for (const fn of this.listeners) fn(); }
+  private set(items: Pending[]) { this.items = items; for (const fn of this.listeners) fn(); this.follow(); }
+  // Asks again as long as a message waits and somebody looks at this chat. soon: one just began to wait, or its turn ended
+  // without an account.
+  private follow(soon = false) {
+    const items = this.items.filter(i => i.state === "waiting");
+    if (this.closed || !this.list || !this.listeners.size || (!items.length && !soon)) return;
+    const wait = soon || items.some(i => !i.waits && !i.awaiting) && !this.told ? pace.soon : pace.again, at = Date.now() + wait;
+    if (this.look && this.look.at <= at) return;
+    if (this.look) clearTimeout(this.look.timer);
+    const timer = setTimeout(() => {
+      this.look = null;
+      this.told = true;
+      void (globalThis.document?.hidden ? Promise.resolve() : this.list!().then(l => this.waits(l), () => {})).finally(() => this.follow());
+    }, wait);
+    (timer as { unref?: () => void }).unref?.();
+    this.look = { at, timer };
+  }
+  private told = false;   // the host was asked since the last message began to wait
+  /** What the host says about the messages that wait. */
+  private waits(listed: Listed[]) {
+    const by = new Map(listed.filter(l => typeof l?.requestKey === "string" && (l.streamId ?? this.stream) === this.stream).map(l => [l.requestKey, l]));
+    const items = this.items.flatMap(i => {
+      const now = by.get(i.key)?.waits;
+      if (i.received && !now?.received) return [];
+      if (i.state !== "waiting" || JSON.stringify(now) === JSON.stringify(i.waits)) return [i];
+      const next = { ...i, waits: now! };
+      if (!now) delete (next as Pending).waits;
+      return [next];
+    });
+    const known = new Set(items.map(i => i.key));
+    for (const l of by.values()) if (l.waits?.received && !known.has(l.requestKey) && !this.retired.has(l.requestKey))
+      items.push({ key: l.requestKey, text: l.text, images: [], state: "waiting", waits: l.waits, received: true });
+    if (items.length !== this.items.length || items.some((i, n) => i !== this.items[n])) this.set(items);
+  }
   private patch(key: string, change: Partial<Pending>) {
     if (this.items.some(i => i.key === key)) this.set(this.items.map(i => i.key === key ? { ...i, ...change } : i));
   }
@@ -222,6 +268,15 @@ export class PendingQueue {
     this.set(this.items.filter(i => i.key !== key));
     if (item.state === "failed") void this.unsend?.(key).catch(() => {});
   }
+  // The sender's own yes to a message that waited more than a day.
+  async sendNow(key: string) {
+    const item = this.items.find(i => i.key === key);
+    if (!item?.waits?.ready || item.removing || !this.now) return;
+    this.patch(key, { removing: true, problem: undefined });
+    try { await this.now(key); } catch { this.patch(key, { problem: "That didn't work. Try again." }); }
+    this.patch(key, { removing: undefined });
+    this.follow(true);
+  }
   // Remove a message the host is holding. Either the removal wins (the input never runs; its
   // message.dropped "removed" is then ignored) or pickup wins (404 not_queued) and the entry becomes
   // the real message when it arrives. Never both, never neither. Other errors keep it waiting.
@@ -240,34 +295,38 @@ export class PendingQueue {
   }
   // The real message arrived (live, replayed or after a reconnect): the entry becomes it, once.
   seen(events: Entry[], stream: string) {
-    let items = this.items;
+    let items = this.items, wait = false;
     for (const e of events) {
+      if (e.kind === "turn.completed" && (e.payload as { code?: unknown } | null)?.code === "no_account" && (e.streamId ?? "main") === stream) wait = true;
       if (e.kind === "message.user") {
         const key = eventKey(e);
         if (!key || (e.streamId ?? "main") !== stream) continue;
         this.picked.add(key);
-        items = items.filter(i => i.key !== key);
+        items = items.filter(i => i.key !== key || i.received);
         continue;
       }
       const drop = droppedKey(e);
       // Rule 4: a drop for a retired key, or one already picked up, changes nothing.
-      if (!drop || drop.stream !== stream || this.retired.has(drop.key) || this.picked.has(drop.key)) continue;
+      if (!drop || drop.stream !== stream || this.retired.has(drop.key) || this.picked.has(drop.key) && !items.some(i => i.received && i.key === drop.key)) continue;
       items = drop.reason === "removed" ? items.filter(i => i.key !== drop.key)
         : items.map(i => i.key === drop.key ? { ...i, state: "dropped" as const, error: dropText(drop.reason, drop.cause) } : i);
       if (drop.reason === "removed") this.retired.add(drop.key);
     }
     if (items !== this.items) this.set(items);
+    if (wait) this.follow(true);
   }
   // Once per page load, as the chat mounts: ask the host for this chat's keyed inputs. Sending never
   // waits for it. Until it settles an uncertain outcome is "checking"; an answer is restore(), and no
   // answer (an older host's 404, an error, or none within `wait`) infers nothing.
   load(list: () => Promise<Listed[]>, stream = "main", wait = 15000): Promise<void> {
+    this.list = list;
+    this.stream = stream;
     if (this.loaded || this.closed) return Promise.resolve();
     this.loaded = true;
     if (!this.replays) this.asking = true;
     const timer = setTimeout(() => this.unanswered(), wait);
     (timer as { unref?: () => void }).unref?.();
-    return list().then(inputs => this.restore(inputs, stream), () => this.unanswered()).finally(() => clearTimeout(timer));
+    return list().then(inputs => { this.restore(inputs, stream); this.waits(inputs); }, () => this.unanswered()).finally(() => clearTimeout(timer));
   }
   // The listing settled without an answer: what's still checking gets the unconfirmed drop, with the
   // user's explicit Resend. A later key-echoing ack or answer still turns it into the same-key Retry.
@@ -292,7 +351,7 @@ export class PendingQueue {
     this.asking = false;
     const valid = listed.filter(l => typeof l?.requestKey === "string" && KEY.test(l.requestKey) && typeof l.text === "string"
       && (l.streamId ?? stream) === stream && !this.picked.has(l.requestKey) && !this.retired.has(l.requestKey));
-    const held = new Set(valid.map(l => l.requestKey));
+    const held = new Set(valid.map(l => l.requestKey));   // A received one stands in the chat, so it is no bubble here (waits).
     // #1631: a row "awaiting_attachment" is a send the host holds WITHOUT its images. If this page still
     // has them, the entry stays uncertain with its same-key Retry, which delivers them (202 on the
     // original task). Only a row without that state means the host has the whole message.
@@ -304,7 +363,7 @@ export class PendingQueue {
     if (upgraded) this.set(items);
     this.confirm();   // only a host with keyed sends (#648) answers the listing
     const known = new Set(this.items.map(i => i.key));
-    const add = valid.filter(l => !known.has(l.requestKey))
+    const add = valid.filter(l => !known.has(l.requestKey) && !l.waits?.received)
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
       .map(l => ({ key: l.requestKey, text: l.text, images: [], state: "waiting" as const,
         ...(l.images?.length ? { placeholders: l.images.length } : {}), ...(l.files?.length ? { listedFiles: l.files } : {}),
@@ -320,6 +379,9 @@ export class PendingQueue {
     this.closed = true;
     this.send = null;
     this.unsend = null;
+    this.now = null;
+    this.list = null;
+    if (this.look) clearTimeout(this.look.timer);
     this.set([]);
   }
 
@@ -335,7 +397,7 @@ export class PendingQueue {
       // nothing is guessed (no text, no position): the entry leaves on its successful ack and the
       // timeline shows the real message on pickup. With it, the entry waits for its own key.
       const keyed = keyedPickup(ack) && ack.requestKey === next.key;
-      if (keyed) this.pickup = true;
+      if (keyed) { this.pickup = true; this.told = false; }
       if (this.picked.has(next.key) || !keyed) this.set(this.items.filter(i => i.key !== next.key));
       else this.patch(next.key, { state: "waiting", ...(ack.steered ? { steered: true as const } : {}) });
     } catch (e) {

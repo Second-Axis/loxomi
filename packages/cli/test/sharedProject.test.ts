@@ -1,12 +1,15 @@
 // Task 858: work that a teammate started happens in the project itself and its linked worktrees. Everything here runs in
 // the real macOS sandbox, with real Git, and through the real AgentLoop with a scripted model.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentLoop, CapabilityBroker, FakeProvider, coreTools, hasLocalSandbox, Ledger, type Principal } from "@secondaxis/core";
 import { sharedGit } from "../src/factoryGit";
 import { loadDeveloperPolicy } from "../src/policyImport";
+
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 
 const owner = { kind: "user", id: "owner" } as const, kabir = { kind: "user", id: "kabir" } as const;
 const lead = { kind: "agent", id: "orchestrator" } as const;
@@ -82,7 +85,7 @@ function setup({ repository = true, at = undefined as string | undefined } = {})
   return { home, project, put, agent, text: (path: string) => readFileSync(join(home, path), "utf8") };
 }
 /** Files of the owner outside the project. */
-const CLOSED = [".ssh/id_ed25519", ".claude/settings.json", ".codex/auth.json", ".agents/skills/mine/SKILL.md", ".loxomi/accounts.json", "other-project/notes.txt", ".netrc", "Library/Keychains/login.keychain-db"];
+const CLOSED = [".ssh/id_ed25519", ".claude/settings.json", ".codex/auth.json", ".agents/skills/mine/SKILL.md", ".loxomi/accounts.json", ".loxomi/ledger.db", "other-project/notes.txt", ".netrc", "Library/Keychains/login.keychain-db"];
 const real = test.skipIf(!hasLocalSandbox);
 
 real("a teammate's job works in the project: a linked worktree, the files that Git ignores, its tests and a commit, all unasked", async () => {

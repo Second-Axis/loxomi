@@ -29,6 +29,7 @@ const { HarnessServer } = await load("packages/server/src/server.ts");
 const { Roles } = await load("packages/cli/src/roles.ts");
 const { factoryCommand } = await load("packages/cli/src/factoryInit.ts");
 const { TeamStore, teamSettingsApi } = await load("packages/cli/src/teamCredentials.ts");
+const { opensWakes } = await load("packages/cli/test/opensWakes.ts");
 const { factoryRoutes, queueRole, taskQueueApi } = await load("packages/cli/src/taskQueueApi.ts");
 
 async function test(name:string, check:() => Promise<void>) { await check(); console.log("PASS", name); }
@@ -84,7 +85,7 @@ const server = new HarnessServer({
     const adapter = { async run(t:{ text:(s:string) => void }) { runs.push({ agent:role.name }); t.text("done"); return { outcome:"end" }; } };
     const engine = new core.AutoEngine({
       owner:owner.id, cwd, scope:role.name, accepts:role.accepts, members:capacity.members,
-      route:{ preferred:"codex" }, adapters:{ claude:adapter, codex:adapter }, pool:capacity.pool(ownerPool),
+      route:{ preferred:"codex" }, adapters:{ claude:opensWakes(adapter), codex:opensWakes(adapter) }, pool:capacity.pool(ownerPool),
     });
     const provider = { id:engine.id, authorize:(a:unknown) => engine.authorize(a), run:(req:unknown) => engine.run(req) };
     return new core.AgentLoop({

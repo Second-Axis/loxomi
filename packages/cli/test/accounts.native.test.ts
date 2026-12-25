@@ -81,9 +81,9 @@ describe("private accounts", () => {
     pool.record("a", { used: 55, resetsAt: 1 });
     expect(pool.limits("a")).toBeUndefined();
   });
-  test("how much of the plan is used counts only what a provider reported, for the account the next turn would run on (task 704)", async () => {
+  test("how much of the plan is used counts only what a provider reported (task 704)", async () => {
     const store = new Accounts(temp(), keys()), pool = new Subscriptions(store, false), owner = { kind: "user" as const, id: "owner", name: "owner" };
-    const used = async (team?: Parameters<typeof planUsage>[2]) => (await planUsage(owner, { model: "auto" }, team, store))?.used;
+    const used = async (team?: Parameters<typeof planUsage>[2]) => { const [a] = await planUsage(owner, "auto", team, store); return a?.windows && Math.max(...a.windows.map((w) => w.used)); };
     const report = (name: string, info: object) => pool.record(name, claudeEventQuota({ type: "rate_limit_event", rate_limit_info: info } as Parameters<typeof claudeEventQuota>[0])!);
     const later = Math.floor(Date.now() / 1000) + 3600;
     await store.add({ name: "one", tags: [], provider: "claude" }, sample);
@@ -100,13 +100,14 @@ describe("private accounts", () => {
     expect(await used()).toBe(63);
     // An account that a teammate shares is never spent on this, however empty it is.
     const lent = { pool: (p: Subscriptions) => ({ accounts: async () => (await p.accounts()).map((a) => ({ ...a, lent: true })), limits: (n: string) => p.limits(n), record() {} }) };
-    expect(await planUsage(owner, { model: "auto" }, lent as unknown as Parameters<typeof planUsage>[2], store)).toBeUndefined();
+    expect(await planUsage(owner, "auto", lent as unknown as Parameters<typeof planUsage>[2], store)).toEqual([]);
     // Codex reports a figure each time, until its window resets.
     const codex = { provider: "codex" as const, name: "two", tags: [] };
-    pool.record("two", { used: 30, resetsAt: Date.now() + 60_000 });
-    expect(pool.measured(codex)).toBe(30);
+    const resetsAt = Date.now() + 60_000;
+    pool.record("two", { used: 30, resetsAt });
+    expect(pool.windows(codex)).toEqual([{ used: 30, resetsAt }]);
     pool.record("two", { used: 30, resetsAt: Date.now() - 1 });
-    expect(pool.measured(codex)).toBeUndefined();
+    expect(pool.windows(codex)).toEqual([]);
   });
   describe("what LM knows about an account whose usage it can't read (task 1037)", () => {
     const H = 3600_000, owner = { kind: "user" as const, id: "owner", name: "owner" };
@@ -116,7 +117,13 @@ describe("private accounts", () => {
       store.ignore("codex-local");
       for (const name of names) await store.add({ name, tags: [], provider: "claude" }, sample);
       const pool = (ago = 0) => new Subscriptions(store, false, () => Date.now() - ago);
-      return { store, pool, know: (next: Partial<Parameters<typeof planUsage>[1]> = {}, team?: Parameters<typeof planUsage>[2]) => planUsage(owner, { model: "auto", ...next }, team, store),
+      const usage = (team?: Parameters<typeof planUsage>[2], model = "auto") => planUsage(owner, model, team, store);
+      return { store, pool, usage,
+        /** The same for the first account: its fullest window, or the signs that a limit is near. */
+        know: async (team?: Parameters<typeof planUsage>[2]) => {
+          const [a] = await usage(team);
+          return a && (a.windows ? { used: Math.max(...a.windows.map((w) => w.used)) } : { kind: a.kind, near: a.near });
+        },
         /** What Claude Code said `ago` ms ago. `left`: how long after now the window resets. */
         said: (name: string, status: string, o: { kind?: string; left?: number; ago?: number; utilization?: number } = {}) =>
           pool(o.ago).record(name, claudeQuota({ status, rateLimitType: o.kind ?? "five_hour", ...(o.left === undefined ? {} : { resetsAt: (Date.now() + o.left) / 1000 }), ...(o.utilization === undefined ? {} : { utilization: o.utilization }) })) };
@@ -135,9 +142,8 @@ describe("private accounts", () => {
       expect(await know()).toEqual(warned);
       said("one", "allowed", { left: 5 * H });
       expect(await know()).toEqual(clear);
-      // The only account refuses: no turn can run at all.
       said("one", "rejected", { left: H });
-      expect(await know()).toBeUndefined();
+      expect(await know()).toEqual(refused);
     });
     test("a warning ends with its window, or after 5 hours when Claude Code named no reset", async () => {
       const { said, know } = await world("one");
@@ -164,12 +170,32 @@ describe("private accounts", () => {
       pool().record("codex", { used: 100, resetsAt: Date.now() + H });
       expect(await know()).toEqual(clear);
     });
-    test("the account of the agent's last turn is the one that counts, as in its next turn", async () => {
-      const { said, know } = await world("one", "two");
+    test("every own account that can run the model is there, with each window, how long it is and when it ends (task 1202)", async () => {
+      const { store, said, usage, pool } = await world("one", "two");
+      await store.add({ name: "codex", tags: [], provider: "codex" }, async () => {});
       said("two", "allowed", { left: H, utilization: 0.8 });
-      expect(await know()).toEqual(clear);
-      expect(await know({ last: "two" })).toEqual({ used: 80 });
-      expect(await know({ last: "gone" })).toEqual(clear);
+      said("two", "allowed", { kind: "seven_day", left: 90 * H, utilization: 0.3 });
+      const at = expect.any(Number);
+      expect(await usage()).toEqual([
+        { account: "one", label: "one", kind: "Claude", near: undefined },
+        { account: "two", label: "two", kind: "Claude", near: undefined, windows: [{ used: 80, resetsAt: at, minutes: 300, at }, { used: 30, resetsAt: at, minutes: 10080, at }] },
+        { account: "codex", label: "codex", kind: "Codex", near: undefined },
+      ]);
+      expect((await usage(undefined, "claude-opus-5-6")).map((a) => a.account)).toEqual(["one", "two"]);
+      // One that is used up stays in the list, with the time when it has room again.
+      const resetsAt = Date.now() + 2 * H;
+      pool().record("codex", { used: 100, resetsAt });
+      expect((await usage())[2]).toEqual({ account: "codex", label: "codex", kind: "Codex", near: "refused", windows: [{ used: 100, resetsAt }] });
+      // Codex says how long each of its windows is.
+      pool().record("codex", codexQuota({ primary: { usedPercent: 12, resetsAt: resetsAt / 1000, windowDurationMins: 300 }, secondary: { usedPercent: 60, resetsAt: resetsAt / 1000, windowDurationMins: 10080 } }));
+      expect((await usage())[2]!.windows).toEqual([{ used: 12, resetsAt, minutes: 300, at }, { used: 60, resetsAt, minutes: 10080, at }]);
+      expect(codexQuota({ primary: { usedPercent: 12, resetsAt: 100, windowDurationMins: 300 }, secondary: { usedPercent: 60, resetsAt: 400, windowDurationMins: null } })).toEqual({ used: 60, resetsAt: 400_000 });
+      // A warning with a figure stays a warning.
+      said("one", "allowed_warning", { kind: "seven_day", left: 9 * H, utilization: 0.78 });
+      expect((await usage())[0]).toMatchObject({ account: "one", near: "warned", windows: [{ used: 78, minutes: 10080 }] });
+      // Claude refused, although the last figure was lower.
+      said("two", "rejected", { left: 3 * H });
+      expect(Math.max(...(await usage()).find((a) => a.account === "two")!.windows!.map((w) => w.used))).toBe(100);
     });
     test("Codex: a figure from its turns, and none once that window has reset", async () => {
       const { store, know, pool } = await world();
@@ -190,18 +216,19 @@ describe("private accounts", () => {
       expect(await know()).toEqual(warned);
       const mac = await world(), signin = await mac.store.signins.store!.add({ label: "Work", grant: { accessToken: "fake", refreshToken: "fake", expiresAt: at + 8 * H, scopes: ["user:inference", "user:profile"] } as never });
       expect(await mac.know()).toEqual(clear);
-      writeFileSync(join(mac.store.root, "claude-signins", signin.id + ".usage.json"), JSON.stringify({ version: 1, id: signin.id, polledAt: at, checkedAt: null, lastCheck: { at: "", ok: true },
+      writeFileSync(join(mac.store.root, "claude-signins", signin.id + ".usage.json"), JSON.stringify({ version: 1, id: signin.id, polledAt: at, checkedAt: new Date(at).toISOString(), lastCheck: { at: "", ok: true },
         windows: [{ name: "plan", kind: "five_hour", usedPercent: 12, windowMinutes: 300, resetsAt: at + H }, { name: "plan", kind: "seven_day", usedPercent: 31, windowMinutes: 10080, resetsAt: at + 90 * H }] }));
-      expect(await mac.know()).toEqual({ used: 31 });
+      expect(await mac.usage()).toEqual([{ account: signin.id, label: "Work", kind: "Claude", near: undefined,
+        windows: [{ used: 12, resetsAt: at + H, minutes: 300, at, live: true }, { used: 31, resetsAt: at + 90 * H, minutes: 10080, at, live: true }] }]);
     });
     test("an account the owner connected to one Factory, and one that a teammate shares", async () => {
       const { know } = await world(), records: Record<string, Limits> = {};
       const team = (more: object) => ({ pool: () => ({ accounts: async () => [{ provider: "codex", name: "sub-1", tags: [], ...more }], limits: (n: string) => records[n], record() {} }) }) as unknown as Parameters<typeof planUsage>[2];
-      expect(await know({}, team({}))).toEqual({ kind: "Codex", near: undefined });
+      expect(await know(team({}))).toEqual({ kind: "Codex", near: undefined });
       records["sub-1"] = { used: 92, resetsAt: Date.now() + H };
-      expect(await know({}, team({}))).toEqual({ used: 92 });
-      expect(await know({}, team({ provider: "claude" }))).toEqual(warned);
-      expect(await know({}, team({ lent: true }))).toBeUndefined();
+      expect(await know(team({}))).toEqual({ used: 92 });
+      expect(await know(team({ provider: "claude" }))).toEqual(warned);
+      expect(await know(team({ lent: true }))).toBeUndefined();
     });
   });
   test("limiting window controls reset, rejected and warning are distinct", () => {

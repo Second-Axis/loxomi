@@ -108,7 +108,7 @@ const server: HarnessServer = new HarnessServer({
       // As main.ts buildServer for `lm serve --agents`, where an owner's worker gets the engine's own shell. backend-lead has
       // LM's sandboxed shell instead, as an owner's agent has in lm chat.
       nativeTools: who => role.name === "backend-lead" ? false : who.kind === "user" || (who.kind === "agent" && (role.delegatedRequest(who) !== undefined || !!role.factoryPeer?.(who))),
-      ownerOnlyTools: ownerOnlyTools(), roleInstructions: role.instructions, turnPolicy: role.turnPolicy, tools: [...role.tools, ...coreTools()], onApprovalNeeded: awaitApproval,
+      ownerOnlyTools: ownerOnlyTools(), roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, tools: [...role.tools, ...coreTools()], onApprovalNeeded: awaitApproval,
       ...localPermissions(owner.id, cwd, loadDeveloperPolicy(cwd, owner.id), l, sessionId, undefined, role) });
   },
 });
@@ -269,6 +269,7 @@ try {
   assert.deepEqual([...out.matchAll(/^host \w+ (\d+)$/gm)].map(m => m[1]), ["401", "403", "401"], "the host without its token");
   const [direct, fromFile] = [out.slice(0, out.lastIndexOf("[" + refusedCommands[0] + "]")), out.slice(out.lastIndexOf("[" + refusedCommands[0] + "]"))];
   refusals(direct); refusals(fromFile);
+  assert.ok(!ledger.sessions().some(s => ledger.events(s.id).some(e => e.kind === "message.user" && /"approved"/.test(B(e.payload)))), "an agent's lm command reached a chat");
   for (const w of readOnly) assert.ok(!new RegExp("\\[" + w + "\\] .*An agent can't").test(out), w);
   const resolved = () => ledger.events(lead).filter(e => e.kind === "approval.resolved").map(e => [e.author, (e.payload as { resolution: string }).resolution]);
   assert.deepEqual(resolved(), []);

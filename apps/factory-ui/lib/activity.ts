@@ -83,9 +83,38 @@ export function turnFailed(row:Entry) {
   return row.kind === "turn.completed" && failed(row);
 }
 
+// A turn that was stopped: somebody pressed Stop, or LM shut down while it ran. The host writes the same record for both,
+// and not who it was, so the chat says only that it was stopped.
+export function turnStopped(row:Entry) {
+  return row.kind === "turn.completed" && !failed(row) && (row.payload as { stopReason?:unknown } | null)?.stopReason === "aborted";
+}
+
 export function failureText(row:Entry) {
   const error = (row.payload as { error?:unknown } | null)?.error;
-  return typeof error === "string" ? error.trim() : "";
+  return typeof error === "string" ? localTimes(error.trim(), (row.payload as { noAccount?:{ times?:unknown } }).noAccount?.times, row.ts) : "";
+}
+// Why no account could run the turn (task 1494). The host sends it only to the person whose accounts these are.
+// first: they have none yet.
+export function noAccount(row:Entry): "first" | "another" | undefined {
+  const p = row.payload as { code?:unknown; noAccount?:{ connect?:unknown } } | null;
+  if (row.kind !== "turn.completed" || p?.code !== "no_account") return undefined;
+  return p.noAccount?.connect === "first" || p.noAccount?.connect === "another" ? p.noAccount.connect : undefined;
+}
+/** What stopped waits and goes on by itself, so it is no failure. */
+export function accountWaits(row:Entry) {
+  const p = row.payload as { code?:unknown; noAccount?:{ waits?:unknown } } | null;
+  return row.kind === "turn.completed" && p?.code === "no_account" && p.noAccount?.waits === true;
+}
+/** The button that leads to Settings › Accounts. */
+export const connectText = (connect:"first" | "another") => connect === "first" ? "Connect an account" : "Open Settings › Accounts";
+// The host writes a time in its own time zone and says which moment it means. The day is named unless it is the message's own.
+export function localTimes(text:string, times:unknown, ts:string | number) {
+  for (const t of Array.isArray(times) ? times.slice(0, 4) : []) {
+    if (typeof t?.text !== "string" || !t.text || !Number.isFinite(new Date(t.at).getTime())) continue;
+    const at = new Date(t.at), sameDay = at.toDateString() === new Date(ts).toDateString();
+    text = text.replace(t.text, () => at.toLocaleString([], { ...(sameDay ? {} : { weekday:"short", month:"short", day:"numeric" }), hour:"numeric", minute:"2-digit" }));
+  }
+  return text;
 }
 
 // The running turn's one line: "Thinking…" while the agent waits on the model,
@@ -155,11 +184,14 @@ function turnEvent(turn:Turn, row:Entry) {
 
 // The chat transcript: what people said, and the failures they can act on. It is
 // built by event kind, never by message text.
-// - Kept: message.user and message.agent with their content, and a failed turn.
+// - Kept: message.user and message.agent with their content, a failed turn, and the end of a stopped one (task 1445)
+//   when a message in this chat had started it. A stopped turn that nobody here asked for says nothing.
 // - Never a row: approval.* and question.* lifecycles (a pending one is answered in Decisions),
 //   message.thinking, tool.call and tool.result (failed ones too), message.system (the harness's
 //   automatic nudge to the model and its compaction note), message.dropped (the author's pending entry
 //   shows it, #1261), and every contract, memory, engine, queue or other trace event.
+// - A turn that waits for an account (task 1494) is a row only while nothing came after it: then it has gone on.
+// - back: the messages that their author took back after they stood in the chat.
 // - turn: the running turn's line (above). It is never a row, so history holds no activity.
 // Presentation only: stored events are untouched. An id delivered twice shows once, so a live stream
 // and a reload of the same events give the same rows and the same turn.
@@ -167,16 +199,24 @@ export function streamActivity(entries:Entry[], session:string, stream:string) {
   const rows:Entry[] = [];
   const ids = new Set<string>();
   const turn:Turn = { open:new Map(), calls:[], decisions:new Set(), ended:null, shown:false };
+  const sent = new Map<string, string>(), back = new Set<string>();
+  let asked = false;
   for (const row of entries) {
     if (row.sessionId !== session || !forStream(row, stream) || ids.has(row.id)) continue;
     ids.add(row.id);
     turnEvent(turn, row);
-    if (row.kind !== "message.user" && row.kind !== "message.agent" && !turnFailed(row)) continue;
+    const stopped = asked && turnStopped(row);
+    const key = (row.kind === "message.dropped" ? (row.payload as { requestKey?:unknown } | null) : row as { requestKey?:unknown })?.requestKey;
+    if (row.kind === "message.user" && typeof key === "string") sent.set(key, row.id);
+    if (row.kind === "message.dropped" && (row.payload as { reason?:unknown }).reason === "removed" && sent.has(String(key))) back.add(sent.get(String(key))!);
+    if (row.kind === "message.user") asked = true;
+    else if (row.kind === "turn.completed") asked = false;
+    if (row.kind !== "message.user" && row.kind !== "message.agent" && !turnFailed(row) && !stopped) continue;
     rows.push(row);
   }
   const state:TurnState = { label:[...turn.open.values()].at(-1) ?? THINKING, calls:turn.calls,
     waiting:turn.decisions.size > 0, ended:turn.ended, shown:turn.shown };
-  return { rows, turn:state };
+  return { rows:rows.filter(row => !accountWaits(row) || row.id === turn.ended), turn:state, back };
 }
 
 // A turn this chat's events don't show (#2320). A Queue-started turn is private (#394/#512/#656), so its

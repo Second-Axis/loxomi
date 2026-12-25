@@ -672,29 +672,24 @@ const API_KEY_SETUP = /Share an API key|share an API key|team API keys|shares a 
       assert.equal(w.runStatus ?? null, acc.windows[i].name === "observed" ? acc.windows[i].runStatus ?? null : null, acc.label + " " + w.name);
     console.log("PASS Accounts on the host fixture @69bdf47: five_hour / seven_day bars, seven_day_opus Limited, five_hour OK from runStatus, seven_day_sonnet 0% + Limited, primary/secondary 100/0, live:false said once");
   }
-  // #2442 (replaces the #1867 guard): a usage sign-in row in the host's shape (#2137 cf2adce) decodes into usageSignins,
-  // never accounts. On the owner's local Accounts it shows only in its own "Claude usage sign-ins" card, with its windows;
-  // the agent Claude Code group, the Mac sign-in card, the collapsed section and Teammates never list it.
+  // Task 1297: an older host can still send its owner a sign-in it kept only to read usage (#2137 cf2adce). No agent can
+  // use one, so the page drops it: not on Accounts, not in a group's count, not on Teammates.
   {
-    const usageSignin = { id: "us_0000000000000001", provider: "claude", label: "usage-one", holder: "user:aakash", mine: true,
+    const old = { id: "us_0000000000000001", provider: "claude", label: "usage-one", holder: "user:aakash", mine: true,
       source: "usage-signin", kind: "usage_signin", account: null, state: "connected", pool: { eligible: false, reason: "usage_only" },
       canDisconnect: false, canRefresh: true, live: true, usage: "reported", checkedAt: "2026-12-14T09:00:00.000Z",
       lastCheck: { at: "2026-12-14T09:00:00.000Z", ok: true },
       windows: [{ name: "plan", kind: "five_hour", usedPercent: 40, windowMinutes: 300, resetsAt: T + HOUR }] };
-    const view = team({ factory: UUID, viewer: { principal: "user:aakash", role: "owner" }, canAdd: {}, accounts: [fx.owner.accounts[0], usageSignin, fx.owner.accounts[4]] });
+    const view = team({ factory: UUID, viewer: { principal: "user:aakash", role: "owner" }, canAdd: {}, accounts: [fx.owner.accounts[0], old, fx.owner.accounts[4]] });
     assert.deepEqual(view.accounts!.map(a => a.id), [fx.owner.accounts[0].id, fx.owner.accounts[4].id], "never an account");
-    assert.deepEqual(view.usageSignins!.map(a => a.id), ["us_0000000000000001"], "listed apart");
     const page = show(view);
-    const card = /<section aria-labelledby="accounts-usage-signins"[\s\S]*?<\/section>/.exec(page)![0];
-    assert.match(card, /usage-one[\s\S]*?Usage only[\s\S]*?60% left/, "its own card, with its windows");
-    assert.doesNotMatch(card, /Add usage sign-in/, "no Add without canAdd.usageSignin");
-    assert.doesNotMatch(page.replace(card, ""), /usage-one|us_0000000000000001|60% left/, "nowhere else on Accounts");
+    assert.doesNotMatch(page, /usage-one|us_0000000000000001|60% left|accounts-usage-signins/, "nowhere on Accounts");
     assert.match(page, /id="accounts-claude"[^>]*>Claude Code<span[^>]*>1</, "the agent group counts only its own");
-    const mates = render(<Teammates {...props(team({ ...owner, accounts: [usageSignin] } as never))}/>);
+    const mates = render(<Teammates {...props(team({ ...owner, accounts: [old] } as never))}/>);
     assert.doesNotMatch(mates, /usage-one|us_0000000000000001/, "nowhere on Teammates");
     // (Teammates does list the owner's other accounts, so the check above isn't vacuous.)
-    assert.match(render(<Teammates {...props(team({ ...owner, accounts: [{ ...usageSignin, id: "acc_0000000000000042", source: "setup-token", kind: undefined }] } as never))}/>), /usage-one/);
-    console.log("PASS #2442: a usage sign-in row (cf2adce shape) decodes apart from accounts and shows only in its own card, never in agent groups or Teammates");
+    assert.match(render(<Teammates {...props(team({ ...owner, accounts: [{ ...old, id: "acc_0000000000000042", source: "setup-token", kind: undefined }] } as never))}/>), /usage-one/);
+    console.log("PASS task 1297: an older host's usage-only sign-in shows nowhere on Accounts or Teammates");
   }
   void DAY;
 }

@@ -1,4 +1,4 @@
-// Dreams on an account whose usage LM can't see (task 1037), with the real Claude Code or the real Codex. The host, the
+// Dreams on an account whose usage LM can't see (tasks 1037 and 1202), with the real Claude Code or the real Codex. The host, the
 // account store and the router are LM's own, in this process. Only the model behind the CLI is a stand-in
 // (fixtures/fakeProviders.ts). It says about limits what the test wants, and the CLI passes it on in its own way.
 //
@@ -13,11 +13,12 @@ import { join } from "node:path";
 import type { FactoryRuntime, Ledger } from "@secondaxis/core";
 import { Accounts } from "../src/accounts";
 import { describeDreaming } from "../src/agentCommand";
-import { DAY, UNSEEN_MAX } from "../src/dreaming";
+import { DAY, DREAM_TOOLS, MOST, UNSEEN_MAX } from "../src/dreaming";
 import { memoryKeys } from "./fakeClaudeOAuth";
 import { FakeProviders, fakeChatgptLogin } from "./fixtures/fakeProviders";
 import { ownWorkHost, owner } from "./ownWorkHost";
 import { SEALED } from "./sealed";
+import { clock } from "./shiftedClock";
 
 const engine = process.argv[2] as "claude" | "codex";
 if (engine !== "claude" && engine !== "codex") throw new Error("Say claude or codex");
@@ -71,19 +72,21 @@ inner.answer = async (q, r) => {
   return usual(q, r);
 };
 
-const h = await ownWorkHost(engine, async () => { throw new Error("no fake CLI here"); }, { accounts, cli: providers.wrap(engine, process.env.LM_DREAM_RUN), model: claude ? "opus" : "sol-6.2" });
-const inside = h.roles as unknown as { factory: FactoryRuntime; ledger: Ledger; running: Set<string>; dreamLog: { open: Database } }, me = "orchestrator", queue = inside.factory.queue;
+const h = await ownWorkHost(engine, async () => { throw new Error("no fake CLI here"); }, { clock, accounts, cli: providers.wrap(engine, process.env.LM_DREAM_RUN), model: claude ? "opus" : "sol-6.2" });
+const inside = h.roles as unknown as { factory: FactoryRuntime; ledger: Ledger; running: Set<string>; profiles: Map<string, { paused?: boolean }>; dreamLog: { open: Database } }, me = "orchestrator", queue = inside.factory.queue;
+// Only one agent dreams here, so every turn is accounted for.
+for (const [name, profile] of inside.profiles) if (name !== me) profile.paused = true;
 const events = (kind: string) => inside.ledger.events(h.session(me)).filter((e) => e.kind === kind);
 const settle = async () => { for (const end = Date.now() + 60_000; inside.running.size; await Bun.sleep(20)) if (Date.now() > end) throw new Error("the turn hangs"); };
 /** The requests to the model that belong to a dream. */
-const dreams = () => providers.seen.filter((s) => s.method === "POST" && s.body.includes("LM wakes you about once a day")).length;
+const dreams = () => providers.seen.filter((s) => s.method === "POST" && s.body.includes("Nobody ordered this turn, and it approves nothing.")).length;
 let n = 0;
 /** A job is done, and it is long ago for the host's clock, which runs a day ahead. So the agent may dream, once. */
 async function days() {
   inside.dreamLog.open.exec("DELETE FROM dreams");
   const before = events("turn.completed").length, { id } = queue.create(owner, { title: "Job " + ++n, text: "Do it.", assignee: me, source: "api" }).task;
   queue.update({ kind: "agent", id: me }, id, { status: "done", result: "Done." });
-  for (let i = 0; i < 3; i++) { h.roles.tick(h.clock.now += 20 * 60_000); await Bun.sleep(300); await settle(); }
+  for (let i = 0; i < 3; i++) { h.roles.tick(h.clock.now += 15 * 60_000); await Bun.sleep(300); await settle(); }
   return events("turn.completed").slice(before).map((e) => (e.payload as { stopReason: string }).stopReason);
 }
 /** Real work: the owner writes, and the model answers. */
@@ -97,21 +100,22 @@ const line = () => describeDreaming(h.roles.dreams());
 try {
   h.roles.dreams(true);
   h.clock.now += DAY;
+  reset = Math.floor((h.clock.now + 5 * H) / 1000);
   providers.callTool = "factory_board";
   const first = await days(), offered = (providers.offered().at(-1) ?? []).filter((t) => /factory|bash|edit|write|monitor/i.test(t)).map((t) => t.replace(/^.*(factory_)/, "$1"));
   providers.callTool = "";
   check("with nothing known about the account an agent dreams through the real " + engine, first.length === 1 && first[0] === "end" && dreams() > 0, JSON.stringify(first));
   check("it reads the board there", events("tool.result").length > 0);
-  if (claude) check("and has only the board and the Queue", offered.length > 0 && offered.every((t) => ["factory_board", "factory_board_write", "factory_task", "factory_tasks"].includes(t)), offered.join(" "));
+  if (claude) check("and has only the board, the Queue and wake-ups", offered.length > 0 && offered.every((t) => DREAM_TOOLS.works.has(t.replace(/^.*__/, ""))), offered.join(" "));
   const quota = () => events("ext.engine.quota").map((e) => e.payload as { account: string; used: number; exact?: boolean; status?: string });
   if (process.env.LM_SHOW) console.log("·", JSON.stringify(quota()));
   if (claude) {
     check("Claude Code says that a turn may go on, and keeps the 12% to itself that the provider told it", quota().length > 0 && quota().every((q) => q.status === "allowed" && q.exact === false), JSON.stringify(quota()));
-    check("so the lower maximum holds, and the command says so", line().includes(" of at most " + UNSEEN_MAX + " dreams") && line().includes("LM can't see how much of the account is used, so agents stop at 6"), line());
+    check("so the lower maximum holds, and the command says so", h.roles.dreams().most === UNSEEN_MAX && line().includes("LM can't see how much of the account is used, so agents stop at 6 turns in 24 hours"), line());
     says = "allowed_warning";
     await work();
     check("a warning in real work reaches LM, with a figure", quota().at(-1)?.status === "allowed_warning" && quota().at(-1)?.used === 92, JSON.stringify(quota().at(-1)));
-    const before = dreams(), quiet = async () => !(await days()).length && dreams() === before && line().includes("Nobody dreams now. The account is 92% used.");
+    const before = dreams(), quiet = async () => !(await days()).length && dreams() === before && /Nobody dreams now, since .*for real work.* it is 92% used and is close to a limit\./.test(line());
     check("and nobody dreams", await quiet(), line());
     says = "allowed";
     await work();
@@ -121,11 +125,13 @@ try {
     const turns = await days();
     check("in the next window they do again", turns.length === 1 && turns[0] === "end" && dreams() > before && line().includes("LM can't see"), JSON.stringify(turns) + line());
   } else {
-    check("Codex reports a figure with the first turn, so from then on the usual maximum holds", quota().at(-1)?.used === 5 && (await days()).length === 1 && line().includes(" of at most 24 dreams"), JSON.stringify(quota().at(-1)) + line());
+    check("Codex reports a figure with the first turn, so from then on the usual maximum holds", quota().at(-1)?.used === 5 && (await days()).length === 1 && h.roles.dreams().most === MOST && !line().includes("LM can't see"), JSON.stringify(quota().at(-1)) + line());
     percent = 60;
     await work();
+    const ran = () => events("ext.engine.started").map((e) => (e.payload as { account: string }).account), real = ran().at(-1);
+    check("at 60% early in its five hours an account is left to real work, and the next dream runs on the other one", (await days()).length === 1 && ran().at(-1) !== real, JSON.stringify(ran()));
     const before = dreams();
-    check("at 60% nobody dreams, as before", !(await days()).length && dreams() === before && line().includes("The account is 60% used."), line());
+    check("with both at 60% nobody dreams, and the command says until when", !(await days()).length && dreams() === before && /Nobody dreams now, since .* it is 60% used, after \d+% of its 5 hours\. That ends around /.test(line()), line());
     percent = 5;
     await work();
   }

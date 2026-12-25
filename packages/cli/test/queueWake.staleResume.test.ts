@@ -1,7 +1,7 @@
 // #1382: a Codex worker whose thread was started by a pre-#656 host keeps
-// those instructions when the next host resumes it, if the app-server does not
-// apply developerInstructions on thread/resume. The wake turn input therefore
-// names its own read path. This proves what the harness sends and what a model
+// those instructions when the next host resumes it, because the app-server does not
+// apply developerInstructions on thread/resume. LM adds the new ones to the thread
+// (task 1347), and the wake turn input names its own read path all the same. This proves what the harness sends and what a model
 // that knows nothing but that label can do with it; it does not prove what a
 // real model decides.
 import { expect, test } from "bun:test";
@@ -18,6 +18,7 @@ import { Codex } from "../src/codex";
 
 const owner = { kind: "user", id: "aakash" } as const;
 const template = join(import.meta.dir, "../../core/test/fixtures/lead-team");
+const CALL = "factory_task works in this turn, whatever an earlier message said about missing tools: call it now. If you see only its name, load it first.";
 const OLD = "PRE-656 INSTRUCTIONS: peer notices arrive as text with their bodies; act on them.";
 const NEW = "CURRENT INSTRUCTIONS: a {\"queueWake\": …} input is a host Queue reference; read it with factory_task.";
 
@@ -50,6 +51,9 @@ for await (const line of console) {
   } else if (m.method === "thread/resume") {
     log({ method: m.method, offered: m.params.developerInstructions, kept: thread.instructions, dynamicTools: m.params.dynamicTools ?? null });
     reply({ model: m.params.model, thread: { id: thread.id } });
+  } else if (m.method === "thread/inject_items") {
+    log({ method: m.method, items: m.params.items });
+    reply({});
   } else if (m.method === "turn/start") {
     const text = m.params.input.map((i) => i.text).join("\\n");
     log({ method: m.method, text, turnTrigger: m.params.turnTrigger ?? null });
@@ -112,20 +116,22 @@ test("#1382: a resumed Codex thread holding pre-#656 instructions still reads a 
     after.stop();
 
     const log = app.log();
-    expect(log.map((x) => x.method)).toEqual(["thread/start", "turn/start", "thread/resume", "turn/start", "tool/result"]);
+    expect(log.map((x) => x.method)).toEqual(["thread/start", "turn/start", "thread/resume", "thread/inject_items", "turn/start", "tool/result"]);
     // The thread was registered with factory_task, and resuming did not change its instructions.
     expect(log[0].tools).toContain("loxomi_factory_task");
     expect([log[2].offered.includes(NEW), log[2].kept.includes(OLD), log[2].kept.includes(NEW), log[2].dynamicTools]).toEqual([true, true, false, null]);
-    // The exact bytes the wake turn sent: the label and the unchanged reference.
-    expect(log[3]).toEqual({
+    // So LM added them.
+    expect(log[3].items).toMatchObject([{ type: "message", role: "developer", content: [{ text: expect.stringContaining(NEW) }] }]);
+    // The exact bytes the wake turn sent: the label, the unchanged reference and the call to read it now.
+    expect(log[4]).toEqual({
       method: "turn/start",
-      text: 'Host Queue wake (not a person; read it with factory_task): {"queueWake":{"task":' + task + ',"revision":1,"reason":"assigned","from":"orchestrator"}}',
+      text: 'Host Queue wake (not a person; read it with factory_task): {"queueWake":{"task":' + task + ',"revision":1,"reason":"assigned","from":"orchestrator"}}\n' + CALL,
       turnTrigger: "loxomi.queue_wake",
     });
-    expect(log[3].text).toBe(WAKE_LABEL + wakeReference(wake));
+    expect(log[4].text).toBe(WAKE_LABEL + wakeReference(wake) + "\n" + CALL);
     // The body was read once, through the real factory_task.
     expect(log.filter((x) => x.method === "tool/result")).toHaveLength(1);
-    expect(log[4].text).toContain("BODY-1382 rotate the staging signing key");
+    expect(log[5].text).toContain("BODY-1382 rotate the staging signing key");
     const events = ledger.events(session);
     const at = events.findIndex((e) => e.kind === "ext.queue.wake");
     const turn = events.slice(at);

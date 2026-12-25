@@ -50,7 +50,7 @@
       <label><span>Name <span class="optional">optional</span></span><input name="name" autocomplete="off" spellcheck="false" placeholder="Shown in LM"></label>
       <p class="hint">LM connects with this Mac's own <code>ssh</code>. If the computer asks for a password, or LM hasn't seen its key before, LM asks you here. It never saves a password.</p>
       <p class="error" role="alert" hidden></p>
-      <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Add Computer</button></div>
+      <div class="buttons"><button type="button" data-action="cancel">Cancel</button><button value="ok" class="primary">Add Computer</button></div>
     </form>
   </dialog>
 
@@ -66,7 +66,7 @@
       <label>Jump host<select name="jump"></select></label>
       <p class="hint connected-note" hidden>LM is connected to this computer. Changing the address, key or jump host disconnects it first, and its windows here close.</p>
       <p class="error" role="alert" hidden></p>
-      <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></div>
+      <div class="buttons"><button type="button" data-action="cancel">Cancel</button><button value="ok" class="primary">Save</button></div>
     </form>
   </dialog>
 
@@ -75,9 +75,9 @@
       <h2 id="open-remote-title">Open a project on <span class="machine-name"></span></h2>
       <label>Folder on <span class="machine-name"></span><input name="path" required autocomplete="off" spellcheck="false" placeholder="~/project" list="remote-paths"></label>
       <datalist id="remote-paths"></datalist>
-      <p class="hint">LM connects, checks the computer, sets LM up there if you agree, starts the project's host and opens it in a window here. It asks you when it needs a password or a decision.</p>
+      <p class="hint">LM connects, checks the computer, sets LM up there if you agree, starts the project's agents and opens it in a window here. It asks you when it needs a password or a decision.</p>
       <p class="error" role="alert" hidden></p>
-      <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Connect</button></div>
+      <div class="buttons"><button type="button" data-action="cancel">Cancel</button><button value="ok" class="primary">Connect</button></div>
     </form>
   </dialog>
 
@@ -157,8 +157,8 @@
       <h2 id="remove-machine-title">Remove <span class="machine-name"></span>?</h2>
       <p class="hint">LM forgets this computer and closes its windows here. Nothing on the computer is deleted.</p>
       <div class="stop-option">
-        <label class="check"><input type="checkbox" name="stop"> Also stop LM's hosts and web app there</label>
-        <p class="hint">Stops the hosts of the projects LM opened there, and LM's web app. LM connects to the computer to do it. Left unticked, agents on that computer keep working.</p>
+        <label class="check"><input type="checkbox" name="stop"> Also stop LM's agents and web app there</label>
+        <p class="hint">Stops the agents of the projects LM opened there, and LM's web app. LM connects to the computer to do it. Left unticked, agents on that computer keep working.</p>
       </div>
       <p class="error" role="alert" hidden></p>
       <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="danger">Remove Computer</button></div>

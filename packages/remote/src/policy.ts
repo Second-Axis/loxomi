@@ -10,7 +10,7 @@
 // person's apart, and removing one is subscription-remove; usage-signin-remove stays the owner's, on their Mac.
 // Task 874: the questions agents have open for this teammate, about their own jobs, and their answer. The host gives each person
 // only what was put to them, and takes an answer from nobody else.
-export const MEMBER_CHAT_OPS = new Set(["directory", "detail", "events", "send", "queued", "unsend", "answer", "resolve", "message-board",
+export const MEMBER_CHAT_OPS = new Set(["directory", "detail", "events", "send", "queued", "unsend", "send-now", "answer", "resolve", "message-board",
   "task-asks", "task-answer",
   "usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel"]);
 
@@ -71,7 +71,7 @@ export const OWNER_OPS = new Set([
   "approvals", "approval-decide",
   // Sessions and agents.
   "directory", "new", "create", "configure",
-  "events", "detail", "send", "steer", "queued", "unsend", "branch", "merge",
+  "events", "detail", "send", "steer", "queued", "unsend", "send-now", "branch", "merge",
   "answer", "resolve", "stop", "model", "effort", "session-effort", "effort-choice",
   // Task 180: the host machine's CPU and memory for the sidebar footer (read-only, numbers only). A relay or
   // connector released before this refuses it with 403 and the footer hides the numbers.

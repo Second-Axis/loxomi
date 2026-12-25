@@ -1,0 +1,6 @@
+// Days are text such as 2026-03-14, so they compare and sort as they are.
+const DAY = 86_400_000;
+export const today = () => process.env.LEND_TODAY ?? new Date().toISOString().slice(0, 10);
+export const addDays = (day: string, n: number) => new Date(Date.parse(day) + n * DAY).toISOString().slice(0, 10);
+/** How many days `to` is after `from`. */
+export const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / DAY);

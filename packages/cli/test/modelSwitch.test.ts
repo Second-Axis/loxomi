@@ -71,12 +71,12 @@ test("model picker offers short names and supports exact model IDs", () => {
     expect(hintFor(mode, "/model astra-6.3").map((x) => x.value)).toEqual(["/model astra-6.3"]);
     expect(hintFor(mode, "/model").some((x) => x.value === "/model auto" && x.submit)).toBeTrue();
   }
-  // Typing a family name offers each model under its real name; "opus" stays Claude Opus 5.5.
-  expect(modelRows("auto", "OP").map((r) => r.value)).toEqual(["claude-opus-5-6", "opus"]);
-  expect(modelRows("opus", "opus").map((r) => Bun.stripANSI(r.text).replace(/ +/g, " ")))
+  // Typing a family name offers each model under its real name; "opus" alone is the newest.
+  expect(modelRows("auto", "OP").map((r) => r.value)).toEqual(["claude-opus-5-6", "claude-opus-5-5"]);
+  expect(modelRows("claude-opus-5-5", "opus").map((r) => Bun.stripANSI(r.text).replace(/ +/g, " ")))
     .toEqual([" Claude Opus 5.6 claude-opus-5-6", "● Claude Opus 5.5 claude-opus-5-5"]);
   expect(modelChoice("gpt-6.3-astra").arg).toBe("astra-6.3");
-  expect(modelChoice("opus").id).toBe("claude-opus-5-5");
+  expect(modelChoice("opus").id).toBe("claude-opus-5-6");
   expect(() => modelChoice("unknown")).toThrow();
 });
 
@@ -142,9 +142,12 @@ test("a default read at each turn follows the team's re-picked model, and an own
   expect(engine.sessionModel!(ledger, session)).toBe("astra-6.3");
   team = "claude-opus-5-6";
   expect(engine.sessionModel!(ledger, session)).toBe("claude-opus-5-6");
-  engine.sessionModel!(ledger, session, "opus");
+  // A team file with "opus" written by hand means the newest Opus too.
+  team = "opus";
+  expect(engine.sessionModel!(ledger, session)).toBe("claude-opus-5-6");
+  engine.sessionModel!(ledger, session, "claude-opus-5-5");
   team = "astra-6.3";
-  expect(engine.sessionModel!(ledger, session)).toBe("opus");
+  expect(engine.sessionModel!(ledger, session)).toBe("claude-opus-5-5");
   expect(() => switchable(owner.id, () => ({ id: "x" }) as never, () => "no-such-model")).toThrow("Unknown model");
 });
 
@@ -198,7 +201,7 @@ test("attach uses the owner's session route, no model request or default changes
     await server.submit(id, owner, "next").done;
     expect(attempts[1]!.account.provider).toBe("claude");
     expect(attempts[1]!.prompt).toContain("first");
-    expect(await attach.sessionModel(s, "main")).toBe("opus");
+    expect(await attach.sessionModel(s, "main")).toBe("claude-opus-5-6");
   } finally {
     server.stop();
     ledger.close();

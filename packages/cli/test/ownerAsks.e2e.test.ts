@@ -25,6 +25,7 @@ import { googleVerifier } from "../../remote/src/google";
 import { approveOwner, ownerState, requestOwner } from "../../remote/src/owner";
 import { Relay } from "../../remote/src/relay";
 import { CLIENT_ID, DOMAIN, issuer } from "../../remote/test/fixtures";
+import { turnTask } from "./turnTask";
 
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 // The UI modules follow the app's own tsconfig, so load them at runtime.
@@ -95,7 +96,7 @@ async function factory(ask: boolean) {
       return;
     }
     if (name !== "backend-lead") return;
-    const task = wake?.task ?? Number(/queue task (\d+)/.exec(t.instructions)?.[1]);
+    const task = wake?.task ?? turnTask(t);
     const answer = answerIn(t.prompt);
     if (!wake || wake.reason === "assigned") {
       if (ask) await call("factory_ask_owner", { task, ...STEP, request: "step" });
@@ -123,7 +124,7 @@ async function factory(ask: boolean) {
       return new AgentLoop({
         ledger: l, sessionId, broker, agent: { kind: "agent", id: role.name },
         provider: { id: engine.id, authorize: (a: Principal) => engine.authorize(a), run: (r: Parameters<AutoEngine["run"]>[0]) => engine.run(r) },
-        tools: [...role.tools], roleInstructions: role.instructions, turnPolicy: role.turnPolicy,
+        tools: [...role.tools], roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts,
         workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
       });
     },

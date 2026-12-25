@@ -201,6 +201,10 @@ await test("#648 queue listing and removal: own inputs only, metadata for images
   assert.equal(calls.at(-1)?.path, "/session/s/queue?stream=st_2");
   assert.equal((await run("unsend", { requestKey: "pk_a" })).status, 200);
   assert.equal(calls.at(-1)?.path, "/session/s/queue/pk_a");
+  // Task 1494: the sender's yes to a message that waited too long for an account.
+  assert.equal((await run("send-now", { requestKey: "pk_a" })).status, 200);
+  assert.deepEqual([calls.at(-1)?.path, calls.at(-1)?.body], ["/session/s/queue/pk_a/send", {}]);
+  for (const requestKey of [undefined, "", "a/b"]) assert.equal((await run("send-now", { requestKey })).status, 400);
   const gone = await run("unsend", { requestKey: "pk_gone" });
   assert.deepEqual([gone.status, (await gone.json()).code], [404, "not_queued"]);
   for (const requestKey of [undefined, "", "a/b", "x".repeat(129)]) assert.equal((await run("unsend", { requestKey })).status, 400);

@@ -13,9 +13,18 @@ owner can:
   whether you have to do something, and its reply button names the agent that gets your words. The rest is
   closed until you open it. The host writes these messages (`docs/factory-task-queue.md`, What the owner reads);
 - answer an agent's question about a step only the owner can allow, on its Queue card, in the task or in the
-  chat. One answer closes it everywhere (`docs/factory-task-queue.md`, Asks to the owner);
+  chat. One answer closes it everywhere (`docs/factory-task-queue.md`, Asks to a person);
 - see the accounts the Mac lists (Settings › Accounts), with their status and plan usage, and add a Claude
-  account with Sign in with Claude, directly or through the relay.
+  account with Sign in with Claude, directly or through the relay;
+- see and change who is in a project's Factory (Settings › Teammates): capacity, adding a person with a role, the
+  invitation to share, a new sign-in code, roles and removing.
+
+A teammate connects through the relay, with the Google account they joined with on the hosted page or in LM.app; the app
+has no place for the code. They get the team's projects with their own Orchestrator chat, the Queue, the agents' chats and the
+message board. "Needs you" has the questions about their own jobs, and they answer them there or in the chat. When agent work
+calls one of their own MCP servers, they allow or deny it in that agent's chat. All other approvals, new sessions, stopping an
+agent, images and machines are the owner's, so the app doesn't offer them (`LMClient.member`). In Teammates a member sees the
+list, and an admin can also add, change and remove people. Capacity is the owner's.
 
 The app uses only system components: split view, lists, forms, sheets, swipe actions,
 toolbars, SF Symbols and system colors. It has no web views. It supports Dynamic Type, dark mode,
@@ -102,11 +111,21 @@ Machines and routing follow the remote-machines contract (`packages/cli/src/mach
 `docs/REMOTE-MACHINES.md`). If a host or relay does not offer the machine ops yet, the app falls
 back to This Mac and the projects that connection reaches.
 
+## Teammates
+
+A project's Settings › Teammates has the desktop's choices and words (`TeammatesView`). The host decides who may do what. A host
+from before these answers shows "Team Settings Aren't Available".
+
+Adding a person or choosing **New Sign-In Code** opens the invitation: the message the desktop shows, with Share and Copy. The
+host gives a code once, so the app keeps it only in memory (`InviteFlow`), until Done. It isn't stored or logged, and the sheet
+hides it while LM isn't the app in front. A swipe doesn't close the sheet, and folding the phone keeps it. The owner gets the
+invitation ready-made through the relay. For an admin the app builds it from the host's code, as LM.app does.
+
 ## Accounts
 
 Settings › Accounts lists the agent accounts the Mac lists there, by provider: Claude Code setup tokens, Sign in
 with Claude accounts and Codex accounts. Each row shows its name, its status and, for each plan window, the percent
-left and the reset time, in the desktop's words. The figures are the ones the host keeps. The app's team read is
+left and the reset time, in the desktop's words. The figures are the ones the host keeps. The owner's read is
 passive, so opening or refreshing the screen never starts a usage check. The host leaves out a sign-in's email.
 Accounts are deleted on the Mac.
 
@@ -131,57 +150,63 @@ app sent one.
 
 ## Test
 
-Unit tests cover decoding, the timeline, the Queue, approvals, routing, account rows and usage wording,
-sign-in URLs, the composer, images, each piece of Markdown, and Sign in with Claude's state machine and code rule:
+One command runs the unit and UI tests, on simulators of its own:
 
 ```sh
-xcodebuild test -project LM.xcodeproj -scheme LM -destination 'platform=iOS Simulator,name=iPhone 17'
+bun apps/ios/scripts/test.ts                                    # every test: iPhone 17, then the folding tests on an iPhone Duo
+bun apps/ios/scripts/test.ts ChatLinkUITests                    # a class, or one test: ChatLinkUITests/testATaskLinkOpensItsCard
+bun apps/ios/scripts/test.ts unit                               # only the unit tests
+bun apps/ios/scripts/test.ts --device "iPad Pro 11-inch (M5)" --repeat 5 ChatLinkUITests
+bun apps/ios/scripts/test.ts --dark MarkdownUITests
+bun apps/ios/scripts/test.ts --list                             # the groups and their tests; starts nothing
+bun apps/ios/scripts/test.ts --hosts                            # only starts and checks the hosts, without a simulator
 ```
 
-The UI tests run the whole owner flow against an isolated test host. That host runs the real LM
-server, but a scripted engine stands in for the model, so no provider is contacted. Always give it
-a throwaway `HOME`:
+- **Skipped tests.** It names each one with the reason. The run fails when a test fails, doesn't run, or skips itself without a
+  reason in `EXPECTED` in the script. A run of only a part says how many tests it left out.
+- **Hosts.** The UI tests come in groups, and `GROUPS` in the script says what each one needs. Every group gets fresh hosts with
+  a throwaway `HOME`: the real LM server with a scripted engine in place of the model, and the local relay. A test that needs
+  something special gets a group there. Any other new test runs with a plain host and relay.
+- **One simulator.** One run at a time on this Mac. A simulator starts only when no other one runs, the Mac is on power, 40% of
+  the memory is free and the load is under 28. Until then the command waits and says for what. It keeps the Mac awake, and a run
+  in which the Mac slept all the same fails.
+- **The end.** It ends what it started and nothing else, also after Ctrl-C or `kill -9`. Results, logs and screenshots are in
+  `apps/ios/build/tests/<time>`.
+- **Variables.** `TEST_RUNNER_` variables of yours reach the tests. `TEST_RUNNER_LM_OPEN=1` opens a folding iPhone first, for the
+  owner flow, team, message board, names and link tests; every other test closes it first. `TEST_RUNNER_LM_TEXT_SIZE`, such as
+  `UICTContentSizeCategoryAccessibilityL`, sets the text size of `MarkdownUITests`.
+
+What stands in for the real thing (`TestSupport`):
+
+- `test-host.ts`: the host. Its first lines say what the scripted orchestrator answers to, and what its options add.
+- `local-relay.ts`: the relay and connector with the remote package's fake Google issuer (`owner@corp.example.com`). It never
+  contacts Google or the deployed relay.
+- `packages/cli/test/fakeClaudeOAuth.ts`: Claude's sign-in. The app's Debug-only `-LMSigninBrowser <url>` opens the sign-in link
+  through the host's fake code page, so no test ever loads Claude.
+- The invited person: `TeammatesUITests` sends the message the app shows to `POST <relay page>/invited`. There `local-relay.ts` joins
+  as that person with LM.app's own code and then tries the code once more. The answer is `{joined, message, project, again}`.
+- `fault-proxy.ts`: breaks the first two uploads, or passes them on slowly.
+- `test-photos.swift`: the two photos that the image tests pick.
+- An SSH machine: macOS's own `sshd` on this Mac's loopback, for a key made for the run. Its commands run in a throwaway `HOME`
+  where this checkout is installed as LM. LM's own setup of a new machine isn't part of these tests.
+- An older LM: the version before the message board and before LM kept images, out of this repository's history.
+
+`Fold.swift` moves a folding phone's hinge with the simulator's own events, because XCTest can't yet. Screenshots show the screen
+that is on.
+
+By hand, for example to look at a screen in Xcode, start a host and relay yourself, always with a throwaway `HOME`:
 
 ```sh
 H=$(mktemp -d)
-HOME=$H bun apps/ios/TestSupport/test-host.ts --port 4611           # writes $H/lm-test-host-Atlas.json
-HOME=$H bun apps/ios/TestSupport/local-relay.ts                     # optional: local relay + connector, writes $H/lm-local-relay.json
-
-TEST_RUNNER_LM_HOST_URL=http://127.0.0.1:4611 TEST_RUNNER_LM_HOST_TOKEN=<token from the json> \
-TEST_RUNNER_LM_RELAY_PAGE=http://127.0.0.1:4700/ TEST_RUNNER_LM_RELAY_TOKEN=<idToken from the json> \
-TEST_RUNNER_LM_SHOTS=/tmp/lm-shots \
-xcodebuild test -project LM.xcodeproj -scheme LMUITests -destination 'platform=iOS Simulator,name=iPhone 17'
+HOME=$H bun apps/ios/TestSupport/test-host.ts --port 4611           # writes $H/lm-test-host-Atlas.json, with the owner token
+HOME=$H bun apps/ios/TestSupport/local-relay.ts                     # optional; writes $H/lm-local-relay.json, with the ID token
 ```
 
-`testATaskSaysWhatTheOwnerHasToDo` opens a task of each kind and follows a reply to its answer. Start the test host with
-`--tickets` and set `TEST_RUNNER_LM_TICKETS=1`. For dark mode run `xcrun simctl ui <simulator> appearance dark` first.
-`MarkdownUITests` checks what agents write in the chat, the Queue and approvals.
-`ChatLinkUITests` checks links to chats and tasks. Start the test host with `--workers 14` and send its orchestrator "Hand out
-the jobs" once. The tests also need `TEST_RUNNER_LM_CHAT_NAME`, `TEST_RUNNER_LM_CHAT_ID` and `TEST_RUNNER_LM_TASK`: the name and
-the agentId of the worker on "Plan the launch event", and the number of that task. `TEST_RUNNER_LM_NEEDS_LINK=1` says that a task
-needs the owner with a note that links that chat. `WorkerNamesUITests` checks workers' names on the same host.
-`MessageBoardUITests` checks the message board on the same host, after "Fill the board" as well. `TEST_RUNNER_LM_THROUGH_RELAY=1`
-runs it through the local relay. `TEST_RUNNER_LM_OLD_HOST_URL` and `TEST_RUNNER_LM_OLD_HOST_TOKEN` point to a test host from
-before the board, such as the one of commit 0281398.
-The accounts UI tests (`AccountsUITests`) read the test host's stub accounts. The sign-in UI tests (`SigninUITests`) also need `TEST_RUNNER_LM_SIGNIN_PAGE=<signinPage from the json>`. The
-test host runs LM's own Claude sign-in against a fake OAuth endpoint (`packages/cli/test/fakeClaudeOAuth.ts`),
-and the app's Debug-only `-LMSigninBrowser <url>` opens the sign-in link through the host's fake code page, so
-no test ever loads Claude. Each run signs in under fixed names, so give each run a fresh test host.
+Debug builds accept launch arguments for this: `-LMReset YES`, `-LMDirectURL <url> -LMDirectToken <token>`,
+`-LMRemotePage <url> -LMRemoteIDToken <jwt>` and `-LMSigninBrowser <url>`. An `xcodebuild test` of your own needs
+`-collect-test-diagnostics never`. Without it, xcodebuild collects diagnostics from the simulator after a failed test. That ran
+into its 10-minute limit and collected nothing: 611 seconds for one failed test instead of 65.
 
-The image UI tests (`ImagesUITests`) pick two photos in the system's photo picker, so put them in the simulator's
-library first. The test host writes the images its agent gets to `$H/agent-images`:
-
-```sh
-swift apps/ios/TestSupport/test-photos.swift <folder>
-xcrun simctl addmedia <simulator> <folder>/photo.heic <folder>/screenshot.png
-```
-
-- `TEST_RUNNER_LM_FAULT_URL`: the address of `TestSupport/fault-proxy.ts`, which breaks the first two uploads.
-- `TEST_RUNNER_LM_OLD_HOST=1`: the host is from before LM kept images.
-- `TEST_RUNNER_LM_DESKTOP_TEXT`: the text of a message with an image that you sent from LM's page.
-- `local-relay.ts --relay-from <checkout>` runs the relay of another version of LM.
-
-The local relay uses the remote package's fake Google issuer (`owner@corp.example.com`) and never
-contacts Google or the deployed relay. Debug builds also accept launch arguments for manual checks:
-`-LMReset YES`, `-LMDirectURL <url> -LMDirectToken <token>`, and
-`-LMRemotePage <url> -LMRemoteIDToken <jwt>`, and `-LMSigninBrowser <url>`.
+Two more traps by hand. The iOS 27.1 simulator has only the folding iPhone, so every other device needs iOS 27.0; the command
+picks that itself. And a build with `CODE_SIGNING_ALLOWED=NO` has no Keychain, so every test that connects directly fails at
+its first step. `CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=` works without an account.

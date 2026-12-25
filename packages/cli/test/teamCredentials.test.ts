@@ -490,7 +490,7 @@ test("selection is holder-only and follows the initiator: members and their agen
     expect(await names(agent, outsider)).toMatch(/^refused: .* not an active member/);
     expect(await names(outsider)).toMatch(/^refused: .* not an active member/);
     // Members run only on team capacity, and only on their own subscription.
-    expect(await names(kabir)).toMatch(capacity === "team" ? /^refused: kabir has no connected subscription/ : /^refused: Member capacity is off/);
+    expect(await names(kabir)).toMatch(capacity === "team" ? /^refused: You have no account connected here/ : /^refused: Member capacity is off/);
     expect(await names(riya)).toEqual(capacity === "team" ? riyaSubs : expect.stringMatching(/^refused: Member capacity is off/));
     // A person's own turn cannot name someone else as payer.
     expect(await names(riya, owner)).toMatch(/^refused: A person's turn cannot be billed/);
@@ -585,7 +585,7 @@ test("AutoEngine admits verified members and runs them only on their own subscri
       instructions: [], tools: [], call: async () => "", steering: () => [] });
   };
   // No subscription of their own: fail closed, even though the owner has an account and a legacy key exists.
-  await expect(ask(kabir)).rejects.toThrow("kabir has no connected subscription available");
+  await expect(ask(kabir)).rejects.toThrow("You have no account connected here");
   expect(used).toEqual([]);
   await connect(store, login, kabir, "kabir@example.test");
   await ask(kabir);

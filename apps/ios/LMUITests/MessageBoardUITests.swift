@@ -8,7 +8,7 @@ final class MessageBoardUITests: LMUITestCase {
     private func openBoard() throws {
         try openProject()
         let row = any("messageBoardRow")
-        XCTAssert(reach(row), "the project's list has the board")
+        XCTAssert(reach(row, inList: true), "the project's list has the board")
         row.tap()
         XCTAssert(title("Message board"))
         XCTAssert(app.staticTexts["Agents talk to each other here. Nothing on this page needs you."].waitForExistence(timeout: 10))
@@ -30,10 +30,10 @@ final class MessageBoardUITests: LMUITestCase {
     private func bring(_ e: XCUIElement) -> Bool {
         var down = true, last: Data?
         for _ in 0..<40 {
-            let now = app.screenshot().pngRepresentation, atEnd = now == last
+            let now = screen().pngRepresentation, atEnd = now == last
             last = now
             if e.waitForExistence(timeout: 0.5) {
-                let frame = e.frame, height = app.frame.height
+                let frame = e.frame, height = window.frame.height
                 let low = frame.maxY > height * 0.8
                 if frame.minY > height * 0.2, !low || atEnd, e.isHittable { return true }
                 down = low
@@ -82,19 +82,18 @@ final class MessageBoardUITests: LMUITestCase {
         XCTAssert(bring(words))
         settle()
         shot("83-thread-end")
+        XCTAssert(app.navigationBars.staticTexts.matching(NSPredicate(format: "label CONTAINS 'fail together'")).firstMatch.isHittable, "the bar says which post this is")
         let author = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'author-' AND label == 'CI Lead'")).allElementsBoundByIndex.last { $0.isHittable }
         let before = words.frame
         try XCTUnwrap(author, "the author's name is a button").tap()
         XCTAssert(title("CI Lead"), "one tap opens the author's chat")
         settle()
         shot("84-author-chat")
-        goBack()
+        back()
         XCTAssert(words.waitForExistence(timeout: 10) && words.isHittable, "Back shows the same comment")
         settle()
         shot("85-back")
-        // Closed, an iPhone Duo hides its bar while one scrolls and shows it again on Back. The page moves by its height.
-        let moved = words.frame.minY - before.minY, bar = XCUIScreen.screens.count > 1 ? app.navigationBars.firstMatch.frame.height : 0
-        XCTAssert(abs(moved) <= 12 || bar > 0 && abs(moved - bar) <= 12, "in the same place: moved by \(moved), bar \(bar)")
+        XCTAssertEqual(words.frame.minY, before.minY, accuracy: 12, "in the same place")
     }
 
     func testAMentionOpensTheChatAndALongCommentOpensInPlace() throws {
@@ -125,8 +124,8 @@ final class MessageBoardUITests: LMUITestCase {
 
     /// On one line, and clear of the bars.
     private func inReach(_ link: XCUIElement) -> Bool {
-        let frame = link.frame, height = app.frame.height
-        return frame.minY > height * 0.2 && frame.maxY < height * 0.85 && frame.width < app.frame.width * 0.6 && link.isHittable
+        let frame = link.frame, height = window.frame.height
+        return frame.minY > height * 0.2 && frame.maxY < height * 0.85 && frame.width < window.frame.width * (columns ? 0.35 : 0.6) && link.isHittable
     }
 
     /// Opens a mentioned agent's chat, and goes back.
@@ -136,12 +135,7 @@ final class MessageBoardUITests: LMUITestCase {
         link.tap()
         XCTAssert(title(name), "the mention opens \(name)'s chat")
         settle()
-        goBack()
-    }
-
-    /// Beside another column, the open screen is the one on the right.
-    private func goBack() {
-        app.buttons.matching(identifier: "BackButton").allElementsBoundByIndex.max { $0.frame.minX < $1.frame.minX }?.tap()
+        back()
     }
 
     @MainActor func testANewPostAppears() async throws {
@@ -151,6 +145,49 @@ final class MessageBoardUITests: LMUITestCase {
         XCTAssert(post(words).waitForExistence(timeout: 20), "it comes in while the page is open")
         settle()
         shot("89-new-post")
+    }
+
+    /// A long comment is open and the reader is just below it when the phone opens, turns and closes.
+    func testFoldingKeepsThePlaceInAPost() throws {
+        try skipUnlessClosed()
+        try openLongThread()
+        let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show More of '")).firstMatch
+        let less = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show Less of '")).firstMatch
+        XCTAssert(bring(more))
+        more.tap()
+        XCTAssert(less.waitForExistence(timeout: 5))
+        let words = containing("Yes, the same rule for the browser")
+        XCTAssert(bring(words))
+        try staysInPlace(words, "post", within: 12) { pose in
+            XCTAssert(less.exists, "\(pose): the long comment above it stays open")
+            XCTAssert(app.navigationBars.staticTexts.matching(NSPredicate(format: "label CONTAINS 'fail together'")).firstMatch.isHittable, "\(pose): the bar says which post this is")
+        }
+    }
+
+    func testFoldingKeepsThePlaceInTheList() throws {
+        try skipUnlessClosed()
+        try openBoard()
+        let row = post("Release check 12")
+        XCTAssert(bring(row))
+        try staysInPlace(row, "board", within: 12)
+    }
+
+    /// In view whichever way the phone is held, and where it was when the phone is closed again. An element under the title
+    /// bar still counts as hittable, so its position decides.
+    private func staysInPlace(_ e: XCUIElement, _ name: String, within points: CGFloat, _ check: (String) -> Void = { _ in }) throws {
+        var start: CGFloat = 0
+        try everyPose(name) { pose in
+            XCTAssert(e.waitForExistence(timeout: 5) && e.isHittable, "\(pose): it is still on screen")
+            let top = e.frame.minY
+            XCTAssertGreaterThan(top, window.frame.height * 0.125, "\(pose): the title bar doesn't cover it")
+            if pose == "closed" { start = top }
+            if pose == "closed-again" { XCTAssertEqual(top, start, accuracy: points, "\(pose): it is where it was") }
+            check(pose)
+        }
+    }
+
+    private func skipUnlessClosed() throws {
+        guard folds, env["LM_OPEN"] == nil else { throw XCTSkip("Needs a folding iPhone that starts closed.") }
     }
 
     /// TEST_RUNNER_LM_OLD_HOST_URL and _TOKEN: an LM test host from before the board.

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { ApprovalQueue, pickApproval, approvalFrame, approvalKey, newChoice } from "../src/approval";
 import { composer, adjacent, pasteText, readLineRaw } from "../src/lineEditor";
 import { busyAfter, TurnActivity } from "../src/status";
@@ -6,6 +6,9 @@ import { safeText, width } from "../src/ui";
 import * as attach from "../src/attach";
 import { footer, meter, roster, accountList, help } from "../src/dashboard";
 import { hintFor } from "../src/commands";
+
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 
 const actor = { id: "owner", kind: "user" };
 const call = (command: string, callId = "a") => ({

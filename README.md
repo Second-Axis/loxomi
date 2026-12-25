@@ -30,7 +30,7 @@ Do this only for a copy you downloaded from this repository's releases page. An 
 
 ### Update the app
 
-Quit LM, download the new `.dmg` and drag **LM** to **Applications** again. Your projects, agents, conversations and accounts are in `~/.loxomi`, and they stay. When you open the new version, it moves each idle project to the new LM by itself. A project whose agents are busy keeps running and shows **Restart Host** in the Projects list.
+Quit LM, download the new `.dmg` and drag **LM** to **Applications** again. Your projects, agents, conversations and accounts are in `~/.loxomi`, and they stay. When you open the new version, it moves each idle project to the new LM by itself. A project whose agents are busy keeps running and shows **Restart Agents** in the Projects list.
 
 If you chose an LM folder in the app's Settings, as version 0.1.0 required, the app keeps using it. To switch, choose **LM › Settings… › Use the Built-in LM**.
 
@@ -65,7 +65,7 @@ After the first build, `bun scripts/build.ts --package` in `apps/desktop` is eno
 
 ## First run
 
-1. **Open a project.** Click **Open Folder…** and choose your project's folder. LM starts the project's host and opens it in its own window.
+1. **Open a project.** Click **Open Folder…** and choose your project's folder. LM opens it in its own window, and the project's agents work in that folder.
 
    ![The Projects list in LM's home window, with the acme-web project open](docs/images/open-project.png)
 
@@ -73,7 +73,7 @@ After the first build, `bun scripts/build.ts --package` in `apps/desktop` is eno
 3. **Let the setup agent start.** A new team has an orchestrator and a setup agent. Within about 10 seconds of your first account, the setup agent starts to study the project and your past Claude Code and Codex sessions in it, then creates the agents the project needs.
 4. **Ask for something.** Select **orchestrator** and type a request, such as "Find out why the tests fail and fix it."
 
-Quitting the app leaves the agents running. To stop a project's agents, choose **Stop Host** in the Projects list.
+Agents keep working after you quit the app. LM says so the first time you quit while one works. To stop a project's agents, choose **Stop Agents** in the Projects list.
 
 ## A short tour
 
@@ -245,7 +245,7 @@ lm agents stop
 
 **Standing agents and monitors.** The setup agent creates long-lived agents only for responsibilities that last, such as a recurring check or an area of the code that keeps coming back. A monitor wakes an agent on a schedule, from every minute to every 30 days. Any agent may set its own, once or repeating, and start something by itself. A task that an agent started says so on the Queue. Settings › Monitors lists every wake-up, and you can pause or remove each one. Monitors take effect on the running host within seconds and need no restart. Every two weeks the setup agent reviews the team. See [the Factory](docs/factory.md), [monitors](docs/monitors.md) and [the team template](templates/software-factory/README.md).
 
-**Approvals and policy.** Agents run Claude Code in its auto mode and Codex with your Codex sandbox and approval settings, so routine work inside a task runs without prompts. When either CLI needs a decision, LM sends it to you as an approval request, and you approve or deny that one action. A force push to `main` always asks. An agent's `kill`, `pkill` and `killall` stop only what its own job started, not LM or your other programs. Role limits apply on top: a review-only agent cannot edit files. LM's own shell tool runs in the macOS sandbox with a temporary home and no access to your credentials. `lm config show` prints the approval settings a new host loads. See [permissions](docs/LOXOMI.md#permissions-and-existing-roles).
+**Approvals and policy.** Agents run Claude Code in its auto mode and Codex with your Codex sandbox and approval settings, so routine work inside a task runs without prompts. When either CLI asks for a decision, LM sends it to you as an approval request, and you approve or deny that one action. Claude Code's auto mode also has a safety check of its own that stops a call without asking. An approval in LM doesn't lift that check. If an agent asks you about such a call, the card says so and what lets it run: your own message in that agent's chat that names the call, or running it yourself. A force push to `main` always asks. An agent's `kill`, `pkill` and `killall` stop only what its own job started, not LM or your other programs. Role limits apply on top: a review-only agent cannot edit files. LM's own shell tool runs in the macOS sandbox with a temporary home and no access to your credentials. `lm config show` prints the approval settings a new host loads. See [permissions](docs/LOXOMI.md#permissions-and-existing-roles).
 
 **Memory and project rules.** Agents save and search memory across sessions. Personal memory lives in `~/.loxomi/memory.db`, and `lm memory list` shows it. Every agent follows the project's `AGENTS.md` and `CLAUDE.md`, whichever CLI it runs on. Skills are folders with a `SKILL.md`: personal ones in `~/.loxomi/skills/`, project ones in `.secondaxis/skills/`.
 
@@ -344,7 +344,7 @@ Run these from the project folder.
 | `lm agents reset --all` | Back up and reset this workspace's agents |
 | `lm` | A single-agent chat in this folder, without the team |
 
-`lm --help` lists the commands, and `lm agents --help` covers agent management.
+`lm --help` lists the commands, `lm --version` prints the installed version, and `lm agents --help` covers agent management.
 
 ### Troubleshooting
 

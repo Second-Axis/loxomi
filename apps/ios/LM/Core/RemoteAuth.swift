@@ -11,19 +11,27 @@ struct HostedConfig: Codable, Hashable, Sendable {
     var domain: String
     var origin: String
 
-    static func parse(configJS: String, page: URL) throws -> HostedConfig {
+    private static let unconfigured = LMError(status: 0, code: "unconfigured", message: "That page isn't a configured LM remote-access page.")
+
+    /// The values in config.js.
+    private static func values(_ configJS: String) throws -> JSONValue {
         guard let start = configJS.range(of: "Object.freeze("),
-              let end = configJS.range(of: ")", options: .backwards, range: start.upperBound..<configJS.endIndex) else {
-            throw LMError(status: 0, code: "unconfigured", message: "That page isn't a configured LM remote-access page.")
-        }
-        let body = String(configJS[start.upperBound..<end.lowerBound])
-        guard let json = try? JSONValue.decode(Data(body.utf8)),
-              let relayText = json["relayUrl"]?.string, let relay = URL(string: relayText),
-              let clientID = json["clientId"]?.string, let domain = json["domain"]?.string else {
-            throw LMError(status: 0, code: "unconfigured", message: "That page isn't a configured LM remote-access page.")
-        }
+              let end = configJS.range(of: ")", options: .backwards, range: start.upperBound..<configJS.endIndex),
+              let json = try? JSONValue.decode(Data(configJS[start.upperBound..<end.lowerBound].utf8)) else { throw unconfigured }
+        return json
+    }
+
+    static func parse(configJS: String, page: URL) throws -> HostedConfig {
+        let json = try values(configJS)
+        guard let relayText = json["relayUrl"]?.string, let relay = URL(string: relayText),
+              let clientID = json["clientId"]?.string, let domain = json["domain"]?.string else { throw unconfigured }
         guard let origin = Self.origin(of: page) else { throw LMError(status: 0, code: "invalid", message: "Enter the page's full address.") }
         return HostedConfig(page: page, relay: relay, webClientID: clientID, domain: domain, origin: origin)
+    }
+
+    /// The team's address in a code for LM.app, or nil when this page has no Google sign-in for LM.app.
+    static func joinPage(configJS: String, origin: String) throws -> String? {
+        try values(configJS)["nativeClientId"]?.string.flatMap { $0.isEmpty ? nil : origin }
     }
 
     static func origin(of url: URL) -> String? {
@@ -33,7 +41,11 @@ struct HostedConfig: Codable, Hashable, Sendable {
     }
 
     /// Reads config.js beside the hosted page.
-    static func load(page: URL) async throws -> HostedConfig {
+    static func load(page: URL) async throws -> HostedConfig { try parse(configJS: try await script(page: page), page: page) }
+
+    func joinPage() async throws -> String? { try Self.joinPage(configJS: try await Self.script(page: page), origin: origin) }
+
+    private static func script(page: URL) async throws -> String {
         var dir = page
         if !page.path.hasSuffix("/") && !page.path.isEmpty { dir = page.deletingLastPathComponent() }
         let url = dir.appendingPathComponent("config.js")
@@ -41,10 +53,8 @@ struct HostedConfig: Codable, Hashable, Sendable {
         r.cachePolicy = .reloadIgnoringLocalCacheData
         let data: Data, response: URLResponse
         do { (data, response) = try await HTTP.session.data(for: r) } catch { throw LMError.offline }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw LMError(status: 0, code: "unconfigured", message: "That page isn't a configured LM remote-access page.")
-        }
-        return try parse(configJS: String(decoding: data, as: UTF8.self), page: page)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw unconfigured }
+        return String(decoding: data, as: UTF8.self)
     }
 }
 

@@ -207,7 +207,7 @@ export function SubscriptionRow({ item, pending, mutate, owner }: {
 // The op that deletes this account. A teammate's Claude sign-in is one of their subscriptions, and on the hosted page any
 // person's own sign-in is removed that way: account-remove works on the Mac only. The owner's Claude sign-ins have their own op.
 const removeOp = (a: Account) => personal(a) && (isHeldSignin(a) || hostedTransport) ? "subscription-remove"
-  : isUsageSignin(a) || isHeldSignin(a) ? "usage-signin-remove" : "account-remove";
+  : isHeldSignin(a) ? "usage-signin-remove" : "account-remove";
 // One account in Teammates (each person's accounts). Usage is per window and never summed; pool is about its holder's jobs.
 export function AccountRow({ item, view, pending, mutate, now = Date.now() }: {
   item: Account; view: Team; pending: string | null; mutate: SectionProps["mutate"]; now?: number;
@@ -298,7 +298,7 @@ export function AccountDetails({ a, now }: { a: Account; now: number }) {
   const rows: [string, string][] = [
     ["Source", accountSource(a)],
     ...(a.source === "env" ? [] : [[run ? "Last reported" : "Last checked", a.checkedAt !== null ? ago(a.checkedAt, now) : "Never"] as [string, string]]),
-    ...(a.lastCheck ? [["Latest check", lastCheckText(a.lastCheck, now, isUsageSignin(a))] as [string, string]] : []),
+    ...(a.lastCheck ? [["Latest check", lastCheckText(a.lastCheck, now)] as [string, string]] : []),
     ["Jobs", poolText(a)],
     ...(keep ? [["Managed", keep] as [string, string]] : []),
     ...(a.env ? [["Found", envBadge(a)] as [string, string]] : []),
@@ -353,8 +353,6 @@ function AccountUses({ a, view, project, now }: { a: Account; view: Team; projec
   </div>;
 }
 
-// #2442: a Claude sign-in the owner added on this Mac only to read plan usage.
-export const isUsageSignin = (a: Account) => a.source === "usage-signin";
 // Task 38: a Claude sign-in LM keeps on the Mac (Sign in with Claude). Agents use it. Sign in again keeps its id.
 export const isHeldSignin = (a: Account) => a.source === "claude-signin";
 // Task 343 (owner): every account can be deleted here, where the host says this viewer may (canDelete). It says so on the
@@ -434,7 +432,7 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
   stalled?: boolean; restart?: () => void; opened?: number | null;
   // Task 38: opens Sign in with Claude for this held sign-in. Absent where the viewer can't sign in.
   signInAgain?: (a: Account) => void;
-  // #2442: a usage sign-in that just finished takes focus once, when its row first shows.
+  // A sign-in that just finished takes focus once, when its row first shows.
   focus?: boolean; onFocused?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -442,11 +440,9 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
   const more = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const self = useRef<HTMLLIElement>(null);
-  const signin = isUsageSignin(a), held = isHeldSignin(a), shareable = a.mine && a.canShare !== undefined;
+  const held = isHeldSignin(a), shareable = a.mine && a.canShare !== undefined;
   // Only the holder signs in again: nobody else can start a teammate's sign-in (task 453).
   const again = held && a.mine && signInAgain ? () => signInAgain(a) : undefined;
-  // A usage sign-in this Mac can't read (#2442 r27) never offers Refresh, whatever else the row says.
-  const refreshable = a.canRefresh && !(signin && a.usage === "unsupported");
   useEffect(() => { if (focus && self.current) { self.current.focus(); onFocused?.(); } }, [focus]);
   const u = usageView(a, now, { busy: pending === a.id, stalled, opened });
   const busy = pending !== null || u.checking;
@@ -476,7 +472,7 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
     if (refocus.current !== "settled") return;
     refocus.current = null;
     const doc = more.current?.ownerDocument;
-    if (!refreshable && doc && (doc.activeElement === null || doc.activeElement === doc.body)) more.current?.focus();
+    if (!a.canRefresh && doc && (doc.activeElement === null || doc.activeElement === doc.body)) more.current?.focus();
   }, [view]);
   // Inline Check now / Retry go away when data arrives, so focus moves to the row's lasting Refresh first.
   const inline = () => { refreshButton.current?.focus(); check(); };
@@ -484,13 +480,12 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
     {u.action === "check" ? "Check now" : "Retry"}<span className="sr-only"> for {a.label}</span></Button>;
   return <Collapsible asChild open={open} onOpenChange={setOpen}>
     <li ref={self} aria-labelledby={name} aria-busy={u.checking || undefined} data-stale={u.stale || undefined}
-      {...(signin ? { tabIndex: -1, "data-usage-signin": "" } : held ? { tabIndex: -1, "data-claude-signin": "" } : {})}
+      {...(held ? { tabIndex: -1, "data-claude-signin": "" } : {})}
       className="col-span-full grid grid-cols-subgrid gap-y-2 py-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
       <div className="col-span-full flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span id={name} title={a.label} className="min-w-0 max-w-full truncate text-sm font-medium">{a.label}</span>
-            {signin && <Badge variant="outline">Usage only</Badge>}
             <Status a={a}/>
             {again && a.reason === "sign_in_again" && <Button variant="link" size="xs" className="h-auto px-0" disabled={pending !== null}
               onClick={again}>Sign in again<span className="sr-only"> to {a.label}</span></Button>}
@@ -498,14 +493,14 @@ export function AccountItem({ a, view, pending, mutate, now, focusGroup, stalled
             {u.windows.length > 0 && action}
           </div>
           {holder && <div className="truncate text-xs text-muted-foreground">{holder}{a.shared ? " · " + SHARED : ""}</div>}
-          {(signin || held) && a.account && <div className="truncate text-xs text-muted-foreground" data-signed-in="">
+          {held && a.account && <div className="truncate text-xs text-muted-foreground" data-signed-in="">
             {[a.account.email, a.account.plan].filter(Boolean).join(" · ")}</div>}
           {u.statement && <p className="text-xs text-muted-foreground" data-statement="">{u.statement}</p>}
           {failure && <p role="alert" className="mt-1 flex items-start gap-1 text-xs text-destructive" data-failure="">
             <Icon name="warning" className="mt-px size-3.5 shrink-0"/><span>{failure}</span></p>}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {refreshable ? <Button ref={refreshButton} variant="ghost" size="icon-sm" aria-label={"Check usage for " + a.label} title="Check usage"
+          {a.canRefresh ? <Button ref={refreshButton} variant="ghost" size="icon-sm" aria-label={"Check usage for " + a.label} title="Check usage"
             aria-disabled={busy || undefined} className="aria-disabled:opacity-50" onClick={check}><Icon name="retry"/></Button>
             : <span aria-hidden="true" className="size-7"/>}
           <RowMenu a={a} open={open} setOpen={setOpen} details={details} more={more} pending={pending} mutate={mutate}
@@ -624,31 +619,6 @@ export function NotUsedRow({ item, now, pending, mutate, focusGroup }: {
 // Claude rows replace it. The host marks it not_used_by_agents and never routes jobs to it.
 export const isSignIn = (a: Account) => a.source === "claude-code-login";
 
-// #2442: Claude sign-ins the owner added on this Mac only to read plan usage. Owner only, on the Mac: its own card after
-// the Claude Code accounts, apart from agent accounts. Task 38: new Claude sign-ins come from Sign in with Claude
-// (agent accounts), so this card only lists the usage sign-ins added before, each with Refresh, Details and Delete.
-function UsageSigninGroup({ rows, row }: { rows: Account[]; row: Omit<Parameters<typeof AccountItem>[0], "a" | "focusGroup"> }) {
-  const header = useRef<HTMLHeadingElement>(null);
-  const focusGroup = useGroupFocus(header);
-  return <section aria-labelledby="accounts-usage-signins" data-usage-signins="">
-    <Card size="sm" className="gap-0 py-0">
-      <CardHeader className="border-b pt-3">
-        <CardTitle>
-          <h2 ref={header} id="accounts-usage-signins" tabIndex={-1} className={GROUP_HEADING}>
-            Claude usage sign-ins<Badge variant="secondary" className="tabular-nums">{rows.length}<span className="sr-only">{rows.length === 1 ? " sign-in" : " sign-ins"}</span></Badge>
-          </h2>
-        </CardTitle>
-        <CardDescription className="text-xs">Claude sign-ins you added on this Mac to see a plan's usage. Agents never use them. Only you can see them. To give agents a Claude account, use Sign in with Claude.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <ul aria-labelledby="accounts-usage-signins" className={GROUP_GRID + " divide-y"}>
-          {rows.map(a => <AccountItem key={a.id} a={a} {...row} focusGroup={focusGroup}/>)}
-        </ul>
-      </CardContent>
-    </Card>
-  </section>;
-}
-
 // Focus for a group that shows only while it has rows, and goes with its last one: the group, else the first group's
 // heading. The dialog can finish closing before the row goes (the group has focus and passes it on) or after (it is gone).
 function useGroupFocus(ref: RefObject<HTMLElement | null>) {
@@ -712,9 +682,8 @@ function useCheckingLoop(view: Team, refresh: () => void) {
 export const REOPEN_MS = 5 * 60_000;
 const hostedTransport = (transport as { hosted?: unknown }).hosted === true;
 const tabVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
-// Agent accounts and the owner's usage sign-ins (#2442), whose canRefresh is their live: a signed-in one gets its open.
 // Claude Code's own sign-in isn't listed (task 171), so its checks never drive the loop.
-const rowsOf = (view: Team) => [...(view.accounts ?? []).filter(a => !isSignIn(a)), ...(view.usageSignins ?? [])];
+const rowsOf = (view: Team) => (view.accounts ?? []).filter(a => !isSignIn(a));
 const checkable = (view: Team) => rowsOf(view).filter(a => a.state === "connected" && a.canRefresh && a.live !== false).map(a => a.id);
 export function useAccountsOpen(project: string, factory: string, view: Team, refresh: () => void) {
   const [opened, setOpened] = useState<number | null>(null);
@@ -834,25 +803,17 @@ export default function Accounts({ view, factory, pending, mutate, refresh, proj
   }
 
   const listed = view.accounts.filter(a => !isSignIn(a));
-  // #2442: owner only, on the Mac. Task 38: Sign in with Claude replaced Add here, so the group lists the usage sign-ins
-  // added before and is hidden when there are none.
-  const usage = view.viewer.role === "owner" && !hostedTransport ? view.usageSignins ?? [] : [];
-  const usageGroup = usage.length > 0;
   const hidden = view.viewer.role === "owner" ? listed.filter(notUsed) : [];
   const accounts = listed.filter(a => !notUsed(a));
-  const row = { view, pending, mutate, now: at, stalled, restart, opened };
   const providers = [...providerOrder, ...new Set(accounts.map(a => a.provider).filter(p => !providerOrder.includes(p)))];
   return <div className="settingsPanel @container">
     {done}
     {!listed.length && <p role="status" className="text-sm text-muted-foreground">No accounts are connected yet.</p>}
-    {providers.map(p => <Fragment key={p}>
-      <ProviderGroup provider={p} rows={accounts.filter(a => a.provider === p)} view={view} project={project}
-        action={p === "claude" ? claudeAction : p === "codex" ? connect : null}
-        pending={pending} mutate={mutate} now={at} stalled={stalled} restart={restart} opened={opened}
-        {...(p === "claude" && signInAgain ? { signInAgain } : {})}
-        {...(p === "claude" ? { focusId, onFocused: () => setFocusId(null) } : {})}/>
-      {p === "claude" && usageGroup && <UsageSigninGroup rows={usage} row={row}/>}
-    </Fragment>)}
+    {providers.map(p => <ProviderGroup key={p} provider={p} rows={accounts.filter(a => a.provider === p)} view={view} project={project}
+      action={p === "claude" ? claudeAction : p === "codex" ? connect : null}
+      pending={pending} mutate={mutate} now={at} stalled={stalled} restart={restart} opened={opened}
+      {...(p === "claude" && signInAgain ? { signInAgain } : {})}
+      {...(p === "claude" ? { focusId, onFocused: () => setFocusId(null) } : {})}/>)}
     {hidden.length > 0 && <NotUsedSection items={hidden} now={at} pending={pending} mutate={mutate}/>}
     {guidance}
     {dialog}

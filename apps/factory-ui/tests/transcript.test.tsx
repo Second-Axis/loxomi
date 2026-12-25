@@ -5,7 +5,7 @@
 // is checkable; a call's intent is user-facing words (the line may show them), its input is TRACE.
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
-import Timeline, { Failure } from "../app/timeline";
+import Timeline, { Failure, Stopped } from "../app/timeline";
 import Conversation from "../app/conversation";
 import { UIProvider } from "../app/ui";
 import { streamActivity } from "../lib/activity";
@@ -31,7 +31,7 @@ const call = (id: string, day?: number, intent = "Checking the build logs") =>
 const result = (id: string, extra: object = {}) => ev("tool.result", { callId:id, output:"TRACE-out", ...extra });
 const thinking = (day?: number) => ev("message.thinking", null, { day });
 
-type Kept = ["user" | "agent", string] | ["failure", string];
+type Kept = ["user" | "agent", string] | ["failure" | "stopped", string];
 type Fixture = { name: string; delivery: Entry[]; reload?: Entry[]; kept: Kept[] };
 
 const fixtures: Fixture[] = [];
@@ -68,6 +68,17 @@ const fixtures: Fixture[] = [];
     ev("turn.completed", { reason:"failed" })];
   fixtures.push({ name:"failed turns, current and older hosts", delivery,
     kept:[["user", "Summarize the release"], ["failure", error], ["user", "Try once more"], ["failure", ""]] });
+}
+{ // Task 1445: a request that was stopped says so, after whatever the agent had said, and before anything it said.
+  const stop = () => ev("turn.completed", { stopReason:"aborted", toolRounds:2, requestedBy:human });
+  const delivery = [say("How are the open tasks?"), thinking(), reply("Checking every open task now. This takes a minute or so."),
+    call("c1"), stop(), say("Only the first one"), stop(), say("Never mind"), reply("All right."), end()];
+  fixtures.push({ name:"stopped turns", delivery, kept:[["user", "How are the open tasks?"],
+    ["agent", "Checking every open task now. This takes a minute or so."], ["stopped", "Stopped"],
+    ["user", "Only the first one"], ["stopped", "Stopped"], ["user", "Never mind"], ["agent", "All right."]] });
+  // A turn that no message here started, such as a scheduled check that LM's shutdown cut off: its report isn't a stopped answer.
+  fixtures.push({ name:"a stopped turn that nobody here asked for", delivery:[say("Tell me when it is done"), reply("I will."), end(),
+    reply("Done: the page is live."), stop()], kept:[["user", "Tell me when it is done"], ["agent", "I will."], ["agent", "Done: the page is live."]] });
 }
 { // A question asked and answered (and another cancelled).
   // The host's payloads: question.asked/answered/cancelled carry { id } (server.ts).
@@ -114,6 +125,8 @@ function sequence(html: string): Kept[] {
     if (chunk.includes('data-slot="alert"')) {
       return ["failure", unescape(/data-slot="alert-description"[^>]*>([\s\S]*?)<\/div>/.exec(chunk)?.[1] ?? "")] as Kept;
     }
+    const stopped = /<p class="[^"]*text-muted-foreground"><svg[^>]*aria-hidden="true"[\s\S]*?<\/svg>([^<]*)<\/p>/.exec(chunk);
+    if (stopped) return ["stopped", stopped[1]!.trim()] as Kept;
     const user = /<article class="human"/.test(chunk);
     const text = user ? /class="plain[^"]*">([\s\S]*?)<\/div>/.exec(chunk)?.[1] : /class="markdown[^"]*">([\s\S]*?)<\/div>/.exec(chunk)?.[1];
     return [user ? "user" : "agent", unescape((text ?? "").replace(/<[^>]+>/g, "").trim())] as Kept;
@@ -257,6 +270,46 @@ test("a failed turn renders as a shadcn Alert: short title, its own words wrappe
   assert.doesNotMatch(legacy, /data-slot="alert-description"/);
 });
 
+test("no account could run it: the reason in the reader's own time, and a button that leads to Settings › Accounts (task 1494)", () => {
+  const at = Date.parse("2026-12-26T21:54:00Z"), local = new Date(at).toLocaleString([], { weekday:"short", month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
+  const row = (noAccount?:unknown) => ({ ...ev("turn.completed", { stopReason:"error", code:"no_account", error:"Your Codex plan is used up until HOST TIME. Send your message again then.", noAccount }), ts:"2026-12-24T12:00:00Z" });
+  const show = (e:ReturnType<typeof row>, connect?:() => void) => renderToStaticMarkup(<Failure row={e} announce={false} connect={connect}/>).replaceAll("\u202f", " ");
+  const used = show(row({ connect:"another", until:at, times:[{ text:"HOST TIME", at }] }), () => {});
+  assert.ok(used.includes("Your Codex plan is used up until " + local.replaceAll("\u202f", " ") + ". Send your message again then."), used);
+  assert.match(used, /<button[^>]*>Open Settings › Accounts<\/button>/);
+  assert.match(show(row({ connect:"first" }), () => {}), /<button[^>]*>Connect an account<\/button>/);
+  // Somebody else's: the host sends no reason, so there is nothing to connect. Nor without a way to Settings.
+  assert.doesNotMatch(show(row(), () => {}), /<button/);
+  assert.doesNotMatch(show(row({ connect:"first" })), /<button/);
+  // Odd times never break the row.
+  assert.match(show(row({ connect:"another", times:[null, { text:"", at }, { text:"HOST TIME", at:"never" }] })), /HOST TIME/);
+});
+
+test("a turn that waits for an account reads as waiting, only while nothing came after it, and never twice (task 1494)", () => {
+  const text = "Your Codex plan is used up until 2:05 PM. The work goes on by itself then.";
+  const waits = (noAccount:object = { connect:"another", waits:true }) => ev("turn.completed", { stopReason:"error", code:"no_account", error:text, noAccount });
+  const mine = { ...say("Fix the page"), requestKey:"k1" } as Entry, end1 = waits();
+  const show = (rows:Entry[], more:object = {}) => renderToStaticMarkup(<UIProvider><Timeline activity={streamActivity(rows, "s", "main")} running={false}
+    act={async () => undefined} live target="Loxomi" reason="" connect={() => {}} {...more}/></UIProvider>);
+  const now = show([mine, end1]);
+  assert.ok(now.includes(text));
+  assert.doesNotMatch(now, /Turn failed|text-destructive|role="alert"/);
+  assert.match(now, /<button[^>]*>Open Settings › Accounts<\/button>/);
+  // Somebody else's plan: no reason and no button, and still no failure.
+  const theirs = show([mine, { ...waits({ waits:true }), payload:{ stopReason:"error", code:"no_account", error:"This waits and goes on by itself. Only Ana can see why.", noAccount:{ waits:true } } }]);
+  assert.ok(theirs.includes("Only Ana can see why."));
+  assert.doesNotMatch(theirs, /Turn failed|Settings › Accounts/);
+  // The list above the composer says it already.
+  assert.ok(!show([mine, end1], { told:true }).includes(text));
+  // It went on: a second try that found no room replaces the first line, and the answer replaces both.
+  assert.equal(show([mine, end1, thinking(), waits()]).split(text).length, 2);
+  assert.ok(!show([mine, end1, reply("Fixed."), end()]).includes(text));
+  // Taken back after it stood in the chat.
+  const back = [mine, end1, ev("message.dropped", { requestKey:"k1", streamId:"main", reason:"removed" })];
+  assert.match(show(back), /Taken back/);
+  assert.doesNotMatch(show([mine, end1, ev("message.dropped", { requestKey:"other", streamId:"main", reason:"removed" })]), /Taken back/);
+});
+
 test("only a new live failure is role=alert; history (reload, reopen, not yet live) never announces", () => {
   const row = ev("turn.completed", { stopReason:"error", error:"Login unavailable." });
   assert.match(renderToStaticMarkup(<Failure row={row} announce/>), /^<div data-slot="alert" role="alert"/);
@@ -268,6 +321,12 @@ test("only a new live failure is role=alert; history (reload, reopen, not yet li
     assert.equal((html.match(/data-slot="alert"/g) ?? []).length, 2, "both failures render");
     assert.doesNotMatch(html, /role="alert"/, "live=" + live + ": no announcement on load");
   }
+});
+
+test("only a new stop is read out, politely; history never is", () => {
+  assert.match(renderToStaticMarkup(<Stopped announce/>), /^<p [^>]*role="status"/);
+  assert.doesNotMatch(renderToStaticMarkup(<Stopped announce={false}/>), /role=/);
+  assert.doesNotMatch(render(fixtures.find(f => f.name === "stopped turns")!.delivery), /role="status"/);
 });
 
 // Pending decisions stay in conversation.tsx's Decisions, unchanged; the transcript never has a row for them.

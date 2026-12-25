@@ -1,6 +1,7 @@
 import type { Principal } from "../types";
 import { hiddenCharacter } from "../policy/visible";
 import { withoutLinks } from "../links";
+import type { TimeInText } from "../engines/noAccount";
 import type { TaskStatus } from "./queue";
 
 // What an open ticket tells a person: one plain state, whether the owner has
@@ -65,11 +66,22 @@ export type OwnerMessage = {
   at: string;
   /** The button that belongs beside the message, because nothing else moves this on. Only the owner's view has it. */
   act?: "retry" | "adopt";
+  /** A button that leads to Settings › Accounts belongs beside the message, and what it is for. */
+  connect?: "first" | "another";
+  /** The times in text and line, for a page in another time zone. */
+  times?: TimeInText[];
   /** Who gets the owner's reply. Only the owner's view has it. */
   replyTo?: AgentName;
   /** Only the owner's view has it. */
   reply?: OwnerExchange;
 };
+
+/** first: the reader has no account yet, so nothing goes on before they connect one. another: one more would make it go on sooner. */
+export type AccountWait = { mine: boolean; connect?: "first" | "another"; times?: TimeInText[] };
+/** Why a job doesn't start or go on yet. */
+export type Wait = { text: string; account?: AccountWait };
+/** A job that waits for an account of `whose`, and what a reader's card says. */
+export type AccountHold = { whose: string; card(reader: string | undefined): { text: string } & Omit<AccountWait, "mine"> };
 
 /** A task this one waits for. needsReader: it waits for whoever reads this. */
 export type Awaited = { title: string; status: TaskStatus; needsReader: boolean; agent: AgentName | null };
@@ -95,14 +107,16 @@ export type MessageFacts = {
   awaited: Awaited[];
   /** Why the job, or its worker's next turn on it, does not start yet: the host's own sentence. */
   held?: string;
+  /** It waits until an account has room. mine: the reader's own one, so only they read why. */
+  account?: AccountWait;
   /** Its agent works on something else right now: that task's title, null when the reader may not see it. */
   busyWith?: string | null;
   /** No agent has it. The host gives it to the first of these that is free, or to any when there is none. */
   inLine?: AgentName[];
   /** The jobs it was split into. */
   parts?: { done: number; total: number };
-  /** What waits for the owner, or a question for the reader or the teammate `of`. */
-  needs?: { kind: "question"; by: AgentName; of?: string; you?: boolean } | { kind: "approval"; by: AgentName } | { kind: "flag"; by: AgentName; note: string; at: string } | { kind: "adopt" };
+  /** What waits for the owner, or for the reader or the teammate `of`: a question about their job, or a call to their own MCP server. */
+  needs?: { kind: "question" | "approval"; by: AgentName; of?: string; you?: boolean } | { kind: "flag"; by: AgentName; note: string; at: string } | { kind: "adopt" };
   /** A teammate has just answered a question here: "your", or their name with 's. */
   answered?: string;
   replyTo?: AgentName;
@@ -111,7 +125,7 @@ export type MessageFacts = {
   replied: boolean;
 };
 
-const NOTHING = "You don't need to do anything", OWNER_WAITS = "Waiting for the owner";
+const NOTHING = "You don't need to do anything", OWNER_WAITS = "Waiting for the owner", APPROVED_ONLY = "It happens only if you approve it.";
 const quote = (title: string) => "“" + title + "”";
 const list = (parts: string[]) => parts.length < 2 ? parts.join("") : parts.slice(0, -1).join(", ") + " and " + parts.at(-1);
 const either = (names: string[]) => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " or " + names.at(-1);
@@ -157,6 +171,9 @@ export function ownerMessage(f: MessageFacts): OwnerMessage {
       ...(more.act && (f.owner || (f.mine && more.act === "retry")) ? { act: more.act } : {}), ...base };
   };
   const own = { own: true } as const;
+  // Its agent wrote before the plan was used up and can't write now, so the host's words count.
+  const waits = () => f.account ? { ...say("waiting", f.account.connect === "first" ? "Connect an account so that this can go on" : NOTHING, f.held!), ...(f.account.connect ? { connect: f.account.connect } : {}), ...(f.account.times ? { times: f.account.times } : {}) }
+    : say("waiting", NOTHING, f.held!, own);
   const pending = f.replied && f.reply && f.reply.state !== "answered" ? f.reply : undefined;
   const got = pending && "This goes on when " + (pending.to?.name ?? "the agent") + " has acted on your reply.";
   const busy = f.busyWith === undefined ? undefined : f.busyWith === null ? "other work" : quote(f.busyWith);
@@ -164,6 +181,9 @@ export function ownerMessage(f: MessageFacts): OwnerMessage {
   if (f.needs) {
     if (f.needs.kind === "question" && f.needs.you)
       return say("you", f.needs.by.name + " needs your answer", f.needs.by.name + " goes on with what you choose.", own);
+    if (f.needs.kind === "approval" && f.needs.you) return say("you", f.needs.by.name + " needs your approval", APPROVED_ONLY, own);
+    if (f.needs.kind === "approval" && f.needs.of)
+      return say("waiting", NOTHING, "This goes on when " + f.needs.of + " has approved or denied a call by " + f.needs.by.name + ".", { label: "Waiting for " + f.needs.of });
     if (f.needs.kind === "question" && f.needs.of)
       return say("waiting", NOTHING, "This goes on when " + f.needs.of + " has answered a question from " + f.needs.by.name + ".", { label: "Waiting for " + f.needs.of });
     // The owner has answered a flag. It counts as open again only when an agent says so.
@@ -177,23 +197,23 @@ export function ownerMessage(f: MessageFacts): OwnerMessage {
       ? say("you", by.name + " needs you", f.needs.note, { own: true, by, at: f.needs.at })
       : say("you", by.name + " needs you", by.name + " marked this for you but did not say " + (f.needs.note ? "in plain words what to do" : "why") + ". Reply to ask.", { own: true, at: f.needs.at });
     return f.needs.kind === "question" ? say("you", by.name + " needs your answer", by.name + " goes on with what you choose.", own)
-      : say("you", by.name + " needs your approval", "It happens only if you approve it.", own);
+      : say("you", by.name + " needs your approval", APPROVED_ONLY, own);
   }
   switch (f.status) {
     case "done": return say("done", NOTHING, f.agent ? agent + " finished this." : "This is finished.", own);
     case "cancelled": return say("cancelled", NOTHING, f.changedBy ? f.changedBy + " cancelled this." : "This was cancelled.", own);
     case "in_progress":
     case "in_review": {
-      if (f.held) return say("waiting", NOTHING, f.held, own);
+      if (f.held) return waits();
       return say("working", NOTHING, f.status === "in_review" ? "The work is done and is being checked." : !f.agent ? "This is being worked on."
         : busy ? agent + " has started this and is on " + busy + " right now." : agent + " is working on this.", own);
     }
     case "queued": {
-      if (f.held) return say("waiting", NOTHING, f.held, own);
+      if (f.held) return waits();
       if (f.agent) return busy ? say("waiting", NOTHING, agent + " starts this after " + busy + ".", own) : say("working", NOTHING, agent + " has this and starts on it next.", own);
       if (f.inLine) return say("waiting", NOTHING, "This starts by itself when " + (f.inLine.length ? either(f.inLine.map((a) => a.name)) : "an agent") + " is free.", own);
       if (f.decides) return say("waiting", NOTHING, "Nobody has started this yet. " + f.decides.name + " decides when it starts.", own);
-      return say("waiting", "Nobody is working on this yet", f.owner ? "Reply to say when it should start, or choose an agent under “Details and changes”." : "It starts when it is given to an agent.", own);
+      return say("waiting", "Nobody is working on this yet", f.owner ? "Reply to say when it should start, or choose an agent under “Details”." : "It starts when it is given to an agent.", own);
     }
     default: {
       if (got) return say("waiting", NOTHING, got);

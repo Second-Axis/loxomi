@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import { BuiltinLm, hostPort } from "../../src/builtin";
 import { builtinPath, run, type Run } from "../../src/lm";
 import { contentHash, NOT_SHIPPED, redistributable } from "../../scripts/bundle-lm";
 
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "lm desktop builtin ")));
 const commit = "a".repeat(40);
 function shipped(id: string) {

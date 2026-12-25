@@ -5,6 +5,7 @@
 //   bun hosted-boot-run.ts <uiRoot> <app.js> <storage.json> <scenario.json>
 // Prints one JSON line: the page text, GIS calls, relayed ops, kept-token state and any errors.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { keepBroken } from "../scripts/hosted-load";
 
 const [ui, app, storeFile, scenarioFile] = process.argv.slice(2);
 type Answer = { status: number; body?: unknown } | "network";
@@ -203,6 +204,8 @@ for (const label of sc.click ?? []) {
 }
 if (sc.afterMs) await wait(sc.afterMs);
 const opsAfter = ops.slice(lastClick);   // from the moment the last button was pressed
+// A name that is missing from the built file is the build's fault, not the page's (task 1509): keep that file.
+if (errors.some(e => /ReferenceError|SyntaxError/.test(e))) errors.push("app.js: " + keepBroken(app!));
 const store: Record<string, string> = {};
 for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i)!; store[k] = sessionStorage.getItem(k)!; }
 writeFileSync(storeFile!, JSON.stringify(store));

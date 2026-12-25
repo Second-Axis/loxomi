@@ -57,6 +57,11 @@ export class ClaudeSigninSource {
     try { return [slug(label.replace(/\s+/g, "-").slice(0, 40))]; } catch { return []; }
   }
 
+  /** The name its owner gave this sign-in. */
+  labelOf(name: string): string | undefined {
+    return this.store?.list().find((v) => v.id === name)?.label ?? readDelivered(this.deliveredDir, name, this.now())?.label;
+  }
+
   /** Agent capacity: every sign-in an agent turn can use now. Never refreshes, never decrypts. */
   accounts(): Account[] {
     const out: Account[] = [];

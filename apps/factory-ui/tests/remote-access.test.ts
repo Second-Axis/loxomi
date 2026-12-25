@@ -174,7 +174,7 @@ try {
     setRemoteHelpers(localHelpers(dir, null)); lm.length = 0;
     const on = await run("remote-connector-set", { enabled: true });
     assert.equal(on.status, 409, on.text);
-    assert.equal(on.json.error, "Remote access isn't configured for this copy of LM. Put your relay and Google sign-in values in packages/remote/remote.local.json.");
+    assert.equal(on.json.error, "This LM has no relay yet. Turn on “Run the relay on this Mac” below. If your relay runs elsewhere, put its values in packages/remote/remote.local.json.");
     assert.equal(on.json.code, "not_configured");
     assert.equal(existsSync(join(dir, "connector.json")), false, "nothing written");
     const off = await run("remote-connector-set", { enabled: false });

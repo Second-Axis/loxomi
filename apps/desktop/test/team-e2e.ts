@@ -206,6 +206,23 @@ try {
   assert.deepEqual(turns.map(t => [t.agent, t.by, t.account.replace(/-.*/, "")]), [["orchestrator-kabir", "kabir", "sub"]], "their Orchestrator answered, on their account");
   pass("their own Orchestrator answers in LM.app, on the account they added there; their own MCP server is added too");
 
+  // The owner's own Orchestrator chat (task 1336): in no list here, and refused to whoever asks for it by its id.
+  const { ownersChat } = await ask<{ ownersChat: string }>("state");
+  const list = await win.locator("nav button.navItem .mantine-NavLink-label").allTextContents();
+  assert.ok(list.includes("Orchestrator · Kabir") && list.includes("Backend Lead") && !list.includes("Orchestrator"), list.join(", "));
+  const like = await win.waitForRequest(r => r.url().endsWith("/api/factory") && !!r.postData()?.includes('"directory"'));
+  const headers = Object.fromEntries(Object.entries(like.headers()).filter(([k]) => k.startsWith("x-") || k === "content-type"));
+  const asked = (op: string, session: string) => win.evaluate(async ([headers, body]) => {
+    const r = await fetch("/api/factory", { method: "POST", headers, body: JSON.stringify(body) });
+    return { status: r.status, text: r.ok ? "" : await r.text() };
+  }, [headers, { ...JSON.parse(like.postData()!), op, session }] as const);
+  assert.match(ownersChat, /./);
+  for (const op of ["detail", "events"]) {
+    const r = await asked(op, ownersChat);
+    assert.deepEqual([op, r.status, JSON.parse(r.text)], [op, 403, { error: "This is the owner's own chat with the Orchestrator. Only the owner can open it.", code: "owner_chat" }]);
+  }
+  pass("the owner's own Orchestrator chat is in no list in LM.app, and is refused with the reason when it is asked for");
+
   await win.getByRole("button", { name: "Queue", exact: true }).click();
   await win.getByText("Fix the login page").first().waitFor({ timeout: 20_000 });
   await win.getByRole("button", { name: "New task" }).click();

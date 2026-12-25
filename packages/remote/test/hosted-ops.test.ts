@@ -86,7 +86,8 @@ beforeAll(() => {
   const js = readFileSync(join(dir, "out", "app.js"), "utf8");
   const known = sourceStrings();
   const names = new Set<string>();
-  for (const m of js.matchAll(/\bop:([^,}]{1,120})/g)) {
+  // A key only. The minifier can also name a variable "op", as in x?op:"right".
+  for (const m of js.matchAll(/(?<=[{,])op:([^,}]{1,120})/g)) {
     const literals = [...m[1]!.matchAll(/"([a-z][a-z0-9-]*)"/g)].map(x => x[1]!).filter(n => known.has(n));
     if (literals.length) for (const n of literals) names.add(n);
     else if (/^[A-Za-z_$][\w$]*$/.test(m[1]!.trim())) dynamic.push(m[1]!.trim());

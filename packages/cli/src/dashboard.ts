@@ -105,14 +105,14 @@ export function roster(rows: AgentRow[], cols = termWidth()) {
   }
   return [...lines, "", muted("  lm attach <agent>   ·   lm agents status")].join("\n");
 }
-type AccountRow = { provider: string; name: string; tags: string[]; used?: number; resetsAt?: number };
+type AccountRow = { provider: string; name: string; tags: string[]; used?: number; resetsAt?: number; guess?: true };
 export function accountList(rows: AccountRow[], cols = termWidth()) {
   const col = Math.min(24, Math.max(10, ...rows.map((a) => width(a.name))) + 2);
   const lines = [""];
   for (const a of rows) {
     const usage =
       a.used === undefined ? muted("Usage unknown") : meter(a.used, cols >= 56 ? 8 : 0) + muted(" used");
-    const reset = a.resetsAt ? "resets " + new Date(a.resetsAt).toLocaleString() : "";
+    const reset = a.resetsAt && !a.guess ? "resets " + new Date(a.resetsAt).toLocaleString() : "";
     lines.push("  " + paint(pad(a.provider, 9), c.teal) + title(pad(a.name, col)) + usage);
     const details = [a.tags.length ? "#" + a.tags.join("  #") : "", reset].filter(Boolean);
     if (details.length) lines.push("           " + muted(details.join("   ·   ")));
@@ -138,6 +138,7 @@ export function help(cli = CLI) {
       ["lm", "Open a chat in this folder"],
       ["lm -c", "Continue your last chat"],
       ['lm run -p "…"', "Run one prompt"],
+      ["lm --version", "Show the installed version"],
     ],
     [
       "Factory",

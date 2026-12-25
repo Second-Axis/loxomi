@@ -160,7 +160,7 @@ test("the coordinator's task says what became of it: being built, in use and mea
   t.pass(HOUR);
   expect(t.about(a.id)).toMatchObject({ state: "in_use", gained: null });
   expect(t.inUse).toEqual([{ proposal: a.id, measurer: "engineer-1", title: "Split the file", how: idea.measure }]);
-  expect(t.r.proposals.asks("engineer-1")).toEqual([{ kind: "measure", proposal: a.id, title: "Split the file", how: idea.measure }]);
+  expect(t.r.proposals.asks("engineer-1")).toEqual([{ kind: "measure", proposal: a.id, title: "Split the file", at: expect.any(Number), how: idea.measure }]);
   await expect(t.as("engineer-2").write({ action: "outcome", id: a.id, text: "Fine", gained: true })).rejects.toThrow("Only the author");
   const said = await t.as("engineer-1").write({ action: "outcome", id: a.id, text: "Still two rebases per job.", gained: false });
   expect(said.next).toContain("propose to undo it");

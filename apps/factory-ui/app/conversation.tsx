@@ -86,7 +86,7 @@ export function InChat({ present, you }:{ present?:Present[]; you?:string }) {
 }
 
 // member: a teammate's view, without the owner's controls. invite: the owner's way to add someone (Settings › Teammates).
-// connect: opens the teammate's own Accounts. start: the branch to show first, for someone coming back to it.
+// connect: opens Settings › Accounts, a teammate's own ones for them. start: the branch to show first, for someone coming back to it.
 type Props = { header:(controls:ReactNode, status:ReactNode)=>ReactNode; project:string; session:Session; worker?:Worker; offline:boolean; refresh:()=>void;
   member?:boolean; invite?:()=>void; connect?:()=>void; start?:string | undefined };
 function StreamView({ header, project, session, worker, offline, refresh, member = false, invite, connect, stream, select, entries, status, present }: Props & {
@@ -114,6 +114,7 @@ function StreamView({ header, project, session, worker, offline, refresh, member
   // messages), not messages from this chat, so it is never shown here; there is no count rather than a wrong one.
   const sends = queueFor(chatKey(scope));
   const keyedSends = useSyncExternalStore(sends.subscribe, () => sends.pickup, () => sends.pickup);
+  const told = useSyncExternalStore(sends.subscribe, () => sends.snapshot().some(i => i.received), () => false);
   const queued = keyedSends ? 0 : branch?.queued ?? 0;
   const canChat = chat && !worker?.ended && !(worker?.paused && stream === "main") && !(member && stream !== "main");
   const reason = worker?.ended ? worker.description : !available ? "Waiting for a live connection" : !chat ? "Viewer · read only"
@@ -198,7 +199,7 @@ function StreamView({ header, project, session, worker, offline, refresh, member
     {!creatingBranch && feedback?.error && <Alert className="notice error" withCloseButton closeButtonLabel="Dismiss error" onClose={dismiss}>{feedback.text}</Alert>}
     <Timeline activity={activity} target={target} self={worker?.name}
       description={branch?.task || worker && about(worker)} reason={reason} running={running && available} act={act} live={available}
-      direct={!!worker} agent={stream === "main" ? worker : undefined} you={data?.you}>
+      direct={!!worker} agent={stream === "main" ? worker : undefined} you={data?.you} connect={connect} told={told}>
       {data && waiting > 0 && <Decisions data={data} stream={stream} entries={entries} select={select} act={act}
         disabled={busy || !available}/>}
     </Timeline>
@@ -206,8 +207,8 @@ function StreamView({ header, project, session, worker, offline, refresh, member
       {turns.code === "no_account" && connect && <Button onClick={connect}>Connect an account</Button>}</Alert>}
     {worker?.ended ? <Alert className="notice mb-6!" role="status">{worker.description}</Alert> : <EffortSource.Provider value={{ view: effortFor(worker, data) }}>
       <Composer target={worker ? chatName(worker) : target} act={act} busy={busy} disabled={!available} owner={owner} canChat={canChat} reason={reason}
-        info={feedback?.error ? undefined : feedback?.text} model={data?.choice} models={data?.models} auto={data?.auto} stop={stop} running={running}
-        attach={data ? data.attachments ?? null : undefined} agent={!!worker && stream === "main"} member={member}/>
+        info={feedback?.error ? undefined : feedback?.text ?? (worker?.shared ? "Teammates can read this chat." : undefined)} model={data?.choice} models={data?.models} auto={data?.auto} stop={stop} running={running}
+        attach={data ? data.attachments ?? null : undefined} agent={!!worker && stream === "main"} member={member} connect={connect}/>
     </EffortSource.Provider>}
   </>;
 }

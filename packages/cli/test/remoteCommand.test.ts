@@ -1,12 +1,15 @@
 // `lm remote local start|stop|status` (task 332): what it writes, what it prints and when it says
 // something is wrong. A temp settings directory and a fake LM; nothing is started or contacted.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enableConnector, readConnectorConfig, writeConnectorStatus, type ConnectorState } from "../../remote/src/connectorConfig";
 import { workspaceId } from "../src/agentStore";
 import { localStatus, remoteCommand, usage } from "../src/remoteCommand";
+
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 
 const root = mkdtempSync(join(tmpdir(), "remote-command-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

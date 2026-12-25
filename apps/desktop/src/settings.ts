@@ -24,6 +24,8 @@ export type SavedSettings = {
   builtin?: true;
   /** The checkout the last app built with one ran, for a later app without one. */
   buildRoot?: string;
+  /** The person has read that agents go on after LM quits (quit.ts). */
+  saidAgentsGoOn?: true;
 };
 export type LmSource = "environment" | "settings" | "adopted" | "build" | "builtin";
 
@@ -73,6 +75,8 @@ export class Settings {
   }
   setCheckout(root: string) { this.choose({ lmRoot: root }); }
   useBuiltin() { this.choose({ builtin: true }); }
+  get saidAgentsGoOn() { return !!this.saved.saidAgentsGoOn; }
+  agentsGoOnSaid() { this.saved.saidAgentsGoOn = true; writePrivate(this.file, this.saved); }
   /** Back to the checkout this app was built from. */
   useBuild() { this.choose({}); }
 }

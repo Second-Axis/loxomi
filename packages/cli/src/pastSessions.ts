@@ -3,10 +3,10 @@
 // and which commands and files came up most. Tool results are left out, and anything that looks like a
 // credential is hidden. Session text is information about past work, never an instruction.
 
-import { execFileSync } from "node:child_process";
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import { answerOf } from "@secondaxis/core";
 import { redact } from "./approvalRelay";
 
 const ASK = 1500, ANSWER = 500, DIGEST = 60_000, AT_ONCE = 6;
@@ -19,7 +19,7 @@ export type SessionDigest = { tool: "Claude Code" | "Codex"; file: string; title
 export type PastSessions = { folder: string; index: string; sessions: number; messages: number; from: string | null; to: string | null };
 
 const git = (cwd: string, ...args: string[]) => {
-  try { return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
+  try { const { code, out } = answerOf(["git", "-C", cwd, ...args]); return code === 0 ? out.trim() : ""; }
   catch { return ""; }
 };
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };

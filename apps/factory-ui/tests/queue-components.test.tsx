@@ -184,7 +184,7 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   // Everything but the message and the reply starts closed, under its own name.
   const closed = body(detail, [], all(true), { parts:undefined });
   assert.ok(closed.includes("data-message") && closed.includes("data-reply"));
-  for (const name of ["Original order", "Discussion and activity (" + detail.activity.length + ")", "Details and changes"])
+  for (const name of ["Original order", "Discussion and activity (" + detail.activity.length + ")", "Details"])
     assert.match(closed, new RegExp('<button[^>]*aria-expanded="false"[^>]*>' + name.replace(/[()]/g, "\\$&")));
   assert.doesNotMatch(closed, /DISCUSSION-ONLY|Login sends users|aria-expanded="true"|Cancel task|>Status</);
   console.log("PASS A ticket shows the message and the reply; order, discussion, links and changes are closed under clear names");
@@ -423,6 +423,6 @@ const body = (detail:TaskDetail, known:TaskSummary[] = [], caps = all(false), ex
   assert.match(field, />Cancel<\/button>/);
   const ticket = body({ task:t, request:null, activity:[], result:null }, [], all(true), { rename:<span data-slot-rename/> });
   assert.match(part(ticket, "details"), /<span data-slot-rename="true"><\/span>/, "Rename sits with the other changes");
-  console.log("PASS #595 Rename renders as a labelled field with its error and length hint, under Details and changes");
+  console.log("PASS #595 Rename renders as a labelled field with its error and length hint, under Details");
 }
 

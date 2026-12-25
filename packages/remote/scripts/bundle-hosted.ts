@@ -10,6 +10,8 @@
 //   @factory-ui/...     -> <uiRoot>/...
 //   lib/bridge, lib/projects, lib/session, lib/events, lib/remote-local, next/* (other), node:* -> build error
 // Writes THIRD_PARTY_NOTICES.txt beside app.js (hosted-notices.ts).
+// Checks the built page (hosted-load.ts): it fails if a name is missing or the page doesn't start. Every page that ships is built here:
+// the static site and the relay's page (build-web.mjs), LM.app and the npm package (apps/desktop/scripts/bundle-lm.ts).
 // Configuration is passed as arguments, never read from the environment.
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -138,6 +140,14 @@ try {
   console.log(`bundle-hosted: ${NOTICES_FILE} covers ${notices.packages} packages`);
 } catch (error) {
   console.error("bundle-hosted: writing " + NOTICES_FILE + " failed: " + String((error as Error)?.message ?? error));
+  process.exit(1);
+}
+// In a process of its own: this one has the UI's build tools loaded, a browser doesn't.
+const load = Bun.spawnSync([process.execPath, join(import.meta.dir, "hosted-load.ts"), ui, join(resolve(outArg), "app.js")],
+  { stdout: "ignore", stderr: "pipe", timeout: 120_000 });
+if (load.exitCode !== 0) {
+  console.error("bundle-hosted: " + (load.stderr.toString().trim() || "checking the built page took more than 2 minutes"));
+  console.error("bundle-hosted: if a name is missing, Bun may have dropped it by chance (hosted-load.ts). Build again; it must pass.");
   process.exit(1);
 }
 console.log("bundle-hosted: " + result.outputs.map(o => o.path.split(sep).pop()).sort().join(", "));

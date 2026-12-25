@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import { answerOf } from "@secondaxis/core/answer";
 import type { MachineErrorCode, MachineRecord, RemoteCheck, SetupStep, SetupStepId } from "./contract";
 import { quote, sshExec, type ExecResult } from "./ssh";
 import { failure } from "./store";
@@ -38,9 +39,8 @@ export function bundledSource(root = LM_ROOT): { commit: string; tar: string } |
 export function localCommit(root = LM_ROOT): string {
   const bundled = bundledSource(root);
   if (bundled) return bundled.commit;
-  const r = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" });
-  const commit = r.stdout.toString().trim();
-  if (r.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(commit)) throw failure("setup_failed", "LM is not running from a git checkout, so there is no commit to install.");
+  const { code, out } = answerOf(["git", "-C", root, "rev-parse", "HEAD"]), commit = out.trim();
+  if (code !== 0 || !/^[0-9a-f]{40}$/.test(commit)) throw failure("setup_failed", "LM is not running from a git checkout, so there is no commit to install.");
   return commit;
 }
 

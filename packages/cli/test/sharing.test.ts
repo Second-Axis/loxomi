@@ -125,7 +125,7 @@ test("off by default; on for one account, a teammate without one gets a turn on 
   for (const who of [owner, kabir, asha]) expect((await w.rows(who)).map((a) => [a.label, a.shared, a.canShare]))
     .toEqual((who === owner ? ["max", "work", "Owner Max"] : ["max", "work"]).map((label) => [label, undefined, who === owner ? true : undefined]));
   expect((await w.rows(owner)).map((a) => a.id).sort()).toEqual([signin, max, work].sort());
-  await expect(w.names(riya)).rejects.toThrow("riya has no connected subscription available");
+  await expect(w.names(riya)).rejects.toThrow("You have no account connected here");
   expect(w.team.enginesFor(riya)).toEqual([]);
 
   const on = await w.share(owner, signin);
@@ -143,7 +143,7 @@ test("off by default; on for one account, a teammate without one gets a turn on 
 
   const held = await w.lent(riya);
   expect((await w.share(owner, signin, false)).json.account).not.toHaveProperty("shared");
-  await expect(w.names(riya)).rejects.toThrow("riya has no connected subscription available");
+  await expect(w.names(riya)).rejects.toThrow("You have no account connected here");
   expect(await w.claude(held, riya)).toBeUndefined(); // a turn that had picked it but not started
   expect((await w.call(riya, "GET", "/team")).json.sharedEngines).toEqual([]);
 });
@@ -192,6 +192,24 @@ test("a person's own accounts run first, then shared ones; the owner's order is 
   for (const a of before) refuse.add(a);
   expect((await ask(owner, ledger.createSession())).slice(0, before.length).sort()).toEqual([...before].sort());
   expect(used.at(-1)).toMatchObject({ native: false, account: { holder: "user:riya", lent: true } });
+  // A chat that is the owner's alone (task 1336): only the owner's own accounts, also when all of them are used up. Someone
+  // else's turn there gets none, not even one that the owner shares.
+  const secret = "Only for the owner", closed = ledger.createSession(), sent: string[] = [];
+  const locked = new AutoEngine({ owner: owner.id, cwd: tmpdir(), pool: w.pool, route: { preferred: "codex" }, members: w.capacity.members, ownersAlone: (s) => s === closed,
+    adapters: Object.fromEntries((["claude", "codex"] as const).map((e) => [e, { run: async (t) => { sent.push(t.account.name); return adapter.run(t); } } satisfies Adapter])) as Record<"claude" | "codex", Adapter> });
+  const say = (who: Principal, session = closed) => {
+    ledger.append(session, { kind: "message.user", author: who, payload: secret });
+    return locked.run({ sessionId: session, ledger, author: who, agent: { kind: "agent", id: "main" }, signal: AbortSignal.timeout(5000), instructions: [], tools: [], call: async () => "", steering: () => [] });
+  };
+  const failure = await say(owner).then(() => undefined, (e) => e);
+  expect([[...sent].sort(), failure.code]).toEqual([[...before].sort(), "no_account"]);
+  expect(failure.message).toContain("This chat runs only on your own accounts, never on one that others share with you.");
+  sent.length = 0;
+  const known = ledger.events(closed).length;
+  await expect(say(kabir)).rejects.toThrow("This chat is the owner's alone");
+  expect([sent, ledger.events(closed).slice(known).map((e) => e.kind)]).toEqual([[], ["message.user"]]);
+  await say(owner, ledger.createSession());
+  expect(sent.at(-1)).toBe(sub(plus));
   // Nothing left: refused.
   refuse.add(sub(plus));
   await expect(ask(kabir)).rejects.toThrow();
@@ -374,7 +392,7 @@ test("a change counts from the next turn: capacity, the account, its login, its 
   w.team.setMember(owner, FACTORY, "riya", "user");
   expect((await w.call(riya, "PATCH", "/subscriptions/" + plus, { enabled: true })).status).toBe(200);
   expect(await w.names(riya)).toEqual([sub(plus)]);
-  await expect(w.names(kabir)).rejects.toThrow(/no connected subscription/);
+  await expect(w.names(kabir)).rejects.toThrow(/You have no account connected here/);
 });
 
 test("an account whose organization sets the CLI up is never lent: its settings and hooks would come along", async () => {

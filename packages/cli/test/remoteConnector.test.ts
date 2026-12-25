@@ -2,11 +2,12 @@
 // and timers for the lifecycle; one real spawn of the child entry for the env
 // hand-off and the exit-on-LM-exit guarantee. No relay or Google is contacted.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunSpawn, COOLDOWN_MS, EXIT_REPLACED, EXIT_REPLACED_OLD_RELAY, RECONNECT_GRACE_MS, RemoteConnector, type ConnectorChild, type SpawnConnector } from "../src/remoteConnector";
-import { applyChildEnv, CHILD_ENV_KEEP, connectorEnv, connectorStatusPath, disableConnector, enableConnector, parsePublicValues, readConnectorConfig, readConnectorStatus, setConnectorEnabled, startLocalRelay, stopLocalRelay, writeConnectorConfig, type PublicRemoteValues } from "../../remote/src/connectorConfig";
+import { hosted } from "../src/outside/ways";
+import { applyChildEnv, CHILD_ENV_KEEP, connectorEnv, connectorStatusPath, disableConnector, enableConnector, parsePublicValues, readConnectorConfig, readConnectorStatus, setConnectorEnabled, startLocalRelay, stopLocalRelay, writeConnectorConfig, writeConnectorStatus, type PublicRemoteValues } from "../../remote/src/connectorConfig";
 
 // Fixtures live in one OS temp dir per run, removed after the file's tests.
 const scratchRoot = mkdtempSync(join(tmpdir(), "remote-connector-"));
@@ -24,7 +25,7 @@ function setup({ secret = true, enabled = true }: { secret?: boolean; enabled?: 
 }
 
 /** Fake children and a manual clock. */
-function harness(dir: string, opts: { pid?: number; alive?: (pid: number) => boolean; spawn?: SpawnConnector; baseEnv?: NodeJS.ProcessEnv } = {}) {
+function harness(dir: string, opts: { pid?: number; alive?: (pid: number) => boolean; born?: (pid: number) => number | null; spawn?: SpawnConnector; baseEnv?: NodeJS.ProcessEnv } = {}) {
   let clock = 1_000_000;
   const timers: { at: number; fn: () => void; id: number }[] = [];
   let nextId = 1;
@@ -39,7 +40,7 @@ function harness(dir: string, opts: { pid?: number; alive?: (pid: number) => boo
   };
   const logs: string[] = [];
   const sup = new RemoteConnector({
-    dir, spawn: opts.spawn ?? spawn, entry: "/lm/remoteConnectorChild.ts", pid: opts.pid ?? 4242, alive: opts.alive ?? (() => false),
+    dir, spawn: opts.spawn ?? spawn, entry: "/lm/remoteConnectorChild.ts", pid: opts.pid ?? 4242, alive: opts.alive ?? (() => false), born: opts.born ?? (() => null),
     now: () => clock, pollMs: 5000, log: (l) => logs.push(l),
     baseEnv: opts.baseEnv ?? { HOME: "/home/o", PATH: "/usr/bin", USER: "o", TMPDIR: "/t", ANTHROPIC_API_KEY: "[redacted]", LOXOMI_OWNER_TOKEN: "nope" },
     setTimer: (fn, ms) => { const id = nextId++; timers.push({ at: clock + ms, fn, id }); return id; },
@@ -322,16 +323,173 @@ test("the address for agents elsewhere: known while a relay that has one runs, a
   expect(shown()).toBeUndefined();
   child.line(JSON.stringify({ event: "mcp.address", url }));
   expect(shown()).toBe(url);
-  // A second LM on this machine writes the same file.
+  // A second LM on this machine reads the same file.
   const other = harness(dir, { pid: 4343, alive: up });
   other.sup.start();
   await other.advance(0);
-  expect([readConnectorStatus(dir, { alive: up }).state, shown()]).toEqual(["locked", url]);
+  expect([readConnectorStatus(dir, { alive: up }).state, shown()]).toEqual(["connected", url]);
   // A short loss keeps it. A relay without the address, such as an older one, ends it.
   child.line(JSON.stringify({ event: "relay.closed", code: 1006 }));
   expect(shown()).toBe(url);
   child.line(JSON.stringify({ event: "relay.open" }));
   expect(shown()).toBeUndefined();
+});
+
+test("only the LM that runs the connector writes the status: others that start, wait, find a problem or stop leave the file alone", async () => {
+  const dir = setup(), url = "https://relay.example.com/mcp", living = new Set([4242, 4343, 4444]), alive = (pid: number) => living.has(pid);
+  const file = () => readFileSync(connectorStatusPath(dir), "utf8"), shown = () => { const s = readConnectorStatus(dir, { alive }); return [s.state, s.mcpUrl]; };
+  const connect = (h: ReturnType<typeof harness>) => { const c = h.spawned.at(-1)!; c.line(JSON.stringify({ event: "relay.open" })); c.line(JSON.stringify({ event: "mcp.address", url })); };
+  const first = harness(dir, { alive });
+  first.sup.start();
+  await first.advance(0);
+  connect(first);
+  const was = file();
+  expect(JSON.parse(was)).toMatchObject({ state: "connected", host: 4242, mcpUrl: url });
+
+  const second = harness(dir, { pid: 4343, alive }), third = harness(dir, { pid: 4444, alive });
+  for (const h of [second, third]) { h.sup.start(); await h.advance(10_000); }
+  expect([second.sup.status().state, third.sup.status().state, file()]).toEqual(["locked", "locked", was]);
+  // The secret goes away while the connector runs. Only a new start needs it.
+  rmSync(join(dir, "connector.secret"));
+  await second.advance(5000);
+  await third.sup.stop();
+  living.delete(4444);
+  expect(file()).toBe(was);
+
+  // The one with the connector dies and cleans nothing up. The waiting LM says what keeps it from taking over, then takes over.
+  living.delete(4242);
+  expect(shown()).toEqual(["off", undefined]);
+  await second.advance(5000);
+  expect([shown()[0], second.spawned.length]).toEqual(["error", 0]);
+  writeFileSync(join(dir, "connector.secret"), "s".repeat(40), { mode: 0o600 });
+  await second.advance(5000);
+  expect([JSON.parse(file()).host, second.lock().pid, ...shown()]).toEqual([4343, 4343, "starting", undefined]);
+  connect(second);
+  expect(shown()).toEqual(["connected", url]);
+});
+
+test("an older LM that writes its own state over the connector's is corrected at the next look", async () => {
+  const dir = setup(), alive = (pid: number) => pid === 4242 || pid === 4343, url = "https://relay.example.com/mcp";
+  const h = harness(dir, { alive });
+  h.sup.start();
+  await h.advance(0);
+  h.spawned[0]!.line(JSON.stringify({ event: "relay.open" }));
+  h.spawned[0]!.line(JSON.stringify({ event: "mcp.address", url }));
+  const was = readFileSync(connectorStatusPath(dir), "utf8");
+  for (const state of ["locked", "off"] as const) {
+    writeConnectorStatus({ version: 1, state, detail: "Older.", since: new Date().toISOString(), host: 4343 }, dir);
+    await h.advance(5000);
+    expect(readFileSync(connectorStatusPath(dir), "utf8")).toBe(was);
+  }
+});
+
+test("the address for agents elsewhere is not offered once the LM that connected is gone, or remote access is off", async () => {
+  const root = scratch(), dir = join(root, "remote"), url = "https://relay.example.com/mcp";
+  mkdirSync(dir, { mode: 0o700 });
+  enableConnector(WS, values, dir);
+  const gone = Bun.spawn(["/usr/bin/true"]);
+  await gone.exited;
+  const says = (host: number) => writeConnectorStatus({ version: 1, state: "connected", detail: "Connected to the relay.", since: new Date().toISOString(), host, mcpUrl: url }, dir);
+  expect(hosted(root)).toBeUndefined();
+  says(process.pid);
+  expect(hosted(root)).toBe(url);
+  says(gone.pid);
+  expect(hosted(root)).toBeUndefined();
+  says(process.pid);
+  setConnectorEnabled(false, { workspace: WS, values }, dir);
+  expect(hosted(root)).toBeUndefined();
+});
+
+/** LMs as real processes on one folder, with stand-in connectors. Ends them all. */
+async function realLMs(run: (lms: { dir: string; read: (name: string) => string; start: (name: string, ...more: string[]) => Bun.Subprocess; starts: () => string[]; holder: () => number; until: (ok: () => unknown) => Promise<void> }) => Promise<void>) {
+  const dir = setup(), all: Bun.Subprocess[] = [];
+  const read = (name: string) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
+  try {
+    await run({ dir, read,
+      start: (name, ...more) => { const p = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/connectorHost.ts"), dir, name, ...more], { stdin: "ignore", stdout: "ignore", stderr: "inherit" }); all.push(p); return p; },
+      starts: () => read("starts.log").split("\n").filter(Boolean),
+      holder: () => { try { return Number(JSON.parse(read("connector.lock")).pid); } catch { return 0; } },
+      until: async (ok) => { while (!ok()) await Bun.sleep(5); } });
+  } finally { for (const p of all) { p.kill("SIGKILL"); await p.exited; } }
+}
+/** The process number of a program that has ended. */
+const ended = async () => { const p = Bun.spawn(["/usr/bin/true"]); await p.exited; return p.pid; };
+
+test("real processes: after a restart of the Mac another program has the dead LM's number, and an LM takes over at once", () => realLMs(async ({ dir, read, start, starts, holder, until }) => {
+  const other = Bun.spawn(["/bin/sleep", "60"]);
+  try {
+    // As an LM before task 1361 wrote it, and as one writes it now.
+    for (const [name, more] of [["today", {}], ["new", { born: Date.now() - 3_600_000 }]] as const) {
+      writeFileSync(join(dir, "connector.lock"), JSON.stringify({ pid: other.pid, at: new Date(Date.now() - 3_600_000).toISOString(), ...more }), { mode: 0o600 });
+      const lm = start(name);
+      await until(() => read(name + ".looked"));
+      expect([read(name + ".looked"), holder()]).toEqual(["starting\n", lm.pid]);
+      await until(() => starts().includes(name));
+      lm.kill("SIGTERM");
+      await lm.exited;
+    }
+  } finally { other.kill("SIGKILL"); }
+}), 60_000);
+
+test("real processes: two LMs find a dead LM's lock at the same moment, and exactly one starts the connector", () => realLMs(async ({ dir, read, start, starts, holder, until }) => {
+  writeFileSync(join(dir, "connector.lock"), JSON.stringify({ pid: await ended(), at: new Date().toISOString() }), { mode: 0o600 });
+  // The first one has seen that the holder is dead when the second one comes.
+  const first = start("first", "pause");
+  await until(() => existsSync(join(dir, "first.paused")));
+  const second = start("second");
+  await until(() => read("second.looked"));
+  writeFileSync(join(dir, "first.go"), "");
+  await until(() => read("first.looked") && starts().length);
+  await Bun.sleep(500);
+  expect(starts()).toHaveLength(1);
+  expect(holder()).toBe(starts()[0] === "first" ? first.pid : second.pid);
+}), 60_000);
+
+test("real processes: a holder that is at work keeps the connector, also while it can't run at all, and with a lock as an older LM writes it", () => realLMs(async ({ dir, read, start, starts, holder, until }) => {
+  const first = start("holder");
+  await until(() => starts().length);
+  const lock = JSON.parse(read("connector.lock"));
+  expect(lock).toEqual({ pid: first.pid, at: expect.any(String), born: expect.any(Number) });
+  // A busy Mac at its worst: the holder gets no time for seconds, and five others look 20 times a second.
+  first.kill("SIGSTOP");
+  const others = ["b", "c", "d", "e", "f"];
+  for (const name of others) start(name);
+  await until(() => others.every((name) => read(name + ".looked")));
+  await Bun.sleep(1500);
+  const { born: _, ...older } = lock;
+  writeFileSync(join(dir, "connector.lock"), JSON.stringify(older));
+  await Bun.sleep(1500);
+  expect([starts(), holder()]).toEqual([["holder"], first.pid]);
+  // Killed, it cleans nothing up. One of the five takes over.
+  first.kill("SIGKILL");
+  await first.exited;
+  await until(() => starts().length > 1);
+  await Bun.sleep(1500);
+  expect(starts()).toHaveLength(2);
+}), 60_000);
+
+test("who holds the lock: only a start time that is known and differs shows that the number is another program's; a confirmed holder is not looked up again", async () => {
+  const MIN = 60_000, at = 1_000_000, lock = (more: object) => JSON.stringify({ pid: 4242, at: new Date(at).toISOString(), ...more });
+  for (const [what, text, began, taken] of [
+    ["the same process", lock({ born: at - MIN }), at - MIN, false],
+    ["the same process, and the clock was set back before it took the lock", lock({ born: at + 60 * MIN }), at + 60 * MIN, false],
+    ["another program", lock({ born: at - MIN }), at + MIN, true],
+    ["another program, and the clock was wrong after the restart", lock({ born: at - MIN }), at - 60 * MIN, true],
+    ["ps gave no answer", lock({ born: at - MIN }), null, false],
+    ["an older LM", lock({}), at - MIN, false],
+    ["an older LM, with a clock that was corrected by some seconds", lock({}), at + 9_000, false],
+    ["an older LM's number, now another program's", lock({}), at + MIN, true],
+    ["an older LM, and ps gave no answer", lock({}), null, false],
+    ["a lock without a time", JSON.stringify({ pid: 4242 }), at + MIN, false],
+  ] as const) {
+    const dir = setup(), asked: number[] = [];
+    writeFileSync(join(dir, "connector.lock"), text, { mode: 0o600 });
+    const h = harness(dir, { pid: 4343, alive: (pid) => pid === 4242, born: (pid) => { asked.push(pid); return pid === 4343 ? at : began; } });
+    h.sup.start();
+    await h.advance(20_000);
+    expect([what, h.spawned.length, h.lock().pid]).toEqual([what, taken ? 1 : 0, taken ? 4343 : 4242]);
+    if (began !== null) expect([what, asked]).toEqual([what, [4343, 4242]]);
+  }
 });
 
 test("Settings switch: public values are validated (wss, Google client id, the same rules as connector.json); on writes this workspace in", () => {

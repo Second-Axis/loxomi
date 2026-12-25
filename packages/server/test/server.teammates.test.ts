@@ -2,7 +2,7 @@
 // team record, they can read, watch and post text, and everything else is the owner's. Real HTTP and WebSockets.
 import { afterEach, expect, test } from "bun:test";
 import { AgentLoop, CapabilityBroker, FakeProvider, Ledger, WorkspaceManager, type Principal } from "@secondaxis/core";
-import { HarnessServer, type ServerOpts } from "../src/server";
+import { HarnessServer, OWNERS_CHAT, type ServerOpts } from "../src/server";
 
 const owner = { kind: "user", id: "aakash", name: "Aakash" } as const;
 const kabir = { kind: "user", id: "kabir" } as const, riya = { kind: "user", id: "riya" } as const;
@@ -15,7 +15,7 @@ function grantStore(members: Set<string>) {
   return { rows, save: (b: string, p: Principal) => void rows.set(b, p), used() {},
     find: (b: string) => { const p = rows.get(b); return p && members.has(p.id) ? p : null; } };
 }
-function host(o: { members?: Set<string>; grants?: ServerOpts["grants"]; ledger?: Ledger; chat?: string; plain?: string } = {}) {
+function host(o: { members?: Set<string>; grants?: ServerOpts["grants"]; ledger?: Ledger; chat?: string; plain?: string; agents?: object; resume?: boolean; loop?: object } = {}) {
   const members = o.members ?? new Set(["kabir", "riya"]), posts: { by: string; text: string }[] = [];
   const holder: { server?: HarnessServer } = {};
   const ledger = o.ledger ?? new Ledger(":memory:", { onAppend: e => holder.server?.broadcast(e) });
@@ -27,13 +27,14 @@ function host(o: { members?: Set<string>; grants?: ServerOpts["grants"]; ledger?
     memberAgents: (p: Principal) => isMate(p) ? [{ name: "lead", agentId: chat }] : undefined,
     memberTurns: () => ({ ok: false as const, code: "no_account", message: "Connect an account" }),
     ownerMessage: (s: string, p: Principal, text: string) => { if (s !== chat) return; posts.push({ by: p.id, text }); return Response.json({ accepted: true }, { status: 202 }); },
-    control: async () => Response.json({ owner: true }), webhook: async () => new Response(null), stop() {},
+    control: async () => Response.json({ owner: true }), webhook: async () => new Response(null), stop() {}, ...o.agents,
   };
   const server = new HarnessServer({ owner, ledger, broker: new CapabilityBroker(), agents: agents as never, ownerTurnsOnly: true, ...(o.grants ? { grants: o.grants } : {}),
     identity: { verify: (t: string) => t.startsWith("code-") ? { principal: { kind: "user" as const, id: t.slice(5) }, org: "f", role: "member" as const } : null } as unknown as NonNullable<ServerOpts["identity"]>,
     makeLoop: (sessionId, l, broker, onApprovalNeeded) => new AgentLoop({ sessionId, ledger: l, broker, agent: { kind: "agent", id: "lead" }, tools: [],
-      provider: new FakeProvider([FakeProvider.text("ok")]), workspaces: new WorkspaceManager("none", async () => { throw Error("no workspace"); }), onApprovalNeeded }) });
+      provider: new FakeProvider([FakeProvider.text("ok")]), workspaces: new WorkspaceManager("none", async () => { throw Error("no workspace"); }), onApprovalNeeded, ...o.loop }) });
   holder.server = server;
+  if (o.resume) server.resumeSessions();
   server.adopt(chat); server.adopt(plain);
   const { url } = server.start();
   stops.push(() => server.stop());
@@ -126,6 +127,69 @@ test("a member's bearer works after a host restart, a removed member's and the o
   const next = host({ members, grants, ledger: first.ledger, chat: first.chat, plain: first.plain });
   expect((await next.call(k, "GET", "/session/" + first.chat)).json.you).toBe("user:kabir");
   for (const dead of [r, old, forged, "sah_" + "x".repeat(32)]) expect((await next.call(dead, "GET", "/sessions")).status).toBe(401);
+});
+
+test("the owner's own chat is closed to a member it once had, after a restart, with an invite and on a socket; the owner keeps it", async () => {
+  const first = host(), before = await first.signIn("kabir"), seen = await first.watch(before);
+  first.ledger.append(first.chat, { kind: "message.agent", author: { kind: "agent", id: "lead" }, payload: { text: "for the owner" } });
+  await until(() => JSON.stringify(seen.frames).includes("for the owner"));
+  first.server.stop();
+  // The next version of LM restores who was in the chat from that same record.
+  const chat = first.chat, h = host({ ledger: first.ledger, chat, plain: first.plain, resume: true, agents: { ownersChat: (s: string) => s === chat } });
+  const t = await h.signIn("kabir"), closed = { error: OWNERS_CHAT, code: "owner_chat" };
+  const invite = h.server.mintInvite(chat), joined = (await h.call("", "POST", "/join/" + invite, { identityToken: "code-riya" })).json.token as string;
+  for (const token of [t, joined, await h.signIn("riya")]) {
+    for (const [method, path] of [["GET", ""], ["GET", "/events"], ["GET", "/queue"], ["GET", "/image/x"], ["POST", "/message"], ["POST", "/stop"]] as const)
+      expect([path, await h.call(token, method, "/session/" + chat + path, method === "POST" ? { text: "hi" } : undefined)]).toEqual([path, { status: 403, json: closed }]);
+    const w = await h.watch(token);
+    expect([w.frames, w.code() > 0]).toEqual([[], true]);
+    expect(JSON.stringify((await h.call(token, "GET", "/sessions")).json)).not.toContain(chat);
+  }
+  expect(h.posts).toEqual([]);
+  expect(JSON.stringify((await h.watch(h.server.ownerToken)).frames)).toContain("for the owner");
+  expect(await h.call(h.server.ownerToken, "POST", "/session/" + chat + "/invite", {})).toEqual({ status: 409, json: closed });
+});
+
+test("each person gets an event as they may read it, live and on replay; one that can't be checked isn't sent, and the chat goes on", async () => {
+  const eventFor = (who: string, e: { payload: any }) => {
+    if (e.payload?.broken) throw new Error("no record of it");
+    return e.payload?.for === undefined || e.payload.for === who ? e : e.payload.quiet ? null : { ...e, payload: { left: "out" } };
+  };
+  const h = host({ agents: { eventFor } }), k = await h.signIn("kabir"), r = await h.signIn("riya");
+  const live = [await h.watch(k), await h.watch(r)];
+  for (const payload of [{ text: "all" }, { for: "user:kabir", text: "his" }, { for: "user:kabir", quiet: true, text: "quiet" }, { broken: true, text: "broken" }, { text: "end" }])
+    h.ledger.append(h.chat, { kind: "ext.test.note", author: { kind: "agent", id: "lead" }, payload });
+  const texts = (w: { frames: any[] }) => w.frames.filter((f) => f.type === "event" && f.event.kind === "ext.test.note").map((f) => f.event.payload.text ?? f.event.payload.left);
+  await until(() => live.every((w) => texts(w).includes("end")));
+  for (const [kabirs, riyas] of [live, [await h.watch(k), await h.watch(r)]] as const)
+    expect([texts(kabirs!), texts(riyas!)]).toEqual([["all", "his", "quiet", "end"], ["all", "out", "end"]]);
+});
+
+test("a call reaches a teammate as it starts, or once it is known that somebody has to decide about it, never before", async () => {
+  let finish = () => {}, asks = false;
+  const slow = new Promise<void>((done) => { finish = done; }), review = Promise.withResolvers<void>();
+  const tool = (name: string, run: () => Promise<string>) => ({ spec: { name, description: name, inputSchema: { type: "object" } }, grounded: false, capability: () => null, run });
+  const h = host({ agents: { eventFor: (who: string, e: { kind: string; payload: any }) => e.kind === "tool.call" && e.payload.tool === "publish" && who !== "user:aakash" ? { ...e, payload: { callId: e.payload.callId, asks } } : e },
+    loop: { owner, policy: { publish: { "*": "ask" } }, tools: [tool("slow", async () => { await slow; return "done"; }), tool("publish", async () => "out")],
+      contracts: { forTool: () => [], gate: async (c: { tool: string }) => { if (c.tool === "publish") await review.promise; return { proceed: true, events: [] }; } },
+      provider: new FakeProvider([FakeProvider.toolCall("a", "slow", { path: "x" }), FakeProvider.toolCall("b", "publish", { to: "y" }), FakeProvider.text("ok")]) } });
+  const mine = await h.watch(h.server.ownerToken), theirs = await h.watch(await h.signIn("kabir"));
+  const seen = (w: { frames: any[] }) => w.frames.filter((f) => f.type === "event" && f.event.payload?.callId).map((f) => [f.event.kind, f.event.payload.callId, f.event.payload.input ?? f.event.payload.asks]);
+  h.ledger.subscribe((e) => { if (e.kind === "approval.requested") asks = true; });
+  const turn = h.server.loopFor(h.chat)!.runTurn(owner, "go");
+  await until(() => seen(theirs).length);
+  expect([seen(mine), seen(theirs)]).toEqual([[["tool.call", "a", { path: "x" }]], [["tool.call", "a", { path: "x" }]]]);
+  finish();
+  // While LM looks at the second call, the owner has it and nobody else, also not someone who opens the chat now.
+  await until(() => seen(mine).length === 3);
+  const late = await h.watch(await h.signIn("riya"));
+  await Bun.sleep(30);
+  for (const w of [theirs, late]) expect(seen(w).map(([kind, id]) => [kind, id])).toEqual([["tool.call", "a"], ["tool.result", "a"]]);
+  review.resolve();
+  await until(() => seen(theirs).length === 4 && seen(late).length === 4);
+  for (const w of [theirs, late]) expect(seen(w).slice(2).map(([kind, id]) => [kind, id])).toEqual([["tool.call", "b"], ["approval.requested", "b"]]);
+  h.server.loopFor(h.chat)!.abort();
+  await turn.catch(() => {});
 });
 
 test("a teammate is offered, and may answer, only their own turn's question or one asked of them", async () => {

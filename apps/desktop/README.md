@@ -26,7 +26,7 @@ changes are never in a build. The first build downloads Bun once and checks its 
 The build writes:
 
 - `apps/desktop/out/LM-darwin-arm64/LM.app`: double-click it, or `open apps/desktop/out/LM-darwin-arm64/LM.app`.
-- `apps/desktop/out/LM-0.2.0-arm64.dmg`: open it and drag LM to Applications if you want it there.
+- `apps/desktop/out/LM-0.2.1-arm64.dmg`: open it and drag LM to Applications if you want it there.
 
 The app is signed ad hoc. It has no Developer ID signature and is not notarized. It opens normally on
 the Mac that built it. macOS blocks a downloaded copy the first time: open it once, then click Open
@@ -40,7 +40,7 @@ The app needs macOS 13 or later, as Electron 45 and Bun 1.3 do.
   attaches to the one already running, and opens the web app in a window titled with the project.
   Dropping a folder on the Dock icon does the same.
 - **File › Open Recent** and the Home window's **Projects** list show your recent projects (20 at
-  most), with host status, Open, Show in Finder, Stop Host and Remove. The web app's own workspace
+  most), with their status, Open, Show in Finder, Stop Agents and Remove. The web app's own workspace
   picker switches a window between projects, and the window title follows. A window lists the
   projects that existed when it loaded; **View › Reload (⌘R)** refreshes the list.
 - **Join a Team…** (first screen, project list, File menu) joins a project that runs on someone else's
@@ -67,7 +67,7 @@ The app needs macOS 13 or later, as Electron 45 and Bun 1.3 do.
   - Click a computer for its page: status, the last problem with its fix button (Retry, Trust Key…,
     Set Up Key Login…, Install LM…, Update LM…, Edit…), how it is reached, **Test Connection**,
     **Update LM on This Computer…** when it runs an older LM, its projects, **Edit…** (name, address,
-    key, jump host), **Disconnect** and **Remove…** (optionally stopping LM's hosts and web app there).
+    key, jump host), **Disconnect** and **Remove…** (optionally stopping LM's agents and web app there).
   - **SSH Keys…** lists this Mac's keys with their fingerprints, shows each public key with a Copy
     button, and creates LM's own key after you agree.
   - A computer whose host key changed is never connected to on its own. LM shows the saved and the
@@ -93,15 +93,20 @@ The app needs macOS 13 or later, as Electron 45 and Bun 1.3 do.
 ## What quitting does
 
 Quitting LM closes its windows, stops the app's own web server and ends its SSH connections. LM
-hosts keep running on this Mac and on your machines, so scheduled agents keep working. Opening the
-app again attaches to them. To stop a host, use Stop Host in Projects. To stop LM on a machine,
-use Remove… with "Also stop LM's hosts and web app there" ticked.
+hosts keep running on this Mac and on your machines, so agents keep working. Opening the app again
+attaches to them. **Stop Agents** in Projects stops a project's host. To stop LM on a machine, use
+Remove… with "Also stop LM's agents and web app there" ticked.
+
+LM says this once, in a message with Quit and Cancel, the first time you quit with ⌘Q or the menu while
+an agent works (`src/quit.ts`). Quit in the Dock, an update, a logout and a restart of the Mac all send
+macOS's own quit. LM can't tell them apart, so none of them gets the message. Without an answer LM quits
+after 45 seconds, and says it again the next time.
 
 ## Updating
 
 Replace LM.app and open it. The new version unpacks its own LM, moves idle hosts to it and removes the
 old one when nothing uses it. A host with work in progress keeps running the previous LM, and Projects
-offers **Restart Host**. Agents, tasks, conversations and accounts are in `~/.loxomi` and don't change.
+offers **Restart Agents**. Agents, tasks, conversations and accounts are in `~/.loxomi` and don't change.
 An install that used a checkout keeps it, whether it was chosen in Settings or came from the build.
 
 ## How it works
@@ -153,7 +158,7 @@ would add a Rust toolchain to the build, and Claude's and Codex's desktop apps a
 ```sh
 bun test test/unit                         # projects, hosts, windows/menu, machines (fake CLI)
 npm run e2e                                # packaged app on This Mac: open, conversation, board,
-                                           # approvals, settings, switching, quit, relaunch, Stop Host
+                                           # approvals, settings, switching, quit, relaunch, Stop Agents
 LM_E2E_SSH_DIR=DIR LM_E2E_SSH_PORT=2251 LM_E2E_SSH_CONTAINER=lm-desktop-bare \
   npm run e2e:machines                     # packaged app, guided SSH flow on the bare Docker machine
 npm run e2e:team                           # after a --release build: a new HOME joins a project of another HOME through
@@ -161,7 +166,9 @@ npm run e2e:team                           # after a --release build: a new HOME
 npm run e2e:team-google                    # a short run of the same with the stand-in for Google. Run it before the next one
 LM_REAL_GOOGLE=FILE npm run e2e:team-google # with Google itself, for a person who signs in in their own browser
                                            # (-- open; without it, it stops before Google)
+bun test/person/person.ts start new owner  # lets an agent use LM like a person: docs/TESTING.md
 npm run e2e:approvals                      # packaged app approving a real approval request
+npm run e2e:chat-report                    # packaged app showing the Orchestrator's report on a finished job, and nothing else of that turn
 npm run e2e:builtin -- fresh               # after a --release build: the mounted .dmg with a new HOME, no tools
                                            # and no checkout, to an agent's reply (stub installers and account)
 npm run e2e:builtin -- override            # installs that use a checkout keep it
@@ -199,7 +206,5 @@ stand-in installer scripts), and `LM_TEAMS_GOOGLE` (a stand-in for Google on 127
   ([how](../../docs/REMOTE-HOSTING.md#joining-from-lmapp)).
 - Not notarized and signed ad hoc, so macOS asks before it opens a downloaded copy the first time.
 - Apple silicon (arm64) build only.
-- The built-in LM has no Claude Agent SDK, so it can't add a Claude account only to read its plan usage
-  (**usage sign-in**). **Sign in with Claude** works and shows usage. A checkout has both.
 - A Codex account connected in Settings › Accounts belongs to that project. `codex login` accounts work in
   every project.

@@ -7,30 +7,73 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Icon } from "@/components/icons";
 import { Switch } from "@/components/ui/switch";
-import { agentsWorking, dreamsText, parseMaxAgents, type AgentSettingsReply, type Dreaming } from "../lib/agent-settings";
+import { agentsWorking, awakeText, dreamsText, parseMaxAgents, type AgentSettingsReply, type Awake, type Dreaming } from "../lib/agent-settings";
 import { rpc } from "../lib/client";
 
 // A refusal of the op itself: a page server, connector or relay that doesn't offer it yet.
 const UNAVAILABLE = new Set([400, 403, 404, 405, 501]);
 
-/** Whether idle agents look for ways to work better (task 704). It saves at once, like every switch in Settings. */
+/** Whether idle agents get turns of their own (tasks 704 and 1202). It saves at once, like every switch in Settings. */
 function DreamingSwitch({ project, value, onSaved }: { project: string; value: Dreaming; onSaved: (reply: AgentSettingsReply) => void }) {
-  const id = useId(), about = id + "-about";
-  const [saving, setSaving] = useState<boolean>();
+  const id = useId(), about = id + "-about", everywhere = id + "-all";
+  const [saving, setSaving] = useState<{ dreaming?: boolean | null; dreamingAll?: boolean }>();
   const [error, setError] = useState("");
-  const line = dreamsText(value);
+  const save = async (change: { dreaming?: boolean | null; dreamingAll?: boolean }) => {
+    setSaving(change); setError("");
+    try { onSaved(await rpc<AgentSettingsReply>({ op: "agent-settings", project, ...change })); }
+    catch (e) { setError((e as Error).message); }
+    setSaving(undefined);
+  };
   return <div className="mt-4 grid max-w-md gap-2 border-t border-border pt-4">
     <div className="flex items-center gap-2">
-      <Switch id={id} aria-describedby={about} checked={saving ?? value.on} disabled={saving !== undefined} onCheckedChange={async on => {
-        setSaving(on); setError("");
-        try { onSaved(await rpc<AgentSettingsReply>({ op: "agent-settings", project, dreaming: on })); }
-        catch (e) { setError((e as Error).message); }
-        setSaving(undefined);
-      }}/>
+      <Switch id={id} aria-describedby={about} checked={saving?.dreaming ?? value.on} disabled={saving !== undefined} onCheckedChange={on => void save({ dreaming: on })}/>
       <Label htmlFor={id}>Dreaming</Label>
     </div>
-    <p id={about} className="text-xs text-muted-foreground">About once a day, each idle agent looks back at its last jobs and may propose a better way to work on
-      the message board. This uses your accounts&apos; limits.</p>
+    <p id={about} className="text-xs text-muted-foreground">Idle agents get a short turn when something waits for them: a proposal, a reply, a message board thread or a
+      job they finished. At most one an hour, and three a day of their own. There they write on the message board, and each can give itself one task. This uses your
+      accounts&apos; limits, but only while plenty is left.</p>
+    {dreamsText(value).map(line => <p key={line} role="status" className="text-xs text-muted-foreground">{line}</p>)}
+    {value.all !== undefined && <div className="mt-2 grid gap-2">
+      <div className="flex items-center gap-2">
+        <Switch id={everywhere} aria-describedby={everywhere + "-about"} checked={saving?.dreamingAll ?? value.all} disabled={saving !== undefined}
+          onCheckedChange={on => void save({ dreamingAll: on })}/>
+        <Label htmlFor={everywhere}>Dreaming in all projects</Label>
+      </div>
+      <p id={everywhere + "-about"} className="text-xs text-muted-foreground">For every project on this computer without a choice of its own, new ones too.
+        {value.own === null ? " This project follows it." : " This project has its own choice."}</p>
+      {value.own !== null && <Button type="button" variant="outline" size="xs" className="justify-self-start" disabled={saving !== undefined}
+        onClick={() => void save({ dreaming: null })}>Follow all projects here</Button>}
+    </div>}
+    {error && <Alert variant="destructive" role="alert"><AlertDescription className="text-foreground">Not saved. {error}</AlertDescription></Alert>}
+  </div>;
+}
+
+/** Whether the Mac may go to sleep while agents work (task 1242). One choice for every project on that Mac. */
+function AwakeSwitch({ project, value, onSaved }: { project: string; value: Awake; onSaved: (reply: AgentSettingsReply) => void }) {
+  const id = useId(), about = id + "-about", battery = id + "-battery", batteryAbout = battery + "-about";
+  const [saving, setSaving] = useState<{ keepAwake?: boolean; keepAwakeOnBattery?: boolean }>();
+  const [error, setError] = useState("");
+  const line = awakeText(value), on = saving?.keepAwake ?? value.on;
+  const save = async (change: { keepAwake?: boolean; keepAwakeOnBattery?: boolean }) => {
+    setSaving(change); setError("");
+    try { onSaved(await rpc<AgentSettingsReply>({ op: "agent-settings", project, ...change })); }
+    catch (e) { setError((e as Error).message); }
+    setSaving(undefined);
+  };
+  return <div className="mt-4 grid max-w-md gap-2 border-t border-border pt-4">
+    <div className="flex items-center gap-2">
+      <Switch id={id} aria-describedby={about} checked={on} disabled={!!saving} onCheckedChange={keepAwake => void save({ keepAwake })}/>
+      <Label htmlFor={id}>Keep this Mac awake while agents work</Label>
+    </div>
+    <p id={about} className="text-xs text-muted-foreground">Otherwise a Mac that nobody uses goes to sleep, and its agents stop until it wakes. This counts for
+      all projects on the Mac that runs this project. The display may still turn off. Closing the lid still puts the Mac to sleep, unless it has power and an
+      external display. So do Sleep in the Apple menu and an empty battery.</p>
+    {on && <div className="flex items-center gap-2">
+      <Switch id={battery} aria-describedby={batteryAbout} checked={saving?.keepAwakeOnBattery ?? value.battery} disabled={!!saving}
+        onCheckedChange={keepAwakeOnBattery => void save({ keepAwakeOnBattery })}/>
+      <Label htmlFor={battery}>Also on battery</Label>
+      <span id={batteryAbout} className="text-xs text-muted-foreground">The battery then runs down faster.</span>
+    </div>}
     {line && <p role="status" className="text-xs text-muted-foreground">{line}</p>}
     {error && <Alert variant="destructive" role="alert"><AlertDescription className="text-foreground">Not saved. {error}</AlertDescription></Alert>}
   </div>;
@@ -97,6 +140,7 @@ export default function AgentSettings({ project }: { project: string }) {
       <h2 id={id + "-heading"}><Icon name="agents"/> Agents {data?.status === "ok" && <small>{agentsWorking(data.working)}</small>}</h2>
       {body}
       {data?.status === "ok" && data.dreaming && <DreamingSwitch project={project} value={data.dreaming} onSaved={setData}/>}
+      {data?.status === "ok" && data.awake && <AwakeSwitch project={project} value={data.awake} onSaved={setData}/>}
     </section>
   </div>;
 }

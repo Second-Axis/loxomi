@@ -15,7 +15,7 @@ final class ProjectModel {
     var board: Board?
     var closed: [TaskSummary] = []
     var boardError: String?
-    /// Questions agents have open for the owner, oldest first, as of the last read.
+    /// Questions agents have open for whoever is here, oldest first, as of the last read.
     private var ownerAsks: [OwnerAsk] = []
     /// Answers on their way, and the questions answered from this device: hidden at once, whatever the last read says.
     var answering = Set<String>()
@@ -34,6 +34,9 @@ final class ProjectModel {
     var signinUnavailable: String?
     /// The host still calls a check running after this screen followed it for a while.
     var teamStalled = false
+    /// Settings › Teammates: the open sheet for a person who is being added or gets a new code. It is here and not in the view,
+    /// so that a code which shows only once is still there after a folding iPhone opens or closes.
+    var invite: InviteFlow?
 
     /// The names of the agents' chats, by agent id, for links in agents' text.
     var chatNames: [String: String] {
@@ -111,6 +114,7 @@ final class ProjectModel {
     }
 
     func refreshApprovals() async {
+        if member { return }
         do { approvals = try await client.approvals(ref); approvalsError = nil }
         catch is CancellationError {}
         catch { approvalsError = message(error) }
@@ -126,8 +130,9 @@ final class ProjectModel {
         catch { boardError = message(error) }
     }
 
-    /// Only the owner may edit the board, so a teammate's board has no Needs you group.
-    var needsYou: [TaskSummary] { BoardModel.needsYou(board?.tasks ?? [], owner: board?.canEdit ?? false) }
+    /// What waits for whoever is here, the owner or a teammate.
+    var needsYou: [TaskSummary] { BoardModel.needsYou(board?.tasks ?? []) }
+    var member: Bool { client.member }
 
     var openAsks: [OwnerAsk] { ownerAsks.filter { !answered.contains($0.id) } }
     /// The question open on a task, until it is answered here.
@@ -143,7 +148,7 @@ final class ProjectModel {
     /// closed: it was answered elsewhere or taken back before. failed: the question is still open.
     enum AnswerOutcome: Equatable { case sent, closed(String), failed(String) }
 
-    /// Sends the owner's answer, once however often it is pressed.
+    /// Sends the answer, once however often it is pressed.
     func answer(_ ask: OwnerAsk, _ answer: OwnerAnswer) async -> AnswerOutcome {
         guard let factory else { return .failed("This project has no Factory queue.") }
         guard !answering.contains(ask.id), !answered.contains(ask.id) else { return .sent }
@@ -177,11 +182,40 @@ final class ProjectModel {
         var follows = 0
         while !Task.isCancelled {
             await refreshTeam()
-            let checking = if case .ok(_, let accounts?) = team { accounts.contains(where: \.checking) } else { false }
+            let checking = if case .ok(_, let accounts?, _) = team { accounts.contains(where: \.checking) } else { false }
             follows = checking ? follows + 1 : 0
             teamStalled = follows > 15
             try? await Task.sleep(for: .seconds(checking && !teamStalled ? 2 : 15))
         }
+    }
+
+    /// Who is in this project's Factory, once the host has said so.
+    var people: TeamPeople? { if case .ok(_, _, let people) = team { people } else { nil } }
+
+    /// One change in Settings › Teammates. What the screen shows afterwards is what the host says, also when it refused.
+    func changeTeam<T: Sendable>(_ change: @MainActor (_ factory: String) async throws -> T) async throws -> T {
+        guard let factory else { throw LMError(status: 404, code: nil, message: "This project has no Factory.") }
+        do {
+            let result = try await change(factory.id)
+            await refreshTeam()
+            return result
+        } catch {
+            await refreshTeam()
+            throw error
+        }
+    }
+
+    func setCapacity(_ capacity: Capacity) async throws {
+        let revision = people?.revision
+        try await changeTeam { try await client.setCapacity(ref, factory: $0, capacity, revision: revision) }
+    }
+
+    func setMember(_ member: String, role: TeamRole, newCode: Bool = false) async throws -> IssuedCode {
+        try await changeTeam { try await client.setMember(ref, factory: $0, member: member, role: role, newCode: newCode) }
+    }
+
+    func removeMember(_ member: String) async throws {
+        try await changeTeam { try await client.removeMember(ref, factory: $0, member: member) }
     }
 
     /// A new Sign in with Claude for this project's Factory, or nil before the Factory is known.
@@ -223,10 +257,10 @@ final class ProjectModel {
         catch { notice = message(error); return nil }
     }
 
-    func createTask(title: String, request: String, urgency: Urgency) async -> Bool {
+    func createTask(title: String, request: String, assignee: String? = nil, urgency: Urgency) async -> Bool {
         guard let factory else { notice = "This project has no Factory queue."; return false }
         do {
-            _ = try await client.createTask(ref, factory: factory.id, title: title, request: request, urgency: urgency, requestKey: RequestKey.make())
+            _ = try await client.createTask(ref, factory: factory.id, title: title, request: request, assignee: assignee, urgency: urgency, requestKey: RequestKey.make())
             await refreshBoard()
             return true
         } catch { notice = message(error); return false }

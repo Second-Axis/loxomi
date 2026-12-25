@@ -50,7 +50,7 @@ test("Claude Code: every prompt that is not a wake is sent unchanged and reports
   }
 });
 
-test("Claude Code: the version probe parses --version once per binary and treats failure as unknown", () => {
+test("Claude Code: the version probe parses --version once per binary and treats failure as unknown", async () => {
   const dir = mkdtempSync(join(tmpdir(), "claude-version-"));
   const write = (name: string, body: string) => {
     const path = join(dir, name);
@@ -61,7 +61,7 @@ test("Claude Code: the version probe parses --version once per binary and treats
   const current = write("current", 'echo "2.1.223 (Claude Code)"');
   let probed: number[] | null;
   try {
-    probed = claudeCodeVersion(current);
+    probed = await claudeCodeVersion(current);
   } catch {
     probed = null;
   }
@@ -69,10 +69,10 @@ test("Claude Code: the version probe parses --version once per binary and treats
   expect(probed === null || probed.join(".") === "2.1.223").toBe(true);
   if (probed) {
     writeFileSync(current, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n');
-    expect(claudeCodeVersion(current)).toEqual([2, 1, 223]);
+    expect(await claudeCodeVersion(current)).toEqual([2, 1, 223]);
   }
-  expect(claudeCodeVersion(write("broken", "exit 3"))).toBeNull();
-  expect(claudeCodeVersion(join(dir, "missing"))).toBeNull();
+  expect(await claudeCodeVersion(write("broken", "exit 3"))).toBeNull();
+  expect(await claudeCodeVersion(join(dir, "missing"))).toBeNull();
 });
 
 test("Codex: a Queue wake is the labelled structured reference with turnTrigger loxomi.queue_wake; other turns are unchanged", () => {

@@ -4,7 +4,7 @@ Research snapshot from December 19, 2026. The published figures below cover full
 
 ## Where things stand, December 21, 2026
 
-LM is meant to run many pieces of work at once and finish sooner at the same accuracy as the plain CLI. The runs so far mostly measured something else: one tightly coupled task, split between agents.
+LM is meant to run many pieces of work at once and finish sooner at the same accuracy as the plain CLI. That is the goal, and no run has shown it yet. The runs up to December 21 mostly measured something else: one tightly coupled task, split between agents.
 
 ### GPT-6.3 Astra, max effort, 18 Software tasks, one attempt each
 
@@ -29,7 +29,7 @@ In benchmark mode Claude workers run in Claude Code's sandbox with no network, n
 
 An 18-worker rehearsal then exposed two ways LM could lose Claude Code's work. LM closed Claude Code at its first reply, which killed any command or subagent still running in the background and left the task unfinished. It also stopped Claude Code after three minutes without output, even during a long command. LM now waits for both. Runs before this fix can include tasks lost this way.
 
-### Next test: all 18 Software tasks in one request, Claude Opus 5.5, max effort
+### The test for many tasks at once: all 18 Software tasks in one request, Claude Opus 5.5, max effort
 
 Give LM's orchestrator and one plain Claude Code session the same single request with all 18 tasks. The request sets no limit on helpers and does not say how to split the work. The LM host allows 18 workers at once, so its default of eight is not a cap.
 
@@ -39,7 +39,7 @@ Give LM's orchestrator and one plain Claude Code session the same single request
 * **Machine:** both sides run one after the other on the same Mac, with 14 CPUs and 9.7 GiB shared by all Linux environments. Both requests state this. Memory pressure can lower either score.
 * **Limits:** one attempt per side shows whether the setup works and whether a gap is large. It cannot settle a small difference. Earlier LM work already used these tasks, so they are development data.
 
-A rehearsal on December 21 gave each side a trivial request: run one command in each of six folders, at high effort. Both ran all six at once. Plain Claude Code settled in 25 seconds and LM in 49. LM took 17 seconds to send out the work and another 15 to close the request after the last worker finished. That measures coordination overhead only. No scored Opus result exists yet.
+A rehearsal on December 21 gave each side a trivial request: run one command in each of six folders, at high effort. Both ran all six at once. Plain Claude Code settled in 25 seconds and LM in 49. LM took 17 seconds to send out the work and another 15 to close the request after the last worker finished. That measures coordination overhead only.
 
 ## Direct comparisons for the exact models
 

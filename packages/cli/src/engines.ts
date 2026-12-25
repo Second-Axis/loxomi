@@ -3,18 +3,19 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { subscriptionReviewer } from "./subscriptionReviewer";
 import { AutoEngine, candidates, splitCommand, type Engine, type ModelPlanStep, type Pool, type Routing, type Principal, type Provider, type LedgerLike, type UserPrincipal } from "@secondaxis/core";
-import type { CredentialSource } from "./protocol";
+import { isSubscriptionAccount, isTeamAccount, type CredentialSource } from "./protocol";
 import { isWorkspaceTool, loadDeveloperPolicy } from "./policyImport";
 import type { Roles } from "./roles";
 import { inspectRead, protectedPath, shellLimit } from "./readOnlyShell";
 import { Accounts, engine, label, tags } from "./accounts";
-import { modelName, modelRoute, savedChoice, switchable } from "./models";
+import { claudeModelId, modelName, modelRoute, savedChoice, switchable } from "./models";
 import { discovered, refreshCatalog } from "./modelCatalog";
 import { Claude } from "./claude";
 import { Codex } from "./codex";
-import { Subscriptions } from "./subscriptions";
+import { codexHome, Subscriptions } from "./subscriptions";
+import { codexClient } from "./teamCredentials";
 import { resolveProviderConfig } from "./config";
-import type { NextTurn, Usage } from "./dreaming";
+import type { Usage } from "./dreaming";
 
 export function selection(args = process.argv.slice(2), store = new Accounts()) {
   const flag = (name: string) => {
@@ -32,9 +33,11 @@ export function selection(args = process.argv.slice(2), store = new Accounts()) 
     ...(pin ? { pin: label(pin) } : {}),
     ...(mode !== "auto" ? { only: engine(mode) } : {}),
   };
+  const claude = flag("--claude-model") ?? store.model("claude");
   return {
     route,
-    claude: flag("--claude-model") ?? store.model("claude"),
+    // "opus" becomes the exact model, so the screen names what runs.
+    claude: claude && claudeModelId(claude),
     codex: flag("--codex-model") ?? store.model("codex"),
   };
 }
@@ -53,11 +56,15 @@ export interface TeamCapacity {
   engines?(author: Principal): Engine[];
 }
 export function native(owner: string, cwd: string, scope = "main", accepts?: (id: string, author: Principal) => boolean,
-  defaultModel: string | (() => string) = "auto", team?: TeamCapacity) {
+  defaultModel: string | (() => string) = "auto", team?: TeamCapacity, ownersAlone?: (session: string) => boolean) {
   const store = new Accounts();
   const { route, claude, codex } = selection(process.argv.slice(2), store);
   const installed = join(homedir(), ".local", "bin", "claude");
-  const personal = new Subscriptions(store);
+  // Codex answers what an account has used without starting a model. That takes the account's own login, so it is asked in its home.
+  const personal = new Subscriptions(store, true, Date.now, async (account) => {
+    const { used, resetsAt, failure } = await codexClient(store.codexBinary, (codex) => [codex]).probe(codexHome(store, account));
+    return used === undefined || failure ? undefined : { used, ...(resetsAt ? { resetsAt } : {}) };
+  });
   const pool = team ? team.pool(personal) : personal;
   const alternatives = process.argv.includes("--codex-model") ? [] : store.alternatives("codex");
   const pinned = () => !route.pin ? undefined
@@ -82,24 +89,27 @@ export function native(owner: string, cwd: string, scope = "main", accepts?: (id
       },
       ...(accepts ? { accepts } : {}),
       ...(team ? { members: team.members } : {}),
+      ...(ownersAlone ? { ownersAlone } : {}),
     });
   }, defaultModel, () => autoPlan(route, { claude, codex }, pinned()), team?.engines && ((who) => team.engines!(who)));
 }
 
-/** What LM knows about the account that would run the owner's next turn like this one. Undefined when no account can, or when
- *  it would be one that somebody else shares. */
-export async function planUsage(owner: UserPrincipal, next: NextTurn, team?: TeamCapacity, store = new Accounts()): Promise<Usage | undefined> {
+/** What LM knows about each of the owner's own accounts that can run this model (what the owner chose for an agent, or
+ *  "auto"), the preferred engine's first. Never one that a teammate shares, and never the team's API key. */
+export async function planUsage(owner: UserPrincipal, model: string, team?: TeamCapacity, store = new Accounts()): Promise<Usage[]> {
   const personal = new Subscriptions(store), pool = team ? team.pool(personal) : personal;
-  const route = modelRoute(selection(process.argv.slice(2), store).route, savedChoice(next.model)), accounts = await pool.accounts(owner, owner);
-  const [account] = candidates(accounts, pool, route, next.last);
-  if (!account || account.lent) return;
-  const used = personal.measured(account, pool.limits(account.name));
-  if (used !== undefined) return { used };
-  // A Claude setup token can't read its usage, and Claude Code often says only that a turn may go on. A sign on another
-  // account of that kind counts too: this one may be what is left for the owner's work.
-  const signs = candidates(accounts, { accounts: async () => accounts, limits: () => undefined, record() {} }, route)
-    .filter((a) => !a.lent && a.provider === account.provider).map((a) => personal.near(a.name, pool.limits(a.name)));
-  return { kind: account.provider === "claude" ? "Claude" : "Codex", near: signs.find((s) => s === "refused") ?? signs.find((s) => s) };
+  const mine = (await pool.accounts(owner, owner)).filter((a) => !a.lent && !isTeamAccount(a));
+  // One that is used up counts too: LM says when it has room again.
+  return candidates(mine, { accounts: async () => mine, limits: () => undefined, record() {} }, modelRoute(selection(process.argv.slice(2), store).route, savedChoice(model))).map((a) => {
+    const windows = personal.windows(a, pool.limits(a.name)), kind = a.provider === "claude" ? "Claude" as const : "Codex" as const;
+    const known = { account: a.name, kind, label: store.signins.labelOf(a.name) ?? (a.local ? "Codex login" : isSubscriptionAccount(a) ? kind + " account" : a.name) };
+    // A warning counts whatever the figure is.
+    if (windows.length) return { ...known, windows, near: personal.near(a.name, pool.limits(a.name)) };
+    // A Claude setup token can't read its usage, and Claude Code often says only that a turn may go on. A sign on another
+    // account of that kind counts too: this one may be what is left for the owner's work.
+    const signs = mine.filter((o) => o.provider === a.provider).map((o) => personal.near(o.name, pool.limits(o.name)));
+    return { ...known, near: signs.find((s) => s === "refused") ?? signs.find((s) => s) };
+  });
 }
 
 /** Read each engine's own model list in the background (modelCatalog.ts), from the same binaries turns use.

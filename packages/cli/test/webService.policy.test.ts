@@ -21,6 +21,7 @@ import { workspaceId } from "../src/agentStore";
 import { TeamStore, teamSettingsApi, type LoginClient } from "../src/teamCredentials";
 import { factoryRoutes, queueRole, taskQueueApi } from "../src/taskQueueApi";
 import { Lab, cleanupAfterEach, test } from "./fixtures/webLab";
+import { opensWakes } from "./opensWakes";
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 
 cleanupAfterEach();
@@ -114,7 +115,7 @@ function factoryHost(lab: Lab, script: Record<string, Call[]>, decide: (seen: Se
       };
       const provider = switchable(owner.id, (choice) => new AutoEngine({
         owner: owner.id, cwd: lab.root, scope: role.name, accepts: role.accepts,
-        route: modelRoute({ preferred: "claude" }, choice), adapters: { claude: fake, codex: fake },
+        route: modelRoute({ preferred: "claude" }, choice), adapters: { claude: opensWakes(fake), codex: opensWakes(fake) },
         pool: { accounts: async () => [{ name: "fake", provider: choice.provider ?? "claude", tags: [] }], limits: () => undefined, record() {} },
       }), role.model);
       return new AgentLoop({
@@ -429,7 +430,7 @@ async function memberHost(lab: Lab, script: Record<string, Call[]>) {
       };
       const engine = new AutoEngine({
         owner: owner.id, cwd: lab.root, scope: role.name, accepts: role.accepts, members: capacity.members,
-        route: { preferred: "codex" }, adapters: { claude: fake, codex: fake }, pool: capacity.pool(ownerPool),
+        route: { preferred: "codex" }, adapters: { claude: opensWakes(fake), codex: opensWakes(fake) }, pool: capacity.pool(ownerPool),
       });
       return new AgentLoop({
         ledger: l, sessionId, provider: engine, broker: b, agent: { kind: "agent", id: role.name },

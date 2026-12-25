@@ -16,6 +16,7 @@ import { Relay } from "../../../remote/src/relay";
 import { fakeGoogle } from "../../../remote/test/fakeGoogle";
 import { CLIENT_ID, DOMAIN } from "../../../remote/test/fixtures";
 import { FAKE_CLIENT_ID, FakeClaudeOAuth } from "../fakeClaudeOAuth";
+import { turnTask } from "../turnTask";
 import { bringHost, cleanHosts, type Script } from "./bringHost";
 import { inventOwnAgents, inventPerson, SESSIONS } from "./inventedSessions";
 
@@ -25,7 +26,7 @@ const SECRET = "s".repeat(40), LAUNCHER = join(import.meta.dir, "../../../../lox
 /** The setup agent on the owner's Mac: the price import becomes new, form care goes into the agent that the owner has, and
  *  release notes are left out where an agent writes them already. */
 export const merging: Script = async (name, t, call) => {
-  const task = Number(/delivers shared queue task (\d+)/.exec(t.instructions)?.[1]);
+  const task = turnTask(t);
   if (name !== "setup" || !task) return;
   const b = await call("factory_brought", { task }), of = (id: string) => b.team.find((m: { id: string }) => m.id === id);
   const parts = b.brought.map((a: { id: string; name: string; broughtBefore: string | null; instructions: string }) => {

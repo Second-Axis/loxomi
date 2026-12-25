@@ -90,6 +90,12 @@ export async function refreshCatalog(
   return next;
 }
 
+/** The family and version in a Claude model ID: claude-opus-5-6 is opus 5.6. A dated snapshot has the same version. */
+export function claudeVersion(id: string) {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  return m ? { family: m[1]!, major: Number(m[2]), minor: Number(m[3] ?? 0) } : undefined;
+}
+
 /** "Claude Opus 5.6" from claude-opus-5-6 (a dated snapshot drops its date). Otherwise the head of Claude Code's
  *  own description ("Opus 5.6 · …"), or the ID itself. */
 export function claudeName(id: string, description = "") {

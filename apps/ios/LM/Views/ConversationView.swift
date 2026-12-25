@@ -16,6 +16,7 @@ struct ConversationView: View {
     @Environment(\.agentNames) private var agentNames
     @State private var answering: (id: String, text: String)?
     @State private var answerText = ""
+    @State private var place = ChatPlace()
 
     private var worker: Worker? { project.directory?.workers.first { $0.agentId == chat.session } }
     private var sessionRow: SessionRow? { project.directory?.sessions.first { $0.sessionId == chat.session } }
@@ -38,6 +39,7 @@ struct ConversationView: View {
                     }
                     ForEach(chat.rows) { row in
                         rowView(row)
+                            .onGeometryChange(for: ChatPlace.Row.self) { ChatPlace.Row($0) } action: { place.saw(row.id, $0) }
                             .id(row.id)
                     }
                     ForEach(chat.pending) { p in
@@ -48,19 +50,25 @@ struct ConversationView: View {
                         ActivityLine(text: line)
                             .id("activity")
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    // The space under the last message is part of the end. As padding it would make two ends 12 points
+                    // apart, and the chat would move from one to the other under the owner's finger.
+                    Color.clear.frame(height: 13).id("bottom")
                 }
                 .padding(.horizontal)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: chat.rows.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-            .onChange(of: chat.pending.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            .onScrollPhaseChange { _, phase, context in place.moved(phase, ChatPlace.Screen(context.geometry)) { show($0, proxy) } }
+            .onScrollGeometryChange(for: ChatPlace.Screen.self) { ChatPlace.Screen($0) } action: { place.changed($1) { show($0, proxy) } }
+            .onChange(of: chat.rows.count) { showEnd(proxy) }
+            .onChange(of: chat.pending.count) { showEnd(proxy) }
         }
         .safeAreaInset(edge: .top, spacing: 0) { ChatAsks(model: project, session: chat.session) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let worker, worker.ended {
+            if chat.closed != nil {
+                EmptyView()
+            } else if let worker, worker.ended {
                 Text(worker.description)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -69,9 +77,9 @@ struct ConversationView: View {
                     .background(.bar)
                     .accessibilityIdentifier("chatEnded")
             } else {
-                Composer(draft: $draft, focused: $focused, running: running, canChat: chat.detail?.canChat ?? true,
+                Composer(draft: $draft, focused: $focused, running: running && !project.member, canChat: chat.detail?.canChat ?? true,
                          stopping: chat.stopping, images: chat.draft, limits: chat.limits, canAttach: chat.detail?.isOwner ?? true,
-                         note: chat.hold(draft), ready: chat.canSend(draft), send: send, stop: { Task { await chat.interrupt() } })
+                         note: chat.hold(draft) ?? (worker?.shared == true ? "Teammates can read this chat." : nil), ready: chat.canSend(draft), send: send, stop: { Task { await chat.interrupt() } })
             }
         }
         .navigationTitle(title)
@@ -92,6 +100,7 @@ struct ConversationView: View {
                 }
             }
         }
+        .titleStays()
         .task { await chat.follow() }
         .task {
             guard arrived, !focusedOnce else { return }
@@ -116,7 +125,15 @@ struct ConversationView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            if chat.status == "Loading history" && !chat.live {
+            if let reason = chat.closed {
+                Image(systemName: "person.crop.circle.badge.exclamationmark")
+                    .font(.largeTitle)
+                    .foregroundStyle(.tertiary)
+                Text(reason)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("chatClosed")
+            } else if chat.status == "Loading history" && !chat.live {
                 ProgressView()
                 Text("Loading history…").foregroundStyle(.secondary)
             } else {
@@ -164,7 +181,7 @@ struct ConversationView: View {
             .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         case .approval(let id, _, let tool, let summary, let resolution):
             ApprovalCard(tool: tool, summary: summary, resolution: resolution, open: chat.openApproval(id) != nil,
-                         owner: chat.detail?.isOwner ?? false, busy: chat.acting.contains(id),
+                         busy: chat.acting.contains(id),
                          decide: { approved in Task { await chat.resolve(id, approved: approved) } })
         case .question(let id, _, let text, let options, let answered):
             QuestionCard(text: text, options: options, open: !answered && chat.openQuestion(id) != nil, busy: chat.acting.contains(id),
@@ -173,11 +190,119 @@ struct ConversationView: View {
         }
     }
 
+    private func showEnd(_ proxy: ScrollViewProxy) {
+        place.goToEnd()
+        withAnimation { show(.end, proxy) }
+    }
+
+    private func show(_ spot: ChatPlace.Spot, _ proxy: ScrollViewProxy) {
+        switch spot {
+        case .message(let id, let share): proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: share))
+        case .end: proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
     private func send() {
         guard chat.canSend(draft) else { return }
         let text = draft
         draft = ""
         Task { await chat.send(text) }
+    }
+}
+
+extension View {
+    /// On some screens iOS 27 puts the title bar away when a list scrolls down. A chat opens at its end, so its name
+    /// would never show there. A post on the message board has its title in the bar only then.
+    @ViewBuilder func titleStays() -> some View {
+        if #available(iOS 27.0, *) { toolbarMinimizationBehavior(.never, for: .navigationBar) } else { self }
+    }
+}
+
+/// Keeps the owner's place in a chat when its messages change height.
+///
+/// Messages off screen have guessed heights until they are drawn. A chat that scrolls to its end can stop at the guessed
+/// one: below its last message, with nothing on the screen, or above it, with the newest answer out of sight. And when
+/// the width changes, as when the phone turns, opens or closes, every message wraps again, so the same distance in points
+/// would show others.
+@MainActor
+final class ChatPlace {
+    enum Spot: Equatable {
+        /// The same share of the message's height and of the view's height meet.
+        case message(String, share: CGFloat)
+        case end
+    }
+
+    /// One message as the scroll view shows it.
+    typealias Row = ScrollPlace.Row
+
+    /// The chat's width, how tall its messages are, and how far the last one is below the lower edge.
+    struct Screen: Equatable {
+        var width: CGFloat, content: CGFloat, below: CGFloat
+        init(width: CGFloat, content: CGFloat, below: CGFloat) { (self.width, self.content, self.below) = (width, content, below) }
+        nonisolated init(_ g: ScrollGeometry) {
+            (width, content) = (g.containerSize.width, g.contentSize.height)
+            let shown = g.contentOffset.y + g.contentInsets.top + g.containerSize.height
+            // A chat shorter than the screen has nothing to scroll.
+            below = g.contentSize.height > g.containerSize.height ? (g.contentSize.height - shown).rounded() : 0
+        }
+        var atEnd: Bool { below < 40 }
+        var past: Bool { below < -1 }
+    }
+
+    /// Only the owner leaves the end.
+    private var atEnd = true
+    private var sentToEnd: ContinuousClock.Instant?
+    private var middle: Spot?
+    private var screen: Screen?
+    private var touched = false
+    private var still = true
+    private var settling: Task<Void, Never>?
+
+    func saw(_ id: String, _ row: Row) {
+        // The first look at a new width comes after the messages have moved. Only the place from before counts.
+        guard settling == nil, row.view.width == screen?.width, row.isInTheMiddle else { return }
+        middle = .message(id, share: row.share)
+    }
+
+    func moved(_ phase: ScrollPhase, _ now: Screen, _ show: (Spot) -> Void) {
+        still = phase == .idle
+        switch phase {
+        case .tracking, .interacting, .decelerating: touched = true
+        // A tap on the clock and VoiceOver scroll too. The chat's own way to its end starts right after goToEnd.
+        case .animating: if sentToEnd.map({ $0.duration(to: .now) > .seconds(0.5) }) ?? true { touched = true }
+        case .idle where touched: (touched, atEnd) = (false, now.atEnd)
+        default: if !now.atEnd { correct(now, show) }
+        }
+    }
+
+    func goToEnd() { (atEnd, sentToEnd) = (true, .now) }
+
+    private func correct(_ now: Screen, _ show: (Spot) -> Void) {
+        guard !touched, settling == nil, now.past || (still && atEnd && !now.atEnd) else { return }
+        show(.end)
+    }
+
+    func changed(_ new: Screen, _ show: @escaping (Spot) -> Void) {
+        let old = screen
+        screen = new
+        if let old, new.width != old.width {
+            settle(show)
+        } else if new.past || new.content != old?.content {
+            correct(new, show)
+        }
+    }
+
+    private func settle(_ show: @escaping (Spot) -> Void) {
+        let spot = atEnd ? .end : middle
+        settling?.cancel()
+        settling = Task { [weak self] in
+            for _ in 0..<6 {
+                if let spot { show(spot) }
+                try? await Task.sleep(for: .milliseconds(60))
+                if Task.isCancelled { return }
+            }
+            self?.settling = nil
+        }
     }
 }
 
@@ -298,8 +423,9 @@ struct ApprovalCard: View {
     let tool: String
     let summary: String?
     let resolution: String?
+    /// It waits for the person who reads this. The host lists to each person only what is theirs to decide: to a teammate
+    /// the calls to their own MCP servers, to the owner the owner's.
     let open: Bool
-    let owner: Bool
     let busy: Bool
     let decide: (Bool) -> Void
 
@@ -318,7 +444,7 @@ struct ApprovalCard: View {
                 Text(resolution == "approved" ? "Approved" : resolution == "denied" ? "Denied" : resolution.capitalized)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
-            } else if open && owner {
+            } else if open {
                 HStack {
                     Button("Deny", role: .destructive) { decide(false) }
                         .buttonStyle(.bordered)

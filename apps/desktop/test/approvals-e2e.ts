@@ -65,8 +65,10 @@ try {
   pass("approvals: frontend-lead's approval-gated call shows under \"Waiting on you\" in the orchestrator view (" + asked.replace(/\s+/g, " ").trim().slice(0, 120) + ")");
 
   await row.getByRole("button", { name: "Approve" }).click();
-  await panel.getByText(/^Approved /).waitFor({ timeout: 30_000 });
-  const confirmation = (await panel.getByText(/^Approved /).textContent()) ?? "";
+  // Until the next list comes, the row says it too.
+  const approved = panel.getByText(/^Approved .+ for /);
+  await approved.waitFor({ timeout: 30_000 });
+  const confirmation = (await approved.textContent()) ?? "";
   await shot(win, shots, "09-approval-approved");
   // The host's list, through the app's own bridge.
   let last: unknown;

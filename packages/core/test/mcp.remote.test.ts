@@ -9,11 +9,13 @@ const answer = (m: { id?: number; method: string; params?: { arguments?: { text?
   : m.method === "tools/list" ? { tools: [{ name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] }
   : { content: [{ type: "text", text: "echo: " + m.params?.arguments?.text }] };
 
+// Every stand-in names 127.0.0.1: without it, macOS can give out a port that another program has there, and that one answers.
+
 /** An HTTP+SSE server: GET /sse streams, POST /messages answers on the stream. */
 function sse(endpoint = "/messages?session=1") {
   let push: (event: string, data: string) => void = () => {};
   const seen: { path: string; auth: string | null }[] = [];
-  const server = Bun.serve({ port: 0, idleTimeout: 0, async fetch(req) {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     seen.push({ path: req.method + " " + path, auth: req.headers.get("authorization") });
     if (req.method === "GET" && path === "/sse")
@@ -43,7 +45,7 @@ test("an address that refuses streamable HTTP with a 4xx is opened as HTTP+SSE, 
 
 test("an event stream that names an address on another server gets no request and no credential there", async () => {
   let asked = 0;
-  const other = Bun.serve({ port: 0, fetch() { asked++; return new Response("", { status: 202 }); } });
+  const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { asked++; return new Response("", { status: 202 }); } });
   servers.push(other);
   const s = sse("http://127.0.0.1:" + other.port + "/messages");
   expect(openRemoteMcp("echo", { url: s.url, headers: { authorization: "Bearer t1" } }, { timeoutMs: 1000 })).rejects.toThrow();
@@ -53,7 +55,7 @@ test("an event stream that names an address on another server gets no request an
 
 test("a refused credential is reported as it is, with no second transport tried", async () => {
   const seen: string[] = [];
-  const server = Bun.serve({ port: 0, fetch(req) { seen.push(req.method); return new Response("nope", { status: 401 }); } });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) { seen.push(req.method); return new Response("nope", { status: 401 }); } });
   servers.push(server);
   const failed = await openRemoteMcp("x", { url: "http://127.0.0.1:" + server.port + "/mcp" }).catch((e: Error) => e);
   expect(failed).toBeInstanceOf(McpHttpError);
@@ -63,7 +65,7 @@ test("a refused credential is reported as it is, with no second transport tried"
 test("literal: ${VAR} in the address and headers is sent as written, never this host's environment", async () => {
   process.env.LM_TEST_SECRET = "from-the-environment";
   const seen: string[] = [];
-  const server = Bun.serve({ port: 0, async fetch(req) {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     seen.push(decodeURIComponent(req.url) + " " + req.headers.get("x-key"));
     const m = await req.json() as Parameters<typeof answer>[0];
     return Response.json({ jsonrpc: "2.0", id: m.id, result: answer(m) });

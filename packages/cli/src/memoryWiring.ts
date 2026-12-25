@@ -1,16 +1,14 @@
 // Whose memories an agent sees and where the ones it saves go.
 
-import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import type { MemoryStore } from "@secondaxis/core";
+import { answerOf, type MemoryStore } from "@secondaxis/core";
 
 /** One project for a repository and all its worktrees. A folder without a repository is its own project. */
 export function projectOf(dir: string): string {
   try {
-    const common = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (common) return realpathSync(basename(common) === ".git" ? dirname(common) : common);
+    const { code, out } = answerOf(["git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]), common = out.trim();
+    if (code === 0 && common) return realpathSync(basename(common) === ".git" ? dirname(common) : common);
   } catch { /* Not a repository. */ }
   return realpathSync(dir);
 }

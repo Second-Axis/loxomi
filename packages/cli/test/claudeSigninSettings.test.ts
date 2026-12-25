@@ -14,6 +14,7 @@ import { FakeClaudeOAuth, memoryKeys } from "./fakeClaudeOAuth";
 
 const owner: Principal = { kind: "user", id: "aakash", name: "aakash" };
 const kabir: Principal = { kind: "user", id: "kabir" };
+const stranger: Principal = { kind: "user", id: "nobody" };
 const FACTORY = "software-factory";
 const remote = { "x-loxomi-remote": "1" };
 
@@ -90,13 +91,13 @@ test("Settings offers one Sign in with Claude, and it runs LM's own flow; the ro
   expect(done.json.signin).toEqual({ id: s.id, label: "Work", state: "signed_in", account: expect.stringMatching(/^signin-[0-9a-f]{16}$/) });
   const id = done.json.signin.account;
 
-  // No usage sign-in was made: the only new row is LM's own sign-in, agent capacity for the owner.
+  // The only new row is LM's own sign-in, agent capacity for the owner.
   const rows = await w.held();
   expect(rows).toEqual([expect.objectContaining({
     id, provider: "claude", label: "Work", source: "claude-signin", state: "connected", pool: { eligible: true },
     account: { email: "work@example.com", plan: null }, canDisconnect: false, canRefresh: false,
   })]);
-  expect(((await w.call(owner, "GET", "/team")).json.accounts as AccountView[]).filter((a) => a.source === "usage-signin")).toEqual([]);
+  expect((await w.call(owner, "GET", "/team")).json.accounts).toHaveLength(1);
   // Never to a member. A relayed read lists it for the owner (task 370), but the email stays on this Mac.
   expect(await w.held(kabir)).toEqual([]);
   expect(await w.held(kabir, remote)).toEqual([]);
@@ -121,6 +122,44 @@ test("the relayed owner can sign in through the code page; members can't; remove
   expect(await w.call(owner, "DELETE", "/usage-signins/" + id)).toEqual({ status: 200, json: { id, removed: true } });
   expect(w.signins.list()).toEqual([]);
   expect(await w.held()).toEqual([]);
+});
+
+test("every sign-in request asks who it is first: a member 403, an outsider 404, a relayed remove 403 local_only; an id this host doesn't know is 404", async () => {
+  const w = world();
+  const id = await w.signIn("Work", "work@example.com");
+  const waiting = (await w.call(owner, "POST", "/usage-signins", { label: "Waiting" })).json.signin.id;
+  const requests = (login: string, account: string) => [
+    ["POST", "/usage-signins", { label: "Mine" }], ["GET", "/usage-signins/" + login, undefined], ["POST", "/usage-signins/" + login + "/code", { code: "abc#def" }],
+    ["POST", "/usage-signins/" + login + "/cancel", {}], ["DELETE", "/usage-signins/" + account, undefined],
+  ] as const;
+  for (const [method, path, body] of requests(waiting, id)) {
+    const seen = { method, path };
+    expect({ ...seen, ...(await w.call(kabir, method, path, body)) }).toMatchObject({ ...seen, status: 403, json: { code: "forbidden" } });
+    expect({ ...seen, ...(await w.call(kabir, method, path, body, remote)) })
+      .toMatchObject({ ...seen, status: 403, json: { code: method === "DELETE" ? "local_only" : "forbidden" } });
+    expect({ ...seen, status: (await w.call(stranger, method, path, body)).status }).toEqual({ ...seen, status: 404 });
+  }
+  expect((await w.call(kabir, "POST", "/accounts/" + id + "/refresh")).status).toBe(404);
+  // None of it touched the owner's sign-in or the login that waits.
+  expect(w.signins.list().map((v) => v.id)).toEqual([id]);
+  expect((await w.call(owner, "GET", "/usage-signins/" + waiting)).json.signin.state).toBe("waiting");
+  // us_…: a usage sign-in's id from before task 38.
+  for (const old of ["us_00000000000000a1", "cl_0000000000000000"]) for (const [method, path, body] of requests(old, old).slice(1))
+    expect({ path, ...(await w.call(owner, method, path, body)) }).toMatchObject({ path, status: 404, json: { code: "not_found" } });
+  for (const headers of [{}, remote])
+    expect(await w.call(owner, "POST", "/accounts/us_00000000000000a1/refresh", undefined, headers)).toMatchObject({ status: 404, json: { code: "not_found" } });
+});
+
+test("a host without Claude sign-ins offers none and answers the owner 404", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lm-signin-none-"));
+  const store = new TeamStore(root, FACTORY, owner, { keys: teamKeys() });
+  cleanup.push(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const api = teamSettingsApi(store), path = "/factories/" + FACTORY;
+  const call = (method: string, at: string, body?: object) =>
+    api(new Request("http://host" + path + at, { method, ...(body ? { body: JSON.stringify(body) } : {}) }), owner, path + at);
+  expect(((await (await call("GET", "/team")).json()) as Record<string, any>).canAdd.usageSignin).toBeUndefined();
+  expect((await call("POST", "/usage-signins", { label: "Work" })).status).toBe(404);
+  expect((await call("DELETE", "/usage-signins/signin-0000000000000000")).status).toBe(404);
 });
 
 test("a revoked login shows Sign in again; signing in again through Settings keeps the account's id", async () => {

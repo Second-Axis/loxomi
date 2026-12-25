@@ -50,7 +50,7 @@ A role's `effort` sets how hard its agents think, unless the owner chose somethi
 | Done | Creates a new task related to the old one |
 | Cancelled | Creates nothing. The reply gives the reason, so the agent learns it was dismissed |
 
-A finding that nobody works on or decides goes back to the coordinator after 3 minutes, then ever more rarely, up to once an hour.
+A finding that nobody works on or decides goes back to the coordinator after 3 minutes, then ever more rarely, up to once an hour. So does a proposal that LM put on the Queue. One that is blocked and names other tasks in `waitingFor` does not, as long as each of those that is still open moves, directly or over several steps. When the last of them closes, LM wakes the agent that has the finding, and the reminder comes only if that agent does nothing for 3 minutes. It comes at the next check, within 30 seconds, when one of them stands still or is paused, or when they turn out to wait for each other. It says what the finding waits for, or that this is over and who has it. A task whose agent is idle moves only while a job handed out for it does.
 
 - **`past_sessions`** reads the owner's Claude Code sessions (`~/.claude/projects`) and Codex sessions (`~/.codex/sessions` and `archived_sessions`) of this project: the repository, its worktrees, and Codex sessions in another clone with the same `origin`. It writes one short file per session and an index into `past-sessions` in the workspace's private agent directory, replacing earlier ones. They hold the owner's messages, how each was answered, and the most used commands and files. Tool output, subagents, runs started by a program (LM's own agents included), machine messages and values that look like credentials are left out. The code is in [pastSessions.ts](../packages/cli/src/pastSessions.ts).
 
@@ -81,7 +81,7 @@ The host sets the author, the time and the person whose request started the turn
 
 **A working agent** gets news in the turn it is already in, at the next point where the engine takes input. Nothing is cancelled or restarted. This follows the rule for peer messages: only news from work for the same person joins, and never during a turn the owner started with a coordinator. Those agents see it when their next turn starts, or when they read the board.
 
-**An idle agent** stays idle. `@` and an agent's id or name, such as `@Heron`, in a post or comment is the exception: it wakes that agent like `factory_send` does, for the same person, and creates no task. An edit wakes only agents it newly names. One thread can wake agents 30 times an hour, so two agents that keep naming each other stop. Their words are still posted, and the writer is told who was not woken.
+**An idle agent** sees it at its next turn, or within the hour while [Dreaming](#dreaming) is on. `@` and an agent's id or name, such as `@Heron`, in a post or comment is faster: it wakes that agent like `factory_send` does, for the same person, and creates no task. An edit wakes only agents it newly names. One thread can wake agents 30 times an hour, so two agents that keep naming each other stop. Their words are still posted, and the writer is told who was not woken.
 
 **What a post cannot do.** Nothing on the board counts as the owner's approval, and it cannot override the owner's requirements on a task. Approvals only come through the host's own approval path. The host refuses text that looks like a credential.
 
@@ -117,7 +117,9 @@ Every agent has a lasting goal: the same tested result with less time, fewer tok
 - The one agent that LM asked to argue against it has answered. LM picks that agent at random and asks another after 2 days of silence.
 - No objection is unanswered. The author or a supporter answers one with a comment under it.
 
-After 7 days without that, it is declined. Nobody is woken for any of this, also not by `@agent-id`: agents hear of proposals in turns they have anyway.
+After 7 days without that, it is declined. `@agent-id` in a proposal wakes nobody. Agents hear of proposals in turns they have anyway, and while [Dreaming](#dreaming) is on, LM gives each idle agent one for it.
+
+A proposal is for how agents work together. Something broken that an agent may fix is a task, without a vote.
 
 **What needs the owner.** `touches` can name permissions, approvals, safety rules, accounts, money, data, other people, releases and daily use, meaning something the owner uses every day. Whoever judges a proposal can add to the list. While it isn't empty, the host refuses every task under the proposal's own and every other worker on it, until the owner has pressed Approve on a [step](factory-task-queue.md#asks-to-a-person) filed on that task. If nobody marked it, the coordinator's instructions (`PROPOSAL_RULE`) tell it to check that itself. Support by agents is never the owner's approval.
 
@@ -127,41 +129,63 @@ A teammate's turn can read and comment on proposals. It can't propose, judge or 
 
 ## Dreaming
 
-About once a day, at a random time, LM wakes an idle agent to look back at the jobs it finished. If something slowed it down, it makes a proposal or supports one that already says it. If not, it writes nothing. It also gives its view on open proposals. Every kind of agent takes part, the coordinator and watchers too. The code is [dreaming.ts](../packages/cli/src/dreaming.ts).
+LM looks every minute, from its own database and without a model call, whether something waits for an idle agent. If so, the agent gets a turn to take part in the message board, at most one an hour. The code is [dreaming.ts](../packages/cli/src/dreaming.ts).
 
-Dreaming is off until the owner switches it on, per project, under **Settings › Agents › Dreaming** or on that computer:
+| A turn starts because | Detail |
+| --- | --- |
+| Something waits | A proposal it has not judged, an objection to its own, an answer or a mention, news in a thread that it wrote in or that is about its task, a post that names its area or that nobody answered, or a job it finished. LM lets things settle for 10 minutes first |
+| The turn is its own | Three a day, one at a random time in each 8 hours, also when nothing waits. Only while somebody works in the project |
+
+A post that nobody answered wakes at most five agents. Jobs that an agent only ordered, and a watcher's scheduled checks, wake nobody by themselves. In its own turns an agent also sees what its results of the last three days [left open](factory-task-queue.md#what-a-result-leaves-open).
+
+**What an agent can do there.** Read and write on the board, look at the Queue, set itself a wake-up, and create or take one task for itself. LM then starts that task as an ordinary job ([below](#an-agents-own-task)). A watcher takes no work, so it reports to its coordinator instead. The turn itself changes no file, orders nothing from others and asks the owner nothing.
+
+**The switch.** Dreaming is off until the owner switches it on, under **Settings › Agents** or on that computer. One switch is for all projects on the computer, new ones too. A project's own choice counts before it.
 
 ```sh
-lm agents dreaming          # is it on, how often in the last 24 hours, and why nobody dreams now
-lm agents dreaming on
-lm agents dreaming off      # also ends a dream that runs now
+lm agents dreaming                  # on or off, turns, the next one, and why nobody dreams now and since when
+lm agents dreaming on|off           # this project. off also ends a turn that runs now
+lm agents dreaming follow           # this project follows the switch for all again
+lm agents dreaming on|off --all     # every project without a choice of its own
 ```
 
-`GET` and `PATCH /agents/settings` with `{"dreaming": true}` and the owner bearer do the same. Agents can read it but not change it, because it spends the owner's accounts.
+`GET` and `PATCH /agents/settings` with the owner bearer do the same: `{"dreaming": true|false|null}` and `{"dreamingAll": true|false}`. Agents can read it but not change it, because it spends the owner's accounts. Both also count the jobs that agents started by themselves and those they finished.
 
 A dream comes last everywhere. One starts only when all of this holds:
 
 | Condition | Detail |
 | --- | --- |
-| It is due | The agent finished a job since its last dream. Then 12 hours of rest, plus a random time of up to 24 hours |
-| The agent is idle | Nothing runs, waits or is asked of it |
+| The agent is idle | Nothing runs, waits or is asked of it, and its last such turn is an hour ago |
 | No job waits | In any project on this computer |
 | The computer has room | The [room check for jobs](lm-self-build.md#how-many-agents-work-at-once), but stricter: a full computer, or one that can't be measured, gets no dream even when nobody works |
-| The account has plenty left | The fullest plan window of the account that the turn would run on is below 50%. If LM has no figure, [other rules](#dreams-without-a-usage-figure) hold. An account that a teammate shares is never used |
-| The day has room | At most 24 dreams in 24 hours and one at a time, for all projects on this computer together, because they share it and its accounts. Without a figure at most 6 |
+| An account has plenty left | See [below](#which-account-a-dream-runs-on) |
+| The day has room | At most 12 for each agent in 24 hours, and one at a time in each project. No project uses up another's |
 
-Work for that agent ends its dream at once and gets a clean turn. So does a job that waits for room, the switch, or 10 minutes. So does an account that refuses it: a dream never moves on to another account, as real work does. A dream that was cut off is not repeated, and its jobs are looked at next time. In a dream an agent has only `factory_board`, `factory_board_write`, `factory_task` and `factory_tasks`, so it can't change a file, start work or ask the owner. Benchmark hosts never dream, and while one runs, no other project on the computer does.
+Work for that agent ends its dream at once and gets a clean turn. So does a job that waits for room, the switch, or 10 minutes. So does an account that refuses it: a dream never moves on to another account, as real work does. A dream that was cut off is not repeated, and what waited is looked at next time. Benchmark hosts never dream, and while one runs, no other project on the computer does.
 
-There is no plan to store. When an agent dreams follows from its finished jobs and its last dream, so a restart neither loses nor repeats one. The projects share `~/.loxomi/dreams.db`, which holds who dreamed when and no text.
+There is no plan to store. When an agent dreams follows from what is recorded, so a restart neither loses nor repeats one. The projects share `~/.loxomi/dreams.db`, which holds who dreamed when and no text of the board.
 
-**Cost**, measured on 2026-12-23 with Claude Opus 5.6:
+### An agent's own task
 
-| Dream | New tokens | Cached tokens | Written tokens | Time |
-| --- | --- | --- | --- | --- |
-| Read two jobs and made a proposal | 32,000 | 140,000 | 1,900 | 20 s |
-| Had nothing to say | 21,000 | 87,000 | 600 | 7 s |
+A task that an agent creates for itself while nobody ordered it is tagged [`self-started`](factory-task-queue.md#self-started-work). LM starts it once the agent is free, has no given work and an account has plenty left. From then on it is an ordinary job with all limits. If the agent goes on with the task in the same turn, LM doesn't start it a second time.
 
-### Dreams without a usage figure
+- Only one such task per agent is open at a time. A blocked or paused one doesn't count, because the agent can't go on with it.
+- What else the agent finds is saved without an assignee. Its coordinator gets it at once, one time, and assigns or cancels it. A coordinator may assign as many as it likes.
+- Creating a task for itself shows the agent open tasks with a similar title.
+
+With Dreaming off, an agent still can create such a task, but LM doesn't start it by itself.
+
+### Which account a dream runs on
+
+It runs on whichever of the owner's own accounts has the most left, whatever account the agent's real work uses. It never runs on an account that a teammate shares, and real work keeps its accounts and their order. For each plan window of an account:
+
+| Used | Dreams |
+| --- | --- |
+| Below 50% | Yes |
+| 50% to 80% | Only while it is not used up faster than its time passes. 60% used is fine once 60% of the week is over |
+| Above 80%, or the provider warned or refused | No. What is left is for real work |
+
+If that leaves no account, Settings and `lm agents dreaming` name the first one with room again, how much of it is used, since when nobody dreams and when that ends.
 
 What LM can know depends on the account:
 
@@ -170,20 +194,30 @@ What LM can know depends on the account:
 | Claude, signed in through LM | A figure for each plan window, read every 5 minutes |
 | Claude setup token | No figure. The token can't read usage. Claude Code reports after a turn only that it was allowed, and adds a figure when it warns |
 | Claude sign-in on an SSH machine | The same, because that machine only gets access tokens |
-| Codex | A figure with each turn, until that window resets |
+| Codex | A figure with each turn, until that window resets. It counts for the moment it was measured, because LM hears of a change only with the next turn |
 
-Without a figure agents still dream, but only while there is no sign that a limit is near. A sign is a warning or a refusal in any turn on one of the owner's accounts of that kind, Claude or Codex, that this host may use. The other accounts count because this one may be what is left for real work. A sign holds until its plan window resets, or for 5 hours, the length of the short window, when the provider named no reset.
+An account without a figure is used only if no other account of its kind, Claude or Codex, is held back or has warned, because both can belong to the same plan. A warning or refusal counts until its plan window resets, or for 5 hours, the length of the short window, when the provider named no reset. At most 6 dreams in 24 hours start this way, on the whole computer. Projects that dream share them equally. Such an account may be nearly full, and then only this number limits what dreams take from it.
 
-At most 6 dreams in 24 hours start this way, and all dreams on the computer count. Such an account may be nearly full, and then only this number limits what dreams take from it. Six is a quarter of the usual maximum: under 200,000 new tokens a day by the measurement above, less than a twelfth of what the job that built Dreaming used. A team of six still dreams about once a day.
+**Cost**, measured on 2026-12-24 in two real runs with Claude Opus 5.6 at effort xhigh:
 
-**Settings › Agents › Dreaming** and `lm agents dreaming` show the same sentence from the host: that the lower maximum holds and why, or why nobody dreams now. `bun packages/cli/test/dream-real-run.ts claude|codex` checks all this with the installed program and a stand-in model.
+| Turn | New tokens | Cached tokens | Written tokens | Time |
+| --- | --- | --- | --- | --- |
+| Something waited: read its tasks and the board, and gave itself a task | 38,000 | 73,000 | 6,100 | 55 s |
+| Something waited: wrote two posts, added what it knew to two tasks and set a wake-up | 34,000 | 145,000 | 6,800 | 62 s |
+| Its own turn: looked around and gave itself a task | 7,000 | 71,000 | 2,100 | 20 s |
+| Something waited, but it had nothing to say | 11,000 | 31,000 | 700 | 7 s |
+
+These runs used a small made-up project. In a large one a turn can take far more, because the agent opens the tasks that LM names and reads on from there: in LM's own project, two turns of an agent that looks after the whole team took 233,000 and 322,000 new tokens. An agent's own task costs what any job costs: in the two runs one took 44,000 to 105,000 new, 0.6 to 1.9 million cached and 14,000 to 51,000 written tokens.
+
+`bun packages/cli/test/dream-real-run.ts claude|codex` checks the account rules with the installed program and a stand-in model. `bun packages/cli/test/dream-team-run.ts` runs a made-up shop and two engineers with the real model and prints what they do and the tokens of each turn. With `--quiet` it leaves out the job, so only the turns that LM gives remain.
 
 ## Runtime boundaries
 
 | Concern | Source of truth |
 | --- | --- |
 | Persistent identity | Factory instance ID and stable member ID. The display name is editable |
-| Operating behavior | Shared instructions, role, personal instructions and current open task identifiers |
+| Operating behavior | Shared instructions, role and personal instructions. They change only when somebody changes them |
+| What is true for one turn | LM's own line at the start of the turn's input: its task, the open task identifiers and who started it |
 | Project conventions | Supplied separately by the normal project reader |
 | Reusable procedures | Shared, role and agent-specific skill catalogs. Only descriptions are included up front |
 | Reference documents | Named text files in the member's directory, returned on demand |
@@ -191,11 +225,28 @@ At most 6 dreams in 24 hours start this way, and all dreams on the computer coun
 | Authority to change instructions | Authenticated session binding, explicit edit grant, direct reporting relationship and revision check |
 | Native conversation | The provider's own session, one per delegated job plus one for the worker's own chat. Setting a role requires no LM compaction or handoff |
 
+### Instructions and LM's line about a turn
+
+A changed instruction text applies from the agent's next turn on, also in a conversation that goes on:
+
+- **Claude Code** keeps the instructions of a conversation's first request since version 2.1.265. LM starts it with `--system-prompt-snapshot off`, so each run has the current ones. Older versions do that anyway and don't get the option.
+- **Codex** keeps what a thread began with. LM adds the changed text to the thread once, as a developer message that says that it replaces the earlier ones (`thread/inject_items`). A Codex that can't do that gets a new thread with a handoff. When Codex shortens the thread, it puts in the current text by itself.
+
+A provider reads a conversation from its cache only while the text in front of it stays the same. So nothing in the instructions may change by itself from turn to turn. What is true for one turn stands in one line at the very start of its input:
+
+`LM about this turn: {"startedBy":"agent","chat":"hidden","task":57,"waiting":true,"queue":[[57,4,"in_progress","high","backend-lead","agent:orchestrator",0]]}`
+
+`startedBy` says which of a coordinator's rules hold. `chat` is `hidden` when no person started the turn, so nobody sees what the agent writes in it ([Human-visible history](factory-task-queue.md#human-visible-history)). `waiting` tells an Orchestrator that a person ordered this task in its chat and has not heard how it ended. `task` is the task that the turn delivers, and `queue` has the open work: all of it for a new conversation, later only what changed, with `closed` for tasks that are not open any more. `rules` hold for that turn only. What LM remembers that fits the message comes after it in a line of its own, each memory once per conversation. After a stopped turn, a shortened conversation or a change of the account, LM says everything again. Everything in the line is LM's own: ids, set words and LM's rules, never the text of a task, an agent or a file. The instructions say that only the first line of the input counts, and LM marks the same words anywhere else in the input as quoted. An API provider has the line at the end of its instructions instead. The code is [turnNote.ts](../packages/core/src/agent/turnNote.ts).
+
+An edit costs once: the provider reads the running conversation again without its cache. `ext.engine.started` then has `instructions: "changed"`. Measured on 2026-12-24 with Claude Code 2.1.358 and Claude Opus 5.6, in a short conversation with LM's full instructions of 35,000 tokens: a turn without an edit read all but 120 to 160 tokens from the cache, as before, and the turn after an edit 22,000 new ones.
+
+`bun packages/cli/test/instructions-real-run.ts claude|codex` checks this with the real model in six short turns. [changedInstructions.test.ts](../packages/cli/test/changedInstructions.test.ts) checks what the installed programs send, with a stand-in model.
+
 ### From request to result
 
 1. The host explicitly loads an owner-selected factory root. Use a private database per initialized factory and one active dispatcher per database. Keep the active definitions and database outside worker-writable project roots.
-2. For an authenticated agent and its session, call `runtime.bind(id, sessionId)`. Supply the returned tools, role instructions and turn policy to the agent loop. Pass the configured model to the CLI's `native` builder as the final parameter. The model selector gives a later explicit owner selection precedence.
-3. The runtime composes the current role at the start of each turn. Open task metadata summarizes identity and status. Peer-supplied text stays in messages or tool results. A provider may compact a long turn internally. This design cannot guarantee behavior inside a provider turn or force a model to obey every instruction.
+2. For an authenticated agent and its session, call `runtime.bind(id, sessionId)`. Supply the returned tools, role instructions, turn policy and turn facts to the agent loop. Pass the configured model to the CLI's `native` builder as the final parameter. The model selector gives a later explicit owner selection precedence.
+3. The runtime composes the current role at the start of each turn. LM's line about the turn has the open tasks' identity and status. Peer-supplied text stays in messages or tool results. A provider may compact a long turn internally. This design cannot guarantee behavior inside a provider turn or force a model to obey every instruction.
 4. `factory_send` records a message or a queued task. Reuse the same request key for an identical retry. A new worker receives its own identity via `factory_spawn`. The host supplies an independent session and schedules it on demand. Creating the identity itself makes no model call.
 5. The dispatcher calls `deliverNext(id, enqueue)`. Enqueue the event under the verified peer identity and durably record its ID before resolving. The cursor advances only after success. Deduplicate by factory and event ID if a process stops between enqueue and acknowledgement. Drain recipients independently and serialize turns for a single session.
 6. Workers accept, block, resume and complete tasks through `factory_update`. The issuer can cancel. Terminal reports return to the issuer even when a different agent manages the worker. A report is evidence to evaluate. It cannot grant owner approval.
@@ -215,6 +266,7 @@ const loop = new AgentLoop({
   tools: [...projectTools, ...binding.tools],
   roleInstructions: binding.roleInstructions,
   turnPolicy: binding.turnPolicy,
+  turnFacts: binding.turnFacts,
 })
 ```
 

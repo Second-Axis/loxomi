@@ -1,0 +1,56 @@
+import { beforeEach, expect, test } from "bun:test";
+import { borrow, giveBack, wait } from "../src/loans";
+import { reminders } from "../src/reminders";
+import { report } from "../src/report";
+import type { Data } from "../src/store";
+
+let data: Data;
+const on = (day: string) => { process.env.LEND_TODAY = day; };
+beforeEach(() => {
+  on("2026-03-02");
+  data = {
+    tools: [{ id: "drill", name: "Hammer drill", about: "For concrete", waiting: [] }, { id: "saw", name: "Circular saw", about: "For wood", waiting: [] }],
+    members: [{ id: "a", name: "Ada", owes: 0 }, { id: "b", name: "Bo", owes: 0 }],
+    loans: [],
+  };
+});
+
+test("a loan is for 14 days", () => {
+  expect(borrow(data, "drill", "a").due).toBe("2026-03-16");
+  expect(() => borrow(data, "drill", "b")).toThrow("is out");
+});
+
+test("a tool that comes back late costs 1 euro for each day", () => {
+  borrow(data, "drill", "a");
+  on("2026-03-19");
+  expect(giveBack(data, "1").fee).toBe(3);
+  expect(data.members[0]!.owes).toBe(3);
+});
+
+test("a tool that comes back in time costs nothing", () => {
+  borrow(data, "drill", "a");
+  on("2026-03-16");
+  expect(giveBack(data, "1").fee).toBe(0);
+});
+
+test("whoever waits gets the tool next", () => {
+  borrow(data, "drill", "a");
+  expect(wait(data, "drill", "b")).toBe(1);
+  expect(giveBack(data, "1").next?.id).toBe("b");
+  expect(giveBack(data, String(borrow(data, "drill", "b").id)).next).toBeUndefined();
+});
+
+test("the reminder goes out the day before", () => {
+  borrow(data, "drill", "a");
+  expect(reminders(data)).toEqual([]);
+  on("2026-03-15");
+  expect(reminders(data).map((m) => m.to)).toEqual(["a"]);
+});
+
+test("the report counts the last seven days", () => {
+  borrow(data, "drill", "a");
+  on("2026-03-20");
+  borrow(data, "saw", "b");
+  giveBack(data, "1");
+  expect(report(data)).toMatchObject({ borrowed: 1, returned: 1, returnedLate: 1 });
+});

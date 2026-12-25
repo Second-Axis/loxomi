@@ -39,6 +39,7 @@ const { HarnessServer } = await import(join(TREE, "packages/server/src/server.ts
 const { Roles } = await import(join(TREE, "packages/cli/src/roles.ts"));
 const { factoryCommand } = await import(join(TREE, "packages/cli/src/factoryInit.ts"));
 const { TeamStore } = await import(join(TREE, "packages/cli/src/teamCredentials.ts"));
+const { opensWakes } = await import(join(TREE, "packages/cli/test/opensWakes.ts"));
 const TYPED_WAKES = typeof core.QUEUE_WAKE === "string";
 console.log("delivery shape:", TYPED_WAKES ? "typed ext.queue.wake (#656)" : "internal message.user (pre-#656)");
 
@@ -118,7 +119,7 @@ function start() {
         return { outcome: "end" };
       } };
       const engine = new core.AutoEngine({ owner: owner.id, cwd, scope: role.name, accepts: role.accepts,
-        route: { preferred: "claude" }, adapters: { claude: adapter, codex: adapter }, pool: ownerPool });
+        route: { preferred: "claude" }, adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) }, pool: ownerPool });
       return new core.AgentLoop({
         ledger: l, sessionId, provider: engine, broker, agent: { kind: "agent", id: role.name }, owner,
         tools: [...role.tools, deploy], roleInstructions: role.instructions, turnPolicy: role.turnPolicy,

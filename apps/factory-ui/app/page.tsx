@@ -2,14 +2,14 @@
 
 import { Alert, Drawer, Select, Stack, TextInput, Textarea, Loader, Paper, Badge, Divider } from "@mantine/core";
 import { Button, Confirm, Dialog, LoxomiMark, Picker, overlayActive } from "./ui";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import { about, chatName, jobLine, ownChat } from "../lib/activity";
 import { account, rpc, useAction, usePoll, type Act } from "../lib/client";
 import { setChatScope } from "../lib/chat-memory";
 import { savedChat, useChatChoice, useWorkspaceChoice } from "../lib/remember";
 import type { Directory, Project, Worker } from "../lib/protocol";
-import { leave, placeOf, PlacesContext, settle, type ChatWith, type Here, type Place, type Places } from "./chat-links";
+import { byMouse, leave, placeOf, PlacesContext, settle, type ChatWith, type Here, type Place, type Places } from "./chat-links";
 import Conversation from "./conversation";
 import Navigation from "./navigation";
 import Settings, { type Tab } from "./settings";
@@ -209,7 +209,13 @@ function Workspace({ project, projects, select, refreshSession, member, teams }:
     setBack(to.back ?? "");
     action.dismiss();
   };
-  const open = (id:string) => { show({ project:project.id, view:"chat", chat:id }); setReveal(undefined); };
+  // typing: a mouse opened the chat, so what is typed next goes into its message box (task 1445).
+  const open = (id:string, typing = false) => {
+    const chat:Place = { project:project.id, view:"chat", chat:id };
+    show(chat);
+    setReveal(undefined);
+    if (typing) settle(chat);
+  };
   // A link moves the view and leaves an entry in the browser's history, so Back returns to where it was clicked.
   const go = (to:Pick<Place, "view" | "chat" | "task">, from?:HTMLElement, here?:Here) => {
     const at:Place = { project:project.id, view, ...(current ? { chat:current.sessionId } : {}), ...here, back };
@@ -225,6 +231,7 @@ function Workspace({ project, projects, select, refreshSession, member, teams }:
     chatOf,
     nameOf: agent => workers.find(w => w.name === agent)?.label,
     chat: id => { const w = workers.find(w => w.agentId === id); return w && { name:chatName(w), agent:w.name }; },
+    accounts: () => openSettings("accounts"),
     open: (to, from, here) => go(to.kind === "chat" ? { view:"chat", chat:to.id } : { view:"tasks", task:{ id:to.id } }, from, here),
   };
   const returned = useRef((_:Place) => {});
@@ -247,11 +254,13 @@ function Workspace({ project, projects, select, refreshSession, member, teams }:
     setView(viewAfter.open("settings"));
     setBack("");
   };
+  const [queueHome, setQueueHome] = useState(0);
   const openTasks = () => {
     if (navOpen) closeDrawer();
     setDetails(false);
     setView(viewAfter.open("tasks"));
     setInside(undefined);
+    setQueueHome(n => n + 1);
     setBack("");
   };
   const openBoard = () => {
@@ -263,9 +272,10 @@ function Workspace({ project, projects, select, refreshSession, member, teams }:
   };
   const closeView = () => { setView(viewAfter.close()); setBack(""); };
   const close = () => { setDialog(undefined); action.dismiss(); };
-  const create = async () => {
+  const create = async (event:MouseEvent) => {
+    const typing = byMouse(event);
     const res = await action.act({ op:"new" });
-    if (res?.sessionId) open(res.sessionId);
+    if (res?.sessionId) open(res.sessionId, typing);
   };
   const short = current?.sessionId.slice(-8);
   const notice = !dialog && action.feedback && <Alert className="notice" withCloseButton
@@ -355,7 +365,7 @@ function Workspace({ project, projects, select, refreshSession, member, teams }:
           <div className="identity"><h1 className="flex items-center gap-2"><Icon name="queue"/>Queue</h1><div className="subtitle">{project.name}</div></div>
           <Button kind="icon" aria-label="Close queue" title="Close queue" onClick={closeView}><Icon name="close"/></Button>
         </header>
-        <div className="scroll"><Tasks key={project.id + (inside?.n ?? "")} project={project.id} start={inside?.task} chat={chatWith} member={!!member}
+        <div className="scroll"><Tasks key={project.id + (inside?.n ?? "")} project={project.id} start={inside?.task} chat={chatWith} member={!!member} home={queueHome}
           leave={back ? () => history.back() : undefined}/></div>
       </> : view === "board" && boards ? <>
         <header className="bar">

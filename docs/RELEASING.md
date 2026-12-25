@@ -51,7 +51,7 @@ The owner approves each version once. The question names all four parts. Everyth
    bun apps/npm/test/e2e.ts apps/npm/out/loxomi-X.Y.Z.tgz apps/npm/out/loxomi-<higher>.tgz
    ```
 
-5. **Ask the owner once,** naming the version and the public commit, tag, Mac app and npm package. After the yes:
+5. **Ask the owner once,** naming the version and the public commit, tag, Mac app and npm package. Before that, Test user has used this commit's LM.app like a person ([docs/TESTING.md](TESTING.md)). After the yes:
 
    ```sh
    git push https://github.com/Second-Axis/loxomi.git "${C}:refs/heads/main"

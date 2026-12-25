@@ -318,7 +318,7 @@ export function localRelayEnv(config: ConnectorConfig, o: { secretSha256: string
  * repository never targets another deployment's relay or OAuth client. A deployment keeps its real values
  * in packages/remote/remote.local.json (git-ignored, same fields), which wins when present.
  */
-export const REMOTE_NOT_CONFIGURED = "Remote access isn't configured for this copy of LM. Put your relay and Google sign-in values in packages/remote/remote.local.json.";
+export const REMOTE_NOT_CONFIGURED = "This LM has no relay yet. Turn on “Run the relay on this Mac” below. If your relay runs elsewhere, put its values in packages/remote/remote.local.json.";
 const PUBLIC_FIELDS = ["relayUrl", "connectorId", "googleClientId", "workspaceDomain"] as const;
 
 /** False when every public value is absent, null or blank (the committed placeholder); true when any is filled in. */

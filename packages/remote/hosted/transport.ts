@@ -12,7 +12,7 @@ import { member } from "./client";
 export const hosted = true;
 /** A teammate's chat ops, the message board and their own Sign in with Claude (packages/remote/src/policy.ts
  *  MEMBER_CHAT_OPS; the connector runs them through the bridge). */
-const CHAT = new Set<unknown>(["directory", "detail", "events", "send", "queued", "unsend", "answer", "resolve", "message-board",
+const CHAT = new Set<unknown>(["directory", "detail", "events", "send", "queued", "unsend", "send-now", "answer", "resolve", "message-board",
   "usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel"]);
 // The hosted transport's ceiling on one message's attachments, per file and per message, in decoded bytes
 // (#2700's composer reads it; lib/transport.ts has null). The relay refuses a request body over 28 MiB

@@ -38,7 +38,7 @@ import { candidates, type Account, type Routing } from "@secondaxis/core";
 import { AccountError, CODEX_LOCAL, label, type Accounts } from "./accounts";
 import { usageVersionOk, type ClaudeUsageReader, type ClaudeUsageResult } from "./claudeUsage";
 import { codexLogin, type LoginRef } from "./sharing";
-import { codexHome } from "./subscriptions";
+import { codexHome, kindMinutes } from "./subscriptions";
 import type { LoginClient, Probe, UsageWindow } from "./teamCredentials";
 
 export type HostSource = "setup-token" | "device-login" | "codex-login";
@@ -242,12 +242,6 @@ export class UsageChecks {
   }
 }
 
-/** Window length for a Claude rate-limit kind, when the kind says it. */
-function kindMinutes(kind: string | undefined) {
-  if (kind === "five_hour") return 300;
-  if (kind?.startsWith("seven_day")) return 10080;
-  return null;
-}
 const KIND_ORDER = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"];
 /** A stored provider status (Agent SDK SDKRateLimitEvent.rate_limit_info.status) as shown on a row. */
 const RUN_STATUS: Record<string, NonNullable<UsageWindow["runStatus"]>> = { allowed: "ok", allowed_warning: "warning", rejected: "limited" };

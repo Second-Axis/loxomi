@@ -43,14 +43,23 @@ final class OwnerAskTests: XCTestCase {
         XCTAssertNil(task("").ownerAsk)
     }
 
-    func testAWorkersChatHasItsOwnQuestionsAndTheOrchestratorsHasAll() {
+    func testAWorkersChatHasItsOwnQuestionsAndTheReadersOrchestratorHasAll() {
         let asks = OwnerAsks.list(json(#"{"status":"ok","asks":[\#(question()),\#(question(worker: "docs", id: "01JFTESTASK000000000000377")),{"id":"x"}]}"#))
         XCTAssertEqual(asks.map(\.worker), ["hosting", "docs"])
-        func worker(_ name: String) -> Worker { Worker(json: json(#"{"agentId":"id-\#(name)","name":"\#(name)"}"#))! }
-        XCTAssertEqual(OwnerAsks.shown(asks, in: worker("docs")).map(\.worker), ["docs"])
-        XCTAssertEqual(OwnerAsks.shown(asks, in: worker("orchestrator")).count, 2)
-        XCTAssertEqual(OwnerAsks.shown(asks, in: worker("builder")), [])
-        XCTAssertEqual(OwnerAsks.shown(asks, in: nil), [], "a plain session has none")
+        func shown(_ chat: String, you: String?) -> [String] {
+            let rows = ["orchestrator", "orchestrator-kabir-singh", "docs", "builder"].map { #"{"agentId":"id-\#($0)","name":"\#($0)"\#($0 == you ? #","you":true"# : "")}"# }
+            return OwnerAsks.shown(asks, in: "id-" + chat, Directory(json: json(#"{"workers":[\#(rows.joined(separator: ","))]}"#))).map(\.worker)
+        }
+        for you in ["orchestrator", nil] {
+            XCTAssertEqual(shown("docs", you: you), ["docs"])
+            XCTAssertEqual(shown("orchestrator", you: you), ["hosting", "docs"], "also on a host with one Orchestrator for everybody")
+            XCTAssertEqual(shown("orchestrator-kabir-singh", you: you), [], "a teammate's chat isn't the owner's")
+            XCTAssertEqual(shown("builder", you: you), [])
+            XCTAssertEqual(shown("a-plain-session", you: you), [], "a plain session has none")
+        }
+        XCTAssertEqual(shown("orchestrator-kabir-singh", you: "orchestrator-kabir-singh"), ["hosting", "docs"], "a teammate has theirs in their own chat")
+        XCTAssertEqual(shown("orchestrator", you: "orchestrator-kabir-singh"), [])
+        XCTAssertEqual(OwnerAsks.shown(asks, in: "id-docs", nil), [])
         XCTAssertEqual(OwnerAsks.list(json(#"{"status":"unsupported","message":"old"}"#)), [])
     }
 
@@ -58,6 +67,8 @@ final class OwnerAskTests: XCTestCase {
         func said(_ state: String) -> String { TaskActivity(json: json(#"{"id":1,"at":"","kind":"owner_ask","state":"\#(state)"}"#))!.summary }
         XCTAssertEqual(["open", "answered", "withdrawn", "closed"].map(said),
                        ["asked the owner", "answered the question", "took the question back", "closed the task with the question open"])
+        func asked(_ who: String) -> String { TaskActivity(json: json(#"{"id":1,"at":"","kind":"owner_ask","state":"open","asked":"\#(who)"}"#))!.summary }
+        XCTAssertEqual(["you", "Kabir Singh"].map(asked), ["asked you", "asked Kabir Singh"], "a question about a teammate's job went to them")
     }
 
     func testAToolCallThatWaitsShowsTheExactCallAndTakesOnlyApproveOrDeny() {
@@ -101,10 +112,12 @@ final class OwnerAskTests: XCTestCase {
 final class Recorded: OpsTransport, @unchecked Sendable {
     var bodies: [JSONValue] = []
     var failure: LMError?
+    /// By op. The others answer {}.
+    var answers: [String: JSONValue] = [:]
     func post(_ body: JSONValue, progress: (@Sendable (Double) -> Void)?) async throws -> JSONValue {
         if let failure { throw failure }
         bodies.append(body)
-        return [:]
+        return body["op"]?.string.flatMap { answers[$0] } ?? [:]
     }
     func lines(_ body: JSONValue) -> AsyncThrowingStream<String, Error> { AsyncThrowingStream { $0.finish() } }
 }

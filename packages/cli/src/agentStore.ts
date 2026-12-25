@@ -52,14 +52,18 @@ export type Job = {
   cut?: Cut | null;
   /** A message that a turn's CLI was given and had not confirmed yet: where the CLI notes that it read it (task 729). */
   offer?: string | null;
+  /** Since when it waits for an account with room (ms). Null once a turn worked on it (task 1494). */
+  waits?: number | null;
 };
 /** input: the event that first asked for the work. said: events with what a person wrote to the turn while it ran.
  *  times: cuts in a row that each came soon after the turn began. task: the Queue task to go on with, when it is not the
- *  one this job delivered. */
-export type Cut = { input: string; said?: string[]; times: number; task?: { id: number; revision: number | null } };
+ *  one this job delivered. by: "cli" when only its CLI ended and the host kept running, "length" when the
+ *  CLI gave up on the turn because its answers were too long. Then times counts every cut. "account": no account could go on
+ *  with it, which counts for nothing. */
+export type Cut = { input: string; said?: string[]; times: number; task?: { id: number; revision: number | null }; by?: "cli" | "length" | "account" };
 type JobRow = Omit<Job, "initiator" | "initiatorFactory" | "requestKey" | "queuedAt" | "files" | "cut"> &
   { initiator: string | null; initiator_factory: string | null; request_key: string | null; queued_at: number | null; files: string | null; cut: string | null };
-const JOB_COLUMNS = "id,target,sender,text,origin,receipt,delivery,initiator,initiator_factory,request_key,digest,queued_at,files,input,cut,offer";
+const JOB_COLUMNS = "id,target,sender,text,origin,receipt,delivery,initiator,initiator_factory,request_key,digest,queued_at,files,input,cut,offer,waits";
 function job(row: JobRow | null): Job | null {
   if (!row) return null;
   const { initiator, initiator_factory, request_key, queued_at, files, cut, ...rest } = row;
@@ -69,6 +73,10 @@ function job(row: JobRow | null): Job | null {
 /** Jobs that wait for a turn: new ones, and ones that go on after a restart cut them off. An older host leaves the second
  *  kind alone, so after a way back nothing runs twice. */
 const WAITING = "status IN ('queued','cut')";
+/** A job with a person's answer to what its agent asked. A wake of an agent named "ask" is none. */
+const ANSWER = "(delivery GLOB 'task:*:ask:*' AND delivery NOT GLOB 'task:*:wake:*')";
+/** What an agent gets next: work that was cut off, which is still its running turn, then a person's answer, then the oldest job. */
+const NEXT = `CASE WHEN status='cut' THEN 0 WHEN ${ANSWER} THEN 1 ELSE 2 END, id`;
 /** An image send whose images only its host had: one of an older host, or a Queue record that waits for them again. */
 const LOST_IMAGES = "status='queued' AND delivery LIKE 'image:%' AND id NOT IN (SELECT job FROM job_images)";
 /** A keyed owner job that has not been handed to a turn yet. */
@@ -180,6 +188,8 @@ export class AgentStore {
       // Nullable: where a job's turn began and that a restart cut it off (task 648). Older hosts ignore both.
       // offer: what a CLI was given and had not confirmed (task 729).
       for (const name of ["input", "cut", "offer"]) if (!columns.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} TEXT`);
+      // Nullable: since when a job waits for an account (task 1494). An older host starts it as any other.
+      if (!columns.has("waits")) this.db.exec("ALTER TABLE jobs ADD COLUMN waits INTEGER");
       this.db.exec("CREATE INDEX IF NOT EXISTS jobs_via ON jobs(json_extract(initiator,'$.via')) WHERE json_extract(initiator,'$.via') IS NOT NULL");
     } catch (error) {
       this.lock?.close();
@@ -356,15 +366,47 @@ export class AgentStore {
   offer(id: number, receipt: string) {
     this.db.query("UPDATE jobs SET offer=? WHERE id=?").run(receipt, id);
   }
-  /** Whether a person's own chat message is next in line or behind it. A person waits for that answer. */
+  /** Whether a person's own chat message, or their answer to what this agent asked, waits for its turn. That person counts on
+   *  it going on at once. */
   personWaits(name: string) {
-    return !!this.db.query(`SELECT 1 FROM jobs WHERE target=? AND status='queued' AND json_extract(sender,'$.kind')='user'
-      AND (delivery IS NULL OR delivery GLOB 'image:*')`).get(name);
+    return !!this.db.query(`SELECT 1 FROM jobs WHERE target=? AND status='queued' AND (${ANSWER} OR
+      (json_extract(sender,'$.kind')='user' AND (delivery IS NULL OR delivery GLOB 'image:*')))`).get(name);
   }
+  /** What waits for this agent, in the order in which it gets it. */
   queuedJobs(name: string) {
     return this.db.query<JobRow, [string]>(
-      `SELECT ${JOB_COLUMNS} FROM jobs WHERE target=? AND status='queued' ORDER BY id LIMIT 16`,
+      `SELECT ${JOB_COLUMNS} FROM jobs WHERE target=? AND status='queued' ORDER BY ${NEXT} LIMIT 16`,
     ).all(name).map((r) => job(r)!);
+  }
+  /** All that waits for a turn of this agent, in the order in which it gets it. */
+  waiting(name: string) {
+    return this.db.query<JobRow, [string]>(`SELECT ${JOB_COLUMNS} FROM jobs WHERE target=? AND ${WAITING} ORDER BY ${NEXT}`).all(name).map((r) => job(r)!);
+  }
+  /** What waited for an account when the last host ended. */
+  heldForAccount() {
+    return this.db.query<JobRow, []>(`SELECT ${JOB_COLUMNS} FROM jobs WHERE waits IS NOT NULL AND ${WAITING} ORDER BY id`).all().map((r) => job(r)!);
+  }
+  /** No account could take this job, so it goes back to its place in the line. text: that of a wake whose turn had begun.
+   *  This is no failed try, so it counts as none. */
+  hold(id: number, at: number, text?: string) {
+    this.db.query("UPDATE jobs SET status=CASE WHEN cut IS NULL THEN 'queued' ELSE 'cut' END, waits=coalesce(waits,?1), input=NULL, text=coalesce(?2,text) WHERE id=?3 AND status IN ('running','done')")
+      .run(at, text ?? null, id);
+  }
+  /** It waits behind others that found no account. */
+  waitsSince(id: number, at: number) { this.db.query(`UPDATE jobs SET waits=? WHERE id=? AND waits IS NULL AND ${WAITING}`).run(at, id); }
+  /** A turn works on it again. */
+  worked(id: number) { this.db.query("UPDATE jobs SET waits=NULL WHERE id=?").run(id); }
+  /** The person wants it now, however long it waited. */
+  sendNow(id: number, at: number) {
+    return this.db.query(`UPDATE jobs SET waits=NULL, queued_at=? WHERE id=? AND ${WAITING}`).run(at, id).changes === 1;
+  }
+  /** A message whose turn had begun when no account could go on, taken back by its author. */
+  withdraw(id: number) {
+    return this.db.query("UPDATE jobs SET status='removed', text='' WHERE id=? AND status='cut' AND waits IS NOT NULL").run(id).changes > 0;
+  }
+  /** The delivery keys of all jobs that wait for a turn of this agent. */
+  waitingDeliveries(name: string) {
+    return this.db.query<{ delivery: string | null }, [string]>(`SELECT delivery FROM jobs WHERE target=? AND ${WAITING}`).all(name);
   }
   /** Fails every queued job sent by this principal. Returns how many. */
   failQueuedFrom(sender: Principal) {
@@ -372,14 +414,15 @@ export class AgentStore {
       .query("UPDATE jobs SET status='failed' WHERE status IN ('queued','cut') AND json_extract(sender,'$.kind')=? AND json_extract(sender,'$.id')=?")
       .run(sender.kind, sender.id).changes;
   }
-  take(name: string) {
-    const claim = this.db.query<JobRow, [string]>(
+  /** The next job of this agent, or this one of its waiting jobs. */
+  take(name: string, id?: number) {
+    const claim = this.db.query<JobRow, [string, number | null]>(
       `UPDATE jobs SET status='running', input='' WHERE id=(
-        SELECT id FROM jobs WHERE target=? AND ${WAITING} ORDER BY id LIMIT 1
+        SELECT id FROM jobs WHERE target=?1 AND ${WAITING} AND (?2 IS NULL OR id=?2) ORDER BY ${NEXT} LIMIT 1
       ) RETURNING ${JOB_COLUMNS}`,
     );
     try {
-      return job(claim.get(name));
+      return job(claim.get(name, id ?? null));
     } catch (error) {
       // A competing writer prevented the atomic claim. Leave the job in
       // place for the next scheduler tick without blocking the other workers.
@@ -390,6 +433,10 @@ export class AgentStore {
   /** Hold a queued job while a live turn may consume it as a steer. */
   holdForSteer(id: number) {
     return this.db.query("UPDATE jobs SET status='steering' WHERE id=? AND status='queued'").run(id).changes === 1;
+  }
+  /** The running turn took this held job in, and it is over when that turn is. If the host ends first, the next one finds it. */
+  joined(id: number) {
+    this.db.query("UPDATE jobs SET status='running' WHERE id=? AND status='steering'").run(id);
   }
   /** Return an unconsumed steer to its original queue position. */
   release(id: number) {
@@ -449,16 +496,16 @@ export class AgentStore {
     ).get(target, requestKey, user);
     return row ? { ...job(row)!, status: row.status } : undefined;
   }
-  /** This user's keyed jobs not yet handed to a turn, oldest first. Never
+  /** This user's keyed jobs not yet handed to a turn, or stopped in one because no account had room, oldest first. Never
    *  parked, running, removed or finished ones. */
   pendingKeyed(target: string, user: string) {
     return this.db.query<JobRow, [string, string]>(
-      `SELECT ${JOB_COLUMNS} FROM jobs WHERE target=? AND request_key IS NOT NULL AND ${PENDING} AND ${BY_USER} ORDER BY id`,
+      `SELECT ${JOB_COLUMNS} FROM jobs WHERE target=? AND request_key IS NOT NULL AND (${PENDING} OR (status='cut' AND waits IS NOT NULL)) AND ${BY_USER} ORDER BY id`,
     ).all(target, user).map((r) => job(r)!);
   }
-  /** 1-based place of a pending job in its worker's inbox. */
+  /** 1-based place of a person's pending message in its worker's inbox. */
   position(target: string, id: number) {
-    return this.db.query<{ n: number }, [string, number]>(`SELECT count(*) AS n FROM jobs WHERE target=? AND ${PENDING} AND id<=?`)
+    return this.db.query<{ n: number }, [string, number]>(`SELECT count(*) AS n FROM jobs WHERE target=? AND ${PENDING} AND (id<=? OR ${ANSWER})`)
       .get(target, id)!.n;
   }
   /** Retire a queued job so it never runs: one conditional UPDATE, so either
@@ -479,10 +526,10 @@ export class AgentStore {
   stopping(name: string) {
     this.db.query("UPDATE jobs SET status='stopping' WHERE target=? AND status='running'").run(name);
   }
-  /** Give a job of a stopped host its turn: again from the start, or on from where it was cut off. The job keeps its id, key and place. */
-  resume(id: number, cut?: Cut | null) {
-    this.db.query("UPDATE jobs SET status=?, cut=? WHERE id=? AND status='running'")
-      .run(cut ? "cut" : "queued", cut ? JSON.stringify(cut) : null, id);
+  /** Give a job of a stopped host, or one whose CLI ended early, its turn: again from the start, or on from where it was cut off. The job keeps its id, key and place. */
+  resume(id: number, cut?: Cut | null, waits: number | null = null) {
+    this.db.query("UPDATE jobs SET status=?, cut=?, waits=coalesce(waits,?) WHERE id=? AND status='running'")
+      .run(cut ? "cut" : "queued", cut ? JSON.stringify(cut) : null, waits, id);
   }
   /** Whether this job waits for a turn. */
   waits(id: number) {

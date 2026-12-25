@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { BroughtAgent } from "@secondaxis/core";
 import { settingsDispatch } from "../../remote/src/settings";
 import { bringHost, cleanHosts, nextHost, type BringTestHost, type Call, type Script } from "./fixtures/bringHost";
+import { turnTask } from "./turnTask";
 
 afterEach(cleanHosts);
 const ANA = "ana.lee@corp.example.com", BO = "bo";
@@ -17,7 +18,7 @@ const sent = (...agents: BroughtAgent[]) => ({ version: 1, agents });
 /** Creates the owner's own agent first, then merges as `merge` says for what factory_brought shows. */
 type Merge = (brought: any, call: Call, task: number) => Promise<{ parts: object[] } | void>;
 const setup = (merge: Merge, others?: Script): Script => async (name, t, call) => {
-  const task = Number(/delivers shared queue task (\d+)/.exec(t.instructions)?.[1]);
+  const task = turnTask(t);
   if (name !== "setup") return others?.(name, t, call);
   const brought = await call("factory_brought", { task }), parts = await merge(brought, call, task);
   if (parts) await call("factory_merge", { task, version: brought.version, request: "merge-" + crypto.randomUUID(), ...parts });
@@ -180,6 +181,36 @@ test("nothing the setup agent does while it merges takes effect without the owne
   expect(async () => await withdraw.run({ task: card.task, ask: card.id, reason: "x" }, { sessionId: "s-test" } as any)).toThrow("Only the owner decides");
   expect((await h.http(ana, "POST", h.base + "/tasks/" + card.task + "/asks/" + card.id + "/answer", { answer: "Approve" })).status).toBe(403);
   expect(h.card()!.id).toBe(card.id);
+});
+
+test("the merge tool says which limits it holds the setup agent to, and what an agent of the owner's needs the first time", async () => {
+  const answers: Record<string, string> = {}; let shown: any;
+  const words = (length: number) => "word ".repeat(length).slice(0, length - 1) + ".";
+  const h = await bringHost(setup(async (b, call, task) => {
+    const team = b.team.find((m: { id: string }) => m.id === "checkout-helper");
+    shown = team;
+    const change = { brought: ["price-import"], action: "change", agent: "checkout-helper", revision: team.revision, why: "It fits.", summary: "Better.", does: "Looks after it.", jobs: "Gets its jobs.", instructions: "Look after the checkout and the import." };
+    const add = { brought: ["price-import"], action: "add", why: "New." };
+    const tries: Record<string, object> = { firstTime: { ...change, does: undefined }, name: { ...add, name: words(61) }, check: { ...add, checks: [{ every: "1d", check: words(501) }] } };
+    for (const f of ["why", "summary", "does", "jobs", "changed"]) tries[f] = { ...change, [f]: words(401) };
+    for (const [name, part] of Object.entries(tries))
+      answers[name] = await call("factory_merge", { task, version: b.version, request: crypto.randomUUID(), parts: [JSON.parse(JSON.stringify(part))] }).then(() => "taken", (e) => String(e.message ?? e));
+    // Exactly at the limits it is taken.
+    const line = words(400);
+    return { parts: [{ ...change, why: line, summary: line, does: line, jobs: line, changed: line, checks: [{ every: "1d", check: words(500) }] }] };
+  }));
+  checkout(h); joinAll(h);
+  await h.send(await h.teammate(ANA), sent(PRICES));
+  for (const f of ["why", "summary", "does", "jobs", "changed"]) expect(answers[f]).toContain(f + " is longer than 400 characters");
+  expect(answers.name).toContain("name is longer than 60 characters");
+  expect(answers.check).toContain("check is longer than 500 characters");
+  expect(answers.firstTime).toContain("Say in does what checkout-helper does from now on");
+  expect(shown.does).toBeUndefined();
+  expect(h.card()).toBeDefined();
+  // So the tool says all of it before the first try.
+  const text = h.factory.bind("setup", "s-test").tools.find((t) => t.spec.name === "factory_merge")!.spec.description;
+  expect(text).toContain("At most 400 characters each: why, summary, does, jobs and changed. 60 for name, 500 for a check.");
+  expect(text).toContain("always if factory_brought shows none for that agent");
 });
 
 test("what the host refuses: settings, credentials, the owner, someone who left, and too many at once", async () => {

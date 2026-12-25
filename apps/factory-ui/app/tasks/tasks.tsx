@@ -37,9 +37,9 @@ export function FactoryPicker({ factories, value, choose }:{ factories:{ id:stri
 
 // The shared queue for the selected Factory as a board of active work, with closed
 // work in History. start: a task another page linked to, opened on arrival, and leave goes back to that
-// page. chat opens an agent's chat from a card that waits for the owner.
-export default function Tasks({ project, member = false, start, leave, chat }:{
-  project:string; member?:boolean; start?:Here["task"] | undefined; leave?:(() => void) | undefined; chat?:ChatWith;
+// page. chat opens an agent's chat from a card that waits for the owner. home: see Board.
+export default function Tasks({ project, member = false, start, leave, chat, home }:{
+  project:string; member?:boolean; start?:Here["task"] | undefined; leave?:(() => void) | undefined; chat?:ChatWith; home?:number;
 }) {
   const { data, error, refresh } = usePoll<Discovery>({ op:"factories", project }, 0);
   const [chosen, setChosen] = useState(start?.factory ?? "");
@@ -52,14 +52,14 @@ export default function Tasks({ project, member = false, start, leave, chat }:{
     ? <QueueState title="No Factory you can open" retry={refresh}>This host has no Factory where you&apos;re an active member. Ask a Factory admin to add you.</QueueState>
     : <QueueState title="No Factory yet" retry={refresh}>Create a Factory on this host to start a shared queue.</QueueState>;
   const factory = data.factories.find(f => f.id === chosen)?.id ?? data.factories[0]!.id;
-  return <Queue project={project} factory={factory} member={member} chat={chat} leave={leave}
+  return <Queue project={project} factory={factory} member={member} chat={chat} leave={leave} home={home}
     start={start && (start.factory ?? factory) === factory ? start : undefined}
     picker={data.factories.length > 1 ? <FactoryPicker factories={data.factories} value={factory} choose={setChosen}/> : undefined}/>;
 }
 
 // One Factory's queue. Keyed by workspace and Factory: nothing survives a switch.
-export function Queue({ project, factory, member = false, picker, start, leave, chat }:{
-  project:string; factory:string; member?:boolean; picker?:ReactNode; start?:Here["task"] | undefined; leave?:(() => void) | undefined; chat?:ChatWith;
+export function Queue({ project, factory, member = false, picker, start, leave, chat, home }:{
+  project:string; factory:string; member?:boolean; picker?:ReactNode; start?:Here["task"] | undefined; leave?:(() => void) | undefined; chat?:ChatWith; home?:number;
 }) {
-  return <Board key={project + "/" + factory} project={project} factory={factory} member={member} picker={picker} start={start} leave={leave} chat={chat}/>;
+  return <Board key={project + "/" + factory} project={project} factory={factory} member={member} picker={picker} start={start} leave={leave} chat={chat} home={home}/>;
 }

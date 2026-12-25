@@ -4,6 +4,8 @@
 # and runs from its copy (unpack.ts).
 set -eu
 umask 077
+# Answered here, so that it unpacks nothing.
+if [[ ${1-} == (--version|-v) ]]; then print -r -- "@VERSION@"; exit; fi
 pkg=${0:A:h:h}
 versions=$HOME/.loxomi/npm
 versions=${versions:A}

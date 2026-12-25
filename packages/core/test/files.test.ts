@@ -225,6 +225,21 @@ test("store lifecycle: dropped sends go after the grace period, delivered files 
   } finally { rmSync(join(root, ".."), { recursive: true, force: true }); }
 });
 
+test("task 1519: images stored in the same millisecond make room in the order they were stored, first one first", () => {
+  const root = join(tmp(), "attachments");
+  try {
+    const store = new AttachmentStore(root, { now: () => 1_000_000, limits: { sessionImageBytes: 60 } });
+    const image = (n: number) => ({ mediaType: "image/png" as const, data: b64(Buffer.alloc(24, n)) });
+    const kept = (ids: (string | undefined)[]) => ids.map(id => store.image("s", id!) !== "expired");
+    // One message with two images, then one more: the first of the two goes.
+    const ids = store.keepImages("s", [image(1), image(2)], { from: user }).map(i => i.id);
+    ids.push(store.keepImages("s", [image(3)], { from: user })[0]!.id);
+    expect(kept(ids)).toEqual([false, true, true]);
+    ids.push(store.keepImages("s", [image(4)], { from: user })[0]!.id);
+    expect(kept(ids)).toEqual([false, false, true, true]);
+  } finally { rmSync(join(root, ".."), { recursive: true, force: true }); }
+});
+
 test("store: an index for another scope is never served (hash-dir mismatch)", () => {
   const root = join(tmp(), "attachments");
   try {

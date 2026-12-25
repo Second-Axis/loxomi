@@ -52,6 +52,8 @@ The host tick runs every 5 seconds. It queues one job per due monitor on the wor
 
 Each check starts in a clean conversation, so the agent's earlier checks and chat do not fill its context. The closing lines let it compare with last time.
 
+A check closes no job, so LM's question about [open points](factory-task-queue.md#what-a-result-leaves-open) never reaches it. Instead, the text of a scheduled check ends with another one: do the agent's instructions still fit what it found? Only if they don't, the agent tells whoever wrote them last, in one message. For instructions that the owner wrote, that is the coordinator. For an agent from before LM recorded the author, it is the setup agent. Wake-ups that an agent set for itself don't ask this.
+
 A check runs as the owner's own work: it can use the Queue tools and the coding tools the agent has in any other turn.
 
 Only that worker wakes, as a normal verified job that is accepted like the existing `timer:` wake. A retry, or a restart between queueing and recording, finds the same key, so nothing is queued twice. A check that a restart cut off [goes on once](factory-task-queue.md#after-a-restart).

@@ -13,7 +13,7 @@ struct MachinesView: View {
                 .swipeActions { MachineActions(machine: m) }
                 .accessibilityIdentifier("machines-\(m.id)")
             }
-            if app.machines.allSatisfy({ !$0.manageable }) {
+            if app.client?.member != true, app.machines.allSatisfy({ !$0.manageable }) {
                 Section {
                     Text("This connection reaches This Mac only. Update LM on your Mac to see and connect its SSH machines.")
                         .font(.footnote)

@@ -50,6 +50,9 @@ import { makeLog } from "../../remote/src/redact";
 import { Relay } from "../../remote/src/relay";
 import { CLIENT_ID, DOMAIN, issuer } from "../../remote/test/fixtures";
 import { FakeClaudeOAuth, fakeClaudeAgent, memoryKeys } from "./fakeClaudeOAuth";
+import { opensWakes } from "./opensWakes";
+import { freePort } from "./realHosts";
+import { turnTask } from "./turnTask";
 
 // The UI's own TypeScript settings differ, so it is loaded by path, as the connector loads it.
 const ui = join(import.meta.dir, "../../../apps/factory-ui/lib");
@@ -66,7 +69,8 @@ async function step(name: string, check: () => Promise<void> | void) {
   try { await check(); console.log("PASS " + name); }
   catch (e) { failures++; console.log("FAIL " + name + "\n     " + String((e as Error).stack ?? e).split("\n").slice(0, 14).join("\n     ")); }
 }
-const until = async (what: string, ok: () => unknown, ms = 8000) => {
+// Each ends as soon as what it waits for is there. On a very busy Mac everything here took 20 to 60 times as long (task 1472).
+const until = async (what: string, ok: () => unknown, ms = 60_000) => {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(10)) if (await ok()) return;
   throw new Error("timed out: " + what);
 };
@@ -96,10 +100,24 @@ git("init", "-q", "-b", "dev"); git("config", "user.name", "Aakash"); git("confi
 git("add", "."); git("commit", "-qm", "first"); git("branch", "release");
 // A throwaway Git server, as a folder outside the project is closed to a teammate's job.
 Bun.spawnSync(["git", "init", "-q", "--bare", join(home, "srv/remote.git")]);
-const gitPort = 49400 + Math.floor(Math.random() * 500);
-const gitServer = Bun.spawn(["git", "daemon", "--export-all", "--enable=receive-pack", "--base-path=" + join(home, "srv"), "--listen=127.0.0.1", "--port=" + gitPort], { stdout: "ignore", stderr: "ignore" });
-process.on("exit", () => gitServer.kill());
-git("remote", "add", "origin", `git://127.0.0.1:${gitPort}/remote.git`);
+/** The system chooses the port. Git can't ask for one itself: it takes port 0 for its usual 9418. So another connection can
+ *  still get the port first. Git then ends without "Ready to rumble", and this tries another one. */
+async function serveGit() {
+  let said = "";
+  for (let tries = 0; tries < 5; tries++) {
+    const port = freePort(), decoder = new TextDecoder();
+    const server = Bun.spawn(["git", "daemon", "--verbose", "--export-all", "--enable=receive-pack", "--base-path=" + join(home, "srv"), "--listen=127.0.0.1", "--port=" + port], { stdout: "ignore", stderr: "pipe" });
+    process.on("exit", () => server.kill());
+    const log = server.stderr.getReader();
+    said = "";
+    for (let part = await log.read(); !part.done; part = await log.read()) {
+      said += decoder.decode(part.value, { stream: true });
+      if (said.includes("Ready to rumble")) return port;
+    }
+  }
+  throw new Error("The Git server didn't start: " + said);
+}
+git("remote", "add", "origin", `git://127.0.0.1:${await serveGit()}/remote.git`);
 const remote = (...args: string[]) => Bun.spawnSync(["git", "--git-dir", join(home, "srv/remote.git"), ...args], { stdout: "pipe" }).stdout.toString().trim();
 
 const owner: Principal = { kind: "user", id: "aakash", name: "Aakash" };
@@ -157,9 +175,15 @@ const tool = (name: string, run: () => string): ToolDef => ({ spec: { name, desc
 const memory = new MemoryStore(":memory:", { embedder: new HashEmbedder(), subjects: ["preferences"] });
 let searches = 0;
 
+const STARTED = Date.now();
 async function startHost() {
   const ledger = new Ledger(join(home, "ledger.db")), policy = loadDeveloperPolicy(cwd, owner.id);
   const roles = new Roles(ledger, cwd, home);
+  // For the host's regular look at its jobs no time passes, as in a run on a quiet Mac, which is over in seconds. The agents here
+  // leave jobs open. After a minute the host reports those, and such a turn in the middle of a step broke it on a busy Mac
+  // (task 1472). That rule has its tests in core's factory.test.ts.
+  const tick = roles.tick.bind(roles);
+  roles.tick = () => tick(STARTED);
   const scope = roles.teamScope()!;
   const accounts = new Accounts(join(home, ".loxomi"), keys, claudeOptions), ownerSignins = accounts.signins.store!;
   const team = new TeamStore(scope.dir, scope.factory, owner, { keys, codex: new DeviceLogin(),
@@ -196,9 +220,9 @@ async function startHost() {
         ledger: l, sessionId, broker: b, agent: { kind: "agent", id: role.name },
         // As native() in cli/src/engines.ts: the agent's configured model, on the initiator's own accounts.
         provider: switchable(owner.id, choice => new AutoEngine({ owner: owner.id, cwd, scope: role.name + choice.arg, accepts: role.accepts,
-          members: capacity.members, route: modelRoute({ preferred: "claude" }, choice), adapters: { claude: adapter, codex: adapter },
+          members: capacity.members, route: modelRoute({ preferred: "claude" }, choice), adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) },
           pool: capacity.pool(ownerPool) }), () => role.model ?? "auto", undefined, w => capacity.engines!(w)),
-        ownerOnlyTools: withheld, initiatorTools: (who, signal) => team.mcps.tools(who, signal, b), roleInstructions: role.instructions, turnPolicy: role.turnPolicy, team: role.team,
+        ownerOnlyTools: withheld, initiatorTools: (who, signal) => team.mcps.tools(who, signal, b), roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, team: role.team, ...(role.approvals ? { approvals: role.approvals } : {}),
         tools: [...role.tools, ...coreTools(), ...mcp, tool("web_search", () => { searches++; return "found"; })],
         onApprovalNeeded: awaitApproval,
         memory: { ...multiplayerMemoryWiring(memory, owner.id), roster },
@@ -334,11 +358,11 @@ await step("both teammates join with a one-time code: one through the relay, one
   assert.equal((await asRiya({ op: "directory" })).status, 200);
   assert.ok(!joined.text.includes("sah_") && !signed.text.includes("sah_"));
 });
-await step("a teammate sees every agent, and nothing about settings, permissions, effort, approvals or jobs", async () => {
+await step("a teammate sees every agent but the owner's Orchestrator, and nothing about settings, permissions, effort, approvals or jobs", async () => {
   const owned = (await asOwner({ op: "directory" })).json;
   for (const as of [asKabir, asRiya]) {
     const seen = (await as({ op: "directory" })).json;
-    assert.deepEqual(seen.workers.map((w: Row) => w.name).sort(), owned.workers.map((w: Row) => w.name).sort());
+    assert.deepEqual(seen.workers.map((w: Row) => w.name).sort(), owned.workers.map((w: Row) => w.name).filter((n: string) => n !== "orchestrator").sort());
     for (const w of seen.workers)
       assert.deepEqual(Object.keys(w).filter(k => !["name", "agentId", "description", "running", "paused", "activity", "general", "label", "you"].includes(k)), []);
   }
@@ -462,7 +486,7 @@ await step("work an agent delegates from a teammate's turn stays on the teammate
   assert.ok(Number.isSafeInteger(plan), JSON.stringify(owners));
   await host.idle();
   script = async (agent, turn) => {
-    if (agent === "orchestrator" && turn.initiator?.id === KABIR) {
+    if (agent === "orchestrator-kabir" && turn.initiator?.id === KABIR) {
       const use = (tool: string, input: object) => turn.call({ id: tool + runs.length, tool, input });
       outcomes.board = await use("factory_tasks", {});
       outcomes.read = await use("factory_task", { task: plan });
@@ -474,7 +498,7 @@ await step("work an agent delegates from a teammate's turn stays on the teammate
     } else await probe(agent, turn);
   };
   delete outcomes[KABIR + " jira"];
-  await asKabir({ op: "send", session: orchestrator(), text: "have the lead do the falcon build", requestKey: "k-5" });
+  await asKabir({ op: "send", session: host.session("orchestrator-kabir"), text: "have the lead do the falcon build", requestKey: "k-5" });
   await until("delegated turn", () => runs.slice(before).some(r => r.agent === "backend-lead" && r.initiator === KABIR)).catch(e => { throw new Error(e.message + ": " + outcomes.sent); });
   await host.idle();
   const chain = runs.slice(before).filter(r => r.initiator !== "aakash");
@@ -518,7 +542,7 @@ async function delegate(work: (use: (tool: string, input: object) => Promise<str
     let n = 0;
     const use = (name: string, input: object) => turn.call({ id: request + "-" + runs.length + "-" + n++, tool: name, input });
     if (agent === own) { if (!sent) sent = await use("factory_send", { to: "backend-lead", kind: "assign", text: "Job " + request, request }); return; }
-    const task = Number(/This turn delivers shared queue task (\d+)/.exec(turn.instructions)?.[1]);
+    const task = turnTask(turn);
     if (agent !== "backend-lead" || worked || !task || turn.initiator?.id !== who) return;
     worked = true;
     try { await work(use, turn); } catch (e) { problem = e; }
@@ -526,8 +550,8 @@ async function delegate(work: (use: (tool: string, input: object) => Promise<str
   };
   const r = await (as === "kabir" ? asKabir : asOwner)({ op: "send", session: host.session(own), text: "have the lead do " + request, requestKey: request });
   assert.ok(r.json.accepted || r.json.queued, r.text);
-  await until("the job " + request + " (" + sent + ")", () => runs.slice(before).some(x => x.agent === "backend-lead" && x.initiator === who), 20_000);
-  await until("its end", () => (host.roles.manage("list_agents", {}) as { running: boolean; queued: number }[]).every(a => !a.running && !a.queued), 60_000);
+  await until("the job " + request + " (" + sent + ")", () => runs.slice(before).some(x => x.agent === "backend-lead" && x.initiator === who));
+  await until("its end", () => (host.roles.manage("list_agents", {}) as { running: boolean; queued: number }[]).every(a => !a.running && !a.queued), 180_000);
   if (problem) throw problem;
   assert.ok(worked, "the job ran: " + sent);
   const job = host.roles["factory"]!.queue.get(JSON.parse(sent).task);
@@ -595,17 +619,17 @@ if (hasLocalSandbox) await step("the owner's word on a teammate's task keeps its
   const queue = host.roles["factory"]!.queue, clean = untouched();
   // The agent reads its task, as its instructions say. Until then the host sends no second wake for it.
   const read = async (turn: Attempt, task: number) => { await turn.call({ id: "read" + runs.length, tool: "factory_task", input: { task } }); };
-  script = async (_, turn) => { const on = /This turn delivers shared queue task (\d+)/.exec(turn.instructions); if (on) await read(turn, Number(on[1])); };
+  script = async (_, turn) => { const on = turnTask(turn); if (on) await read(turn, on); };
   const made = await asKabir({ op: "task-create", factory, title: "Kabir's own task", request: "Look into it", assignee: "backend-lead", requestKey: "33333333-3333-4333-8333-333333333333" });
   const task = made.json.task.id as number;
-  await until("kabir's turn " + made.text, () => runs.at(-1)!.initiator === KABIR && runs.at(-1)!.instructions.includes("shared queue task " + task));
+  await until("kabir's turn " + made.text, () => runs.at(-1)!.initiator === KABIR && turnTask(runs.at(-1)!) === task);
   await host.idle();
   const before = runs.length;
   const out: Record<string, string> = {};
   let passedOn = 0;
   script = async (agent, turn) => {
     const use = (name: string, input: object) => turn.call({ id: name + runs.length + Object.keys(out).length, tool: name, input });
-    const on = Number(/This turn delivers shared queue task (\d+)/.exec(turn.instructions)?.[1]);
+    const on = turnTask(turn);
     if (agent === "backend-lead" && on === task && !out.write) {
       out.write = await use("bash", { command: LOOK });
       out.skill = await use("skill_save", { name: "x", description: "x", body: "x" });
@@ -626,7 +650,7 @@ if (hasLocalSandbox) await step("the owner's word on a teammate's task keeps its
   const said = await fetch(host.url + "/factories/" + factory + "/tasks/" + task + "/messages", { method: "POST",
     headers: { authorization: "Bearer " + host.server.ownerToken, "content-type": "application/json" }, body: JSON.stringify({ text: "Please go on", requestKey: "22222222-2222-4222-8222-222222222222" }) });
   assert.equal(said.status, 201, await said.text());
-  await until("the delegated part", () => out.further, 20_000).catch(e => { throw new Error(e.message + JSON.stringify([out, runs.slice(before).map(r => [r.agent, r.initiator, r.native])])); });
+  await until("the delegated part", () => out.further).catch(e => { throw new Error(e.message + JSON.stringify([out, runs.slice(before).map(r => [r.agent, r.initiator, r.native])])); });
   await host.idle();
   const turns = runs.slice(before);
   for (const t of turns) assert.deepEqual([t.agent, t.initiator, t.account.startsWith("sub-"), t.native], [t.agent, "aakash", false, false]);
@@ -760,11 +784,11 @@ await step("it is listed and runs on that teammate's turn only: not the owner's,
 await step("work delegated from their turn asks them, not the owner, and nobody else can decide it", async () => {
   delete outcomes[KABIR + " linear"];
   script = async (agent, turn) => {
-    if (agent === "orchestrator" && turn.initiator?.id === KABIR && !outcomes.sent2)
+    if (agent === "orchestrator-kabir" && turn.initiator?.id === KABIR && !outcomes.sent2)
       outcomes.sent2 = await turn.call({ id: "d2", tool: "factory_send", input: { to: "backend-lead", kind: "assign", text: "Read my issues", request: "deleg-2" } });
     else await tryLinear(agent, turn);
   };
-  await asKabir({ op: "send", session: orchestrator(), text: "have the lead read my issues", requestKey: "k-l2" });
+  await asKabir({ op: "send", session: host.session("orchestrator-kabir"), text: "have the lead read my issues", requestKey: "k-l2" });
   let waiting: Row[] = [];
   await until("kabir's approval", async () => (waiting = (await asKabir({ op: "detail", session: lead() })).json.approvals).length > 0);
   assert.equal(waiting[0]!.tool, ownTool);
@@ -774,11 +798,29 @@ await step("work delegated from their turn asks them, not the owner, and nobody 
     assert.ok(!(await as({ op: "directory" })).json.workers.some((w: Row) => w.waitingApproval));
   }
   assert.equal((await asKabir({ op: "directory" })).json.workers.find((w: Row) => w.name === "backend-lead").waitingApproval, 1);
+  // Task 1366: the job says so on each person's Queue. Only kabir's has the call and the buttons.
+  const id = (await asKabir({ op: "tasks", factory })).json.tasks.find((t: Row) => t.ownerAsk?.id === waiting[0]!.id)?.id;
+  assert.ok(id, "the card on kabir's Queue");
+  const card = async (as: typeof asOwner) => (await as({ op: "tasks", factory, scope: "all" })).json.tasks.find((t: Row) => t.id === id);
+  const his = await card(asKabir);
+  assert.deepEqual([his.message.state, his.message.label, his.message.headline, his.needsOwner], ["you", "Waiting for you", "Backend Lead needs your approval", false]);
+  assert.deepEqual([his.ownerAsk.approval, his.ownerAsk.answers, his.ownerAsk.action], [{ tool: ownTool }, ["Approve", "Deny"], ownTool + "\n{}"]);
+  for (const as of [asOwner, asRiya]) {
+    const theirs = await card(as);
+    assert.deepEqual([theirs.message.state, theirs.message.label, theirs.message.text, theirs.needsOwner, theirs.ownerAsk],
+      ["waiting", "Waiting for Kabir", "This goes on when Kabir has approved or denied a call by Backend Lead.", false, undefined]);
+    assert.equal((await as({ op: "task-answer", factory, id, ask: waiting[0]!.id, answer: "Approve" })).status, 403);
+  }
   assert.equal(outcomes[KABIR + " linear"], undefined);
-  assert.equal((await asKabir({ op: "resolve", session: lead(), id: waiting[0]!.id, resolution: "approved" })).status, 200);
+  assert.equal((await asKabir({ op: "task-answer", factory, id, ask: waiting[0]!.id, answer: "Approve" })).status, 200);
   await until("the call ran", () => outcomes[KABIR + " linear"]);
   assert.equal(outcomes[KABIR + " linear"], "KAB-7 Ship the picker");
   await host.idle();
+  for (const as of [asKabir, asOwner, asRiya]) {
+    const after = await card(as);
+    assert.deepEqual([after.ownerAsk, after.message.label === "Waiting for you", after.message.label === "Waiting for Kabir"], [undefined, false, false]);
+  }
+  assert.notEqual((await asKabir({ op: "resolve", session: lead(), id: waiting[0]!.id, resolution: "denied" })).status, 200);
 });
 // Task 865: a chat with the Orchestrator for each person, through the page's real ways in.
 await step("each person lands in their own Orchestrator chat, with the same names for all; what each orders comes back only there", async () => {
@@ -788,7 +830,7 @@ await step("each person lands in their own Orchestrator chat, with the same name
     assert.deepEqual(mine.map((w: Row) => w.name), [own]);
     assert.ok(seen.sessions.some((x: Row) => x.sessionId === mine[0].agentId), "the chat opens");
     assert.deepEqual(seen.workers.filter((w: Row) => w.name.startsWith("orchestrator")).map((w: Row) => w.label).sort(),
-      ["Orchestrator", "Orchestrator · Kabir", "Orchestrator · Prober", "Orchestrator · Riya"]);
+      [...(as === asOwner ? ["Orchestrator"] : []), "Orchestrator · Kabir", "Orchestrator · Prober", "Orchestrator · Riya"]);
   }
   const ordered = new Set<string>();
   script = async (agent, turn) => {
@@ -816,6 +858,22 @@ await step("each person lands in their own Orchestrator chat, with the same name
     // On the owner's board the card names the teammate who asked.
     assert.equal((await asOwner({ op: "tasks", factory, scope: "all" })).json.tasks.find((t: Row) => t.id === job.id).askedBy, as === asOwner ? undefined : own === "orchestrator-kabir" ? "Kabir" : "Riya");
   }
+});
+await step("the owner's own Orchestrator chat is refused through the relay and on the local page, and says why", async () => {
+  const refusal = { error: "This is the owner's own chat with the Orchestrator. Only the owner can open it.", code: "owner_chat" };
+  for (const as of [asKabir, asRiya]) {
+    for (const more of [{ op: "detail" }, { op: "detail", image: "x" }, { op: "events" }, { op: "events", after: "x" }, { op: "send", text: "hello", requestKey: "closed" }, { op: "queued" }]) {
+      const r = await as({ ...more, session: orchestrator() });
+      // An op that a teammate doesn't have at all is refused before it gets to the host.
+      if ("image" in more) assert.equal(r.status, 403, r.text); else assert.deepEqual([more.op, r.status, r.json], [more.op, 403, refusal]);
+    }
+    const seen = await as({ op: "directory" });
+    assert.ok(!seen.text.includes(orchestrator()), "it is in no list");
+  }
+  assert.equal((await asOwner({ op: "detail", session: orchestrator() })).json.role, "owner");
+  // The owner's page says which chats teammates read.
+  const shared = (await asOwner({ op: "directory" })).json.workers.filter((w: Row) => !w.shared).map((w: Row) => w.name);
+  assert.deepEqual(shared, ["orchestrator"]);
 });
 await step("the token is in no file, log, chat event or answer", async () => {
   assert.deepEqual(onDisk(LINEAR_TOKEN), []);
@@ -1039,7 +1097,7 @@ if (hasLocalSandbox) await step("turns that a restart cuts off go on in the proj
   let task = 0, read = false, down = false;
   script = async (agent, turn) => {
     const use = (name: string, input: object) => turn.call({ id: agent + runs.length + name, tool: name, input });
-    if (agent === "backend-lead" && !read) { await use("factory_task", { task: Number(/This turn delivers shared queue task (\d+)/.exec(turn.instructions)![1]) }); read = true; return; }
+    if (agent === "backend-lead" && !read) { await use("factory_task", { task: turnTask(turn) }); read = true; return; }
     if (seen[agent]!.length > (down ? 1 : 0)) return;
     // The owner's own turn has the CLI's tools, so LM's shell only says so.
     const run = use("bash", { command: down ? `cat ${half + agent}; ${LOOK}` : `mkdir -p .worktrees; echo half > ${half + agent}; ${LOOK}` });
@@ -1059,12 +1117,12 @@ if (hasLocalSandbox) await step("turns that a restart cuts off go on in the proj
     const r = await as({ op: "send", session: host.session(agent), text: "work for a while", requestKey });
     assert.ok(r.json.accepted || r.json.queued, r.text);
   }
-  await until("three turns at work", () => Object.values(seen).every(s => s.length === 1), 20_000).catch(e => { throw new Error(e.message + JSON.stringify(seen)); });
+  await until("three turns at work", () => Object.values(seen).every(s => s.length === 1)).catch(e => { throw new Error(e.message + JSON.stringify(seen)); });
   connector.stop(); host.stop();
   down = true;
   host = await startHost();
   connector = await startConnector();
-  await until("the three turns to go on", () => Object.values(seen).every(s => s.length === 2), 20_000).catch(e => { throw new Error(e.message + JSON.stringify(seen)); });
+  await until("the three turns to go on", () => Object.values(seen).every(s => s.length === 2)).catch(e => { throw new Error(e.message + JSON.stringify(seen)); });
   await host.idle();
   for (const [agent, by] of [["backend-lead", "aakash"], ["frontend-lead", KABIR]] as const) {
     const [first, then] = seen[agent]!;

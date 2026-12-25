@@ -8,7 +8,7 @@ final class WorkerNamesUITests: LMUITestCase {
     func testAWorkerHasItsNameInTheListItsChatAndTheQueue() throws {
         try openProject()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "on: " + job)).firstMatch
-        XCTAssert(reach(row), "the list shows the job under the name")
+        XCTAssert(reach(row, inList: true), "the list shows the job under the name")
         let name = String(row.label.prefix { $0 != "," })
         XCTAssertNotNil(name.wholeMatch(of: /[A-Z][a-z]+/), "a short name: \(name)")
         settle()
@@ -18,10 +18,10 @@ final class WorkerNamesUITests: LMUITestCase {
         XCTAssert(containing("on: " + job).waitForExistence(timeout: 5), "and says what it works on")
         settle()
         shot("71-chat")
-        if !isPad { back() }
+        if !columns { back() }
 
         let queue = any("queueRow")
-        XCTAssert(reach(queue))
+        XCTAssert(reach(queue, inList: true))
         queue.tap()
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'task-' AND label CONTAINS %@", job)).firstMatch
         XCTAssert(reach(card))
@@ -39,7 +39,7 @@ final class WorkerNamesUITests: LMUITestCase {
     func testATeammatesOrchestratorHasTheirNameAndAnEndedChatIsOnlyRead() throws {
         try openProject()
         let kabir = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Orchestrator · Kabir Singh'")).firstMatch
-        guard reach(kabir) else { throw XCTSkip("Send “Bring in the teammates” to the test host's orchestrator.") }
+        guard reach(kabir, inList: true) else { throw XCTSkip("Send “Bring in the teammates” to the test host's orchestrator.") }
         settle()
         shot("74-teammates")
         XCTAssertFalse(containing("orchestrator-kabir").exists, "nobody has to read an id")
@@ -50,10 +50,10 @@ final class WorkerNamesUITests: LMUITestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
         settle()
         shot("75-ended")
-        if !isPad { back() }
+        if !columns { back() }
 
         let queue = any("queueRow")
-        XCTAssert(reach(queue))
+        XCTAssert(reach(queue, inList: true))
         queue.tap()
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'task-' AND label CONTAINS 'Show the opening hours'")).firstMatch
         XCTAssert(reach(card))

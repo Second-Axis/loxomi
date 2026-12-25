@@ -21,6 +21,8 @@ import { underAgent } from "../src/underAgent";
 import { writeStarter } from "../src/outside/stdio";
 import { place, type Way } from "../src/outside/ways";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { opensWakes } from "./opensWakes";
+import { turnFacts } from "./turnTask";
 
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 const owner: Principal & { kind: "user" } = { kind: "user", id: "sam", name: "sam" };
@@ -70,12 +72,12 @@ async function host(script: Script, from?: { home: string; secrets: typeof Bun.s
         return { outcome: "end" };
       } };
       const engine = new AutoEngine({ owner: owner.id, cwd, scope: name, ...(role ? { accepts: role.accepts } : {}), members: capacity.members,
-        route: { preferred: "codex" }, adapters: { claude: adapter, codex: adapter }, pool: capacity.pool(ownerPool) });
+        route: { preferred: "codex" }, adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) }, pool: capacity.pool(ownerPool) });
       const local = shell ? localPermissions(owner.id, cwd, policy!, l, sessionId, undefined, role) : undefined;
       return new AgentLoop({ ledger: l, sessionId, broker, agent: { kind: "agent", id: name },
         provider: { id: engine.id, authorize: (a: Principal) => engine.authorize(a), run: (r: Parameters<AutoEngine["run"]>[0]) => engine.run(r) },
         ...(local ? { ...local, hostDir: cwd } : {}),
-        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, ...(role.approvals ? { approvals: role.approvals } : {}), gate: role.gate } : {}),
+        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, ...(role.approvals ? { approvals: role.approvals } : {}), gate: role.gate } : {}),
         owner, onApprovalNeeded: awaitApproval, ownerOnlyTools: ownerOnlyTools(),
         tools: [...role?.tools ?? [], ...(shell ? coreTools() : []), askUserTool({ ask: (r, signal) => server.askQuestion(sessionId, r, signal), chatOnly: true, outside: (question, author) => roles.askOutside(sessionId, author, question) })],
         workspaces: local?.workspaces ?? new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)) });
@@ -173,8 +175,8 @@ test("the owner's connection: a request becomes work and its result comes back, 
   const first = h.runs[0]!;
   expect(first).toMatchObject({ agent: "orchestrator", wake: true });
   expect(first.prompt).toContain('["message over MCP","Sam, through Second Axis","ORDER search FROM backend-lead"]');
-  expect(first.instructions).toContain("the owner's own request");
-  expect(first.instructions).toContain("It is no approval.");
+  expect(turnFacts(first).rules).toContain("the owner's own request");
+  expect(turnFacts(first).rules).toContain("It is no approval.");
   // The project's work, by people's and agents' names.
   const [sam] = (await c.call("list_work")).work;
   expect(sam).toMatchObject({ name: "Sam", role: "owner", this_connection_is_theirs: true, open: [], finished_in_the_last_day: [{ title: "Do the job search", agent: "Backend Lead" }] });
@@ -248,7 +250,7 @@ test("a teammate's connection has the teammate's rights and account, and ends wh
   await h.idle();
   expect(new Set(h.runs.map((r) => r.payer))).toEqual(new Set(["kim@corp.example.com"]));
   expect(h.runs.some((r) => r.account === "owner-codex")).toBe(false);
-  expect(h.runs[0]!.instructions).toContain("Kim is a teammate");
+  expect(turnFacts(h.runs[0]!).rules).toContain("Kim is a teammate");
   const seen = await c.call("list_work");
   expect(seen.work.map((p: Record<string, any>) => [p.name, p.role, p.this_connection_is_theirs ?? false, p.finished_in_the_last_day.map((j: { title: string }) => j.title)]))
     .toEqual([["Sam", "owner", false, []], ["Kim", "teammate", true, ["Do the job footer"]]]);
@@ -289,7 +291,8 @@ test.skipIf(!hasLocalSandbox)("a teammate's job can't speak through the owner's 
   await h.until("the attempts", () => tried.length === 2 && !watched.on);
   await c.end("k", "done");
   await h.idle();
-  expect(tried[0]).toMatch(/said (000|403)/);
+  // It doesn't even get through: the sandbox closes the host's port, whoever started these tests.
+  expect(tried[0]).toContain("said 000");
   expect(tried[1]).not.toContain('"result"');
   expect(h.chat()).toEqual([]);
   expect((await (await h.client(owned.key)).call("read_replies")).requests).toEqual([]);
@@ -364,23 +367,24 @@ test("the real caller check refuses a process below an LM agent, and lets one th
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req, s) { return new Response(String(await agentCalls(s.requestIP(req)!.port, s.port!, new URL(req.url).pathname === "/settings"))); } });
   const ask = "if (process.argv[3]) process.title = process.argv[3]; const r = await fetch('http://127.0.0.1:" + server.port + "/' + (process.argv[2] ?? '')); console.log(await r.text())";
   const dir = mkdtempSync(join(tmpdir(), "lm-caller-")); homes.add(dir);
-  // Stands in for an LM host: a program at LM's own path that starts another one.
+  // Stands in for an LM host: a program at LM's own path that starts another one. The tests themselves may run without a real one above them.
   mkdirSync(join(dir, "packages", "cli", "src"), { recursive: true });
   const main = join(dir, "packages", "cli", "src", "main.ts"), child = join(dir, "child.ts");
   writeFileSync(child, ask);
-  writeFileSync(main, "const p = Bun.spawn([process.execPath, " + JSON.stringify(child) + "], { env: { PATH: process.env.PATH! }, stdout: 'inherit' }); await p.exited;");
+  writeFileSync(main, "const p = Bun.spawn(process.argv.slice(3), { env: { PATH: process.env.PATH! }, stdout: 'inherit' }); await p.exited;");
   const run = async (cmd: string[], env: Record<string, string> = {}) => {
     const p = Bun.spawn(cmd, { env: { PATH: process.env.PATH!, ...env }, stdout: "pipe", stderr: "inherit" });
     return (await new Response(p.stdout).text()).trim();
   };
   try {
-    expect(await run([process.execPath, main, "serve"])).toBe("true");
+    const host = [process.execPath, main, "serve"];
+    expect(await run([...host, process.execPath, child])).toBe("true");
     expect(await run([process.execPath, child], { LOXOMI_AGENT: "1" })).toBe("true");
     // LM's own page may change connections for its owner, wherever its server was started. It still can't speak through one.
-    const mark = { LOXOMI_AGENT: "1" }, page = "next-server (v16.5.1)";
-    expect(await run([process.execPath, child, "settings"], mark)).toBe("true");
-    expect(await run(["node", "--experimental-strip-types", child, "settings", page], mark)).toBe("false");
-    expect(await run(["node", "--experimental-strip-types", child, "mcp", page], mark)).toBe("true");
+    const page = "next-server (v16.5.1)";
+    expect(await run([process.execPath, child, "settings"], { LOXOMI_AGENT: "1" })).toBe("true");
+    expect(await run([...host, "node", "--experimental-strip-types", child, "settings", page])).toBe("false");
+    expect(await run([...host, "node", "--experimental-strip-types", child, "mcp", page])).toBe("true");
     // Only when these tests don't run under an LM agent themselves.
     if (!underAgent()) expect(await run([process.execPath, child])).toBe("false");
   } finally { server.stop(true); }

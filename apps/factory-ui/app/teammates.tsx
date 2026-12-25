@@ -12,7 +12,7 @@ import BringAgents from "./bring/bring-agents";
 import { BringEntry, useJoined } from "./bring/entry";
 import { AccountRow, CopyButton, SubscriptionRow } from "./accounts";
 import { roleLabel, SelectField, type SectionProps } from "./resources-view";
-import { inviteMessage, type InviteProblem } from "../lib/team/invite";
+import { inviteMessage, type NoInvite } from "../lib/team/invite";
 import { displayName, memberName, normalizeMember, notUsed, pageOnLoopback, type Capacity, type Member } from "../lib/settings";
 
 const capacityText: Record<Exclude<Capacity, "pooled">, string> = {
@@ -23,15 +23,66 @@ const capacityText: Record<Exclude<Capacity, "pooled">, string> = {
 const POOLED_NOTE = "Same as Personal: members' work does not run, and owner work uses only the owner's accounts.";
 
 // The code is returned once to the admin who asked and kept only in this dialog's state.
-type Issued = { enrollmentToken?: string; invite?: string; inviteProblem?: InviteProblem };
+type Issued = { enrollmentToken?: string; invite?: string } & Partial<NoInvite>;
 
-const notInApp: Record<InviteProblem, (who: string) => string> = {
-  no_email: who => "To let " + who + " join from their own Mac, add them with their Google email address instead of a name.",
-  remote_off: who => "To let " + who + " join from their own Mac, turn on Remote access in Settings. Then choose New sign-in code for them.",
-  not_set_up: who => "To let " + who + " join from their own Mac, Remote access needs a Google sign-in for LM.app. It isn't set up yet.",
-};
+const SETUP = "https://github.com/Second-Axis/loxomi/blob/main/docs/REMOTE-HOSTING.md";
+const Steps = ({ at = "", children }: { at?: string; children: string }) => <a className="underline underline-offset-3" href={SETUP + at} target="_blank" rel="noreferrer">{children}</a>;
+/** Remote access is on the same page, below the tabs. The dialog gives the focus back to its opener first. */
+function showRemoteAccess() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const section = document.getElementById("remote-access");
+    section?.scrollIntoView?.({ block: "start" });
+    section?.querySelector<HTMLElement>("[role=switch]")?.focus({ preventScroll: true });
+  }));
+}
 
-function EnrollmentCode({ who, email, name, code, done, hosted }: { who: string; email: string; /** The project's, as people know it. */ name: string; code: Issued; done: () => void; hosted?: boolean }) {
+function PlainCode({ token }: { token: string }) {
+  return <div className="codeRow rounded-md bg-muted/50 p-4"><code aria-label="Enrollment code">{token}</code><CopyButton value={token} size="lg"/></div>;
+}
+
+/** The person can't join in LM.app yet (task 1572): first what is missing, then what the code is good for today. */
+function Missing({ who, token, why, done, site, hosted, again }: { who: string; token: string; why: NoInvite; done: () => void; site?: string; hosted?: boolean; again?: () => void }) {
+  const [shown, setShown] = useState(false);
+  const { inviteProblem: problem, elsewhere } = why, name = <strong>{who}</strong>, page = why.page ?? site, here = hosted ? "the Mac that runs this project" : "this Mac";
+  const then = <li>In Teammates, choose <strong>New sign-in code</strong> for them. LM then gives you the message to send.</li>;
+  return <>
+    <div data-missing="" className="stack">
+      {problem === "remote_off" ? <>
+        <p>{name} can&apos;t join from their own Mac yet. {elsewhere ? "Remote access is on, but it isn't on for this project." : "Remote access is off."}</p>
+        <ol className="list-decimal pl-5">
+          <li>{elsewhere ? "At the bottom of Settings in this project, turn Remote access off and on again."
+            : <>Turn on Remote access at the bottom of Settings. The first time, it needs an https address of your own and a Google sign-in: <Steps>how to set it up</Steps>.</>}</li>
+          {then}
+        </ol>
+        <div><Button kind="primary" onClick={() => { done(); showRemoteAccess(); }}>Go to Remote access</Button></div>
+      </> : problem === "not_set_up" ? <>
+        <p>{name} can&apos;t join in LM on their own Mac yet. Remote access has no Google sign-in for LM.app.</p>
+        <ol className="list-decimal pl-5">
+          <li>Set it up on the Mac that runs this project: <Steps at="#joining-from-lmapp">Joining from LM.app</Steps> has the steps.</li>
+          {then}
+        </ol>
+      </> : <>
+        <p>{name} can&apos;t join from their own Mac. That takes a Google account, and this is only a name.</p>
+        <ol className="list-decimal pl-5">
+          <li>Add them again with their Google email address.</li>
+          <li>Remove {who} from the list.</li>
+        </ol>
+        {again && <div><Button kind="primary" onClick={again}>Add their email address</Button></div>}
+      </>}
+    </div>
+    {problem === "not_set_up" ? <>
+      <p>Until then they can join in a browser. At {page ? <strong className="break-words">{page}</strong> : "your team's page"} they sign in with Google, then enter this code once. Send it to them privately.</p>
+      <PlainCode token={token}/>
+    </> : shown ? <>
+      <p>This code works only on {here}. There they choose <strong>Sign in as a member</strong> at the bottom of Settings and enter it once.</p>
+      <PlainCode token={token}/>
+    </> : <div><Button kind="subtle" onClick={() => setShown(true)}>Show a code for {here}</Button></div>}
+    {(problem === "not_set_up" || shown) && <p className="text-xs text-muted-foreground">The code is shown only now, only to you. If it&apos;s lost, choose New sign-in code. That replaces an unused earlier one.</p>}
+  </>;
+}
+
+/** again: back to the form, where there is one. */
+function EnrollmentCode({ who, email, name, code, done, hosted, again }: { who: string; email: string; /** The project's, as people know it. */ name: string; code: Issued; done: () => void; hosted?: boolean; again?: () => void }) {
   const { enrollmentToken: token, invite, inviteProblem } = code;
   const site = hosted && !pageOnLoopback() ? globalThis.location?.origin : undefined;
   return <div className="stack">
@@ -40,16 +91,14 @@ function EnrollmentCode({ who, email, name, code, done, hosted }: { who: string;
       <div className="max-h-[40dvh] overflow-y-auto rounded-md bg-muted/50 p-4 text-sm break-words whitespace-pre-wrap" tabIndex={0} role="region" aria-label={"Message for " + who}>{inviteMessage(name, email, invite)}</div>
       <CopyButton value={inviteMessage(name, email, invite)} size="lg"/>
       <p className="text-xs text-muted-foreground">The code works once and is shown only now, only to you. If it&apos;s lost, choose New sign-in code. That replaces an unused earlier one.</p>
-    </> : <>
+    </> : inviteProblem ? <Missing who={who} token={token} why={{ ...code, inviteProblem }} done={done} site={site} hosted={hosted} again={again}/> : <>
       <p>Give this enrollment code to <strong>{who}</strong> privately. It's shown only now, only to you.
         {site ? <> They sign in with Google at <strong>{site}</strong>, then enter this code once.</>
           : " They sign in with it in this app."} Loxomi doesn't send it. If it's lost or stops working, issue a new code from Teammates.
         A new code replaces any unused earlier one.</p>
-      <div className="codeRow rounded-md bg-muted/50 p-4"><code aria-label="Enrollment code">{token}</code>
-        <CopyButton value={token} size="lg"/></div>
-      {inviteProblem && <p className="text-xs text-muted-foreground">{notInApp[inviteProblem](who)}</p>}
+      <PlainCode token={token}/>
     </>}
-    <div className="dialogActions"><Button kind="primary" onClick={done}>Done</Button></div>
+    <div className="dialogActions"><Button kind={inviteProblem ? undefined : "primary"} onClick={done}>Done</Button></div>
   </div>;
 }
 
@@ -61,7 +110,7 @@ function AddTeammate({ name, close, mutate, hosted }: Pick<SectionProps, "mutate
   const [role, setRole] = useState("user");
   const id = useId(), field = id + "-member", hint = id + "-hint", error = id + "-error";
   return <Dialog title={"Add a teammate to " + name} close={() => { setCode(null); close(); }}>
-    {code ? <EnrollmentCode who={code.who} email={code.who} name={name} code={code.code} hosted={hosted} done={() => { setCode(null); close(); }}/> : <form className="stack" onSubmit={async event => {
+    {code ? <EnrollmentCode who={code.who} email={code.who} name={name} code={code.code} hosted={hosted} again={() => setCode(null)} done={() => { setCode(null); close(); }}/> : <form className="stack" onSubmit={async event => {
       event.preventDefault();
       setProblem(""); setInvalid(false);
       const who = normalizeMember(String(new FormData(event.currentTarget).get("member") ?? ""));

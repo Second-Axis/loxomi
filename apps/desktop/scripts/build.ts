@@ -11,6 +11,7 @@
 // Options: --lm-root <dir>   the LM checkout a --package app's hosts run (default: this repository's main checkout)
 //          --working-tree    build the web app from uncommitted files too (default: the committed HEAD)
 //          --reuse-web       keep the web app from the last build (only the shell changed)
+//          --no-dmg          stop at LM.app, without the disk image
 //
 // The web app is built in a scratch copy under build/, never in apps/factory-ui, so a running
 // `next dev` or `lm web start` there is untouched. Nothing is signed with a developer identity,
@@ -22,6 +23,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symli
 import { basename, dirname, join, resolve } from "node:path";
 import { BUN, bundleLm } from "./bundle-lm";
 import { thirdPartyNotices } from "./notices";
+import { bundleShell } from "./shell";
 import { buildWeb, noForbidden } from "./web";
 
 const args = process.argv.slice(2);
@@ -58,7 +60,7 @@ if (!existsSync(join(desktop, "node_modules", "electron", "dist")))
   await $`node ${join(desktop, "node_modules", "electron", "install.js")}`;
 
 rmSync(appDir, { recursive: true, force: true });
-mkdirSync(join(appDir, "dist", "home"), { recursive: true });
+mkdirSync(appDir, { recursive: true });
 
 // ---------------------------------------------------------------- web app (Next standalone)
 const webOut = join(buildDir, "web");
@@ -72,18 +74,7 @@ cpSync(webOut, join(appDir, "web"), { recursive: true });
 
 // ---------------------------------------------------------------- the shell
 step("Bundling the desktop shell");
-const bundle = async (entry: string, out: string, target: "node" | "browser", format: "cjs" | "iife") => {
-  const r = await Bun.build({ entrypoints: [join(desktop, entry)], target, format, external: ["electron"], minify: false,
-    sourcemap: "none", define: { "process.env.NODE_ENV": '"production"' } });
-  if (!r.success) throw new AggregateError(r.logs, "bundle failed: " + entry);
-  writeFileSync(join(appDir, out), await r.outputs[0]!.text());
-};
-await bundle("src/main.ts", "dist/main.js", "node", "cjs");
-await bundle("src/preload.ts", "dist/preload.js", "node", "cjs");
-await bundle("src/home/home.ts", "dist/home/home.js", "browser", "iife");
-for (const f of ["index.html", "home.css"]) cpSync(join(desktop, "src", "home", f), join(appDir, "dist", "home", f));
-cpSync(join(ui, "public", "loxomi-l-black.png"), join(appDir, "dist", "home", "mark.png"));
-cpSync(join(desktop, "assets", "icon.png"), join(appDir, "dist", "icon.png"));
+await bundleShell(appDir);
 writeFileSync(join(appDir, "package.json"), JSON.stringify({
   name: pkg.name, productName: pkg.productName, version: pkg.version, description: pkg.description,
   license: pkg.license, author: pkg.author, main: "dist/main.js",
@@ -160,6 +151,7 @@ await $`codesign --verify --deep --strict ${appPath}`;
 // Bun keeps the signature of its own release: macOS ties the Keychain items LM's host makes to it.
 await $`codesign --verify --strict -R ${'=anchor apple generic and certificate leaf[subject.OU] = "7FRXF46ZSN"'} ${join(shipped, "bin", "bun")}`;
 
+if (flag("--no-dmg")) { console.log("\n✓ " + appPath); process.exit(0); }
 step("Making the disk image");
 const dmgStage = join(buildDir, "dmg");
 rmSync(dmgStage, { recursive: true, force: true });

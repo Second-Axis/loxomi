@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import LM
 
 private func json(_ text: String) -> JSONValue { try! JSONValue.decode(Data(text.utf8)) }
@@ -143,6 +144,37 @@ final class BoardTests: XCTestCase {
         if case .unavailable = Board(json: json(#"{"access":"unsupported","message":"Old host"}"#)) {} else { XCTFail("unsupported board") }
     }
 
+    /// Task 1319: the desktop's line, with the cases of apps/factory-ui/tests/agent-settings-dom.test.tsx.
+    func testTheQueueSaysWhenTheMacSlept() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles")), berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        // 24 December 2026, 12:31 PM to 1:26 PM in Los Angeles.
+        let from = 1_798_144_260_000, to = from + 55 * 60_000, now = Date(timeIntervalSince1970: Double(to) / 1000 + 3600)
+        let agents = #""agents":{"working":0,"max":999,"paused":[{"from":"x","to":5},{"from":9,"to":5},{"from":\#(from),"to":\#(to)}]}"#
+        // The host's answer over a direct connection, and the bridge's through the relay.
+        for shape in [#""viewer":{"role":"owner","canCreate":true}"#, #""access":"ready","canCreate":true"#] {
+            let paused = Board(json: json("{\(shape),\"workers\":[],\"tasks\":[],\(agents)}")).paused
+            XCTAssertEqual(paused.count, 1, "a malformed one is left out")
+            func text(_ now: Date, _ zone: TimeZone, _ locale: String = "en_US") -> String? {
+                paused.first?.text(now: now, locale: Locale(identifier: locale), timeZone: zone).replacingOccurrences(of: "\u{202F}", with: " ")
+            }
+            XCTAssertEqual(text(now, zone), "The Mac was asleep from 12:31 PM to 1:26 PM. Agents were paused in that time.")
+            XCTAssertEqual(text(now, berlin, "en_GB"), "The Mac was asleep from 21:31 to 22:26. Agents were paused in that time.", "in the phone's own time")
+            XCTAssertEqual(text(now.addingTimeInterval(20 * 3600), zone),
+                           "The Mac was asleep from Thu, Dec 24 at 12:31 PM to 1:26 PM. Agents were paused in that time.", "the day is named unless it is today")
+        }
+        let night = try XCTUnwrap(MacPause(json: json(#"{"from":\#(from),"to":\#(from + 12 * 3_600_000)}"#)))
+        XCTAssertEqual(night.text(now: night.to, locale: Locale(identifier: "en_US"), timeZone: zone).replacingOccurrences(of: "\u{202F}", with: " "),
+                       "The Mac was asleep from Thu, Dec 24 at 12:31 PM to Fri, Dec 25 at 12:31 AM. Agents were paused in that time.")
+    }
+
+    func testAnOlderHostOrATeammatesViewHasNoLineAboutSleep() {
+        for agents in ["", #","agents":{"working":2,"max":999}"#, #","agents":{"working":2}"#, #","agents":{"working":2,"paused":[]}"#, #","agents":{"working":2,"paused":"no"}"#] {
+            let board = Board(json: json(#"{"viewer":{"canCreate":true},"workers":[],"tasks":\#(tasks)\#(agents)}"#))
+            XCTAssertEqual(board.paused, [])
+            XCTAssertEqual(board.tasks.count, 6, "and the rest is as before")
+        }
+    }
+
     func testAnAgentGoesByItsLastingNameWithItsJobBeside() throws {
         func worker(_ fields: String) throws -> Worker {
             try XCTUnwrap(Worker(json: json(#"{"name":"worker-8b1c","agentId":"S1",\#(fields)}"#)))
@@ -228,14 +260,6 @@ final class BoardTests: XCTestCase {
             XCTAssertEqual(BoardModel.columns(healthy).values.flatMap(ids), [1], "a \(status) sub-task stays in its parent")
         }
         XCTAssertEqual(ids(BoardModel.needsYou([task(1), task(2, needs: true)])), [2], "a waiting task without a parent")
-    }
-
-    func testATeammateHasNoNeedsYouGroup() {
-        let open = [task(1), task(2, parent: 1, needs: true)]
-        XCTAssertEqual(BoardModel.needsYou(open, owner: false), [])
-        XCTAssertEqual(ids(BoardModel.columns(open, owner: false)[.working]), [1])
-        XCTAssertEqual(ids(BoardModel.columns(open, owner: false)[.waiting]), [2])
-        XCTAssertEqual(BoardModel.stalled(open[0], open, owner: false), "1 part waits for the owner")
     }
 
     func testAParentCountsItsBlockedAndWaitingSubTasks() {
@@ -442,5 +466,97 @@ final class DroppedSendTests: XCTestCase {
         XCTAssertNil(Timeline.dropped(entry("11", "message.user", "hi", requestKey: "ios-3")), "a delivered send is not a drop")
         XCTAssertTrue(Timeline.rows([entry("12", "message.dropped", ["requestKey": "ios-1", "reason": "stopped"])]).isEmpty,
                       "a drop is not a chat row")
+    }
+}
+
+final class ChatPlaceTests: XCTestCase {
+    private func row(_ top: CGFloat, _ height: CGFloat) -> ChatPlace.Row {
+        ChatPlace.Row(top: top, height: height, view: CGSize(width: 400, height: 600))
+    }
+
+    func testAMessageComesBackToTheSameHeight() {
+        // scrollTo lines up the same share of the message and of the view.
+        for (top, height) in [(0.0, 100.0), (250, 100), (500, 100), (-300, 1000), (0, 1000), (-400, 1000)] {
+            let share = row(top, height).share
+            XCTAssertEqual(share * 600 - share * height, top, accuracy: 0.01, "\(top), \(height)")
+        }
+        XCTAssertEqual(row(0, 600).share, 0, "a message as tall as the view")
+    }
+
+    func testThePlaceIsTheMessageInTheMiddle() {
+        XCTAssertTrue(row(250, 100).isInTheMiddle)
+        XCTAssertTrue(row(-900, 2000).isInTheMiddle)
+        XCTAssertFalse(row(100, 100).isInTheMiddle)
+        XCTAssertFalse(row(301, 100).isInTheMiddle)
+    }
+
+    @MainActor func testAChatNeverHangsBelowItsLastMessage() {
+        let place = ChatPlace()
+        var shown: [ChatPlace.Spot] = []
+        func screen(_ content: CGFloat, below: CGFloat) { place.changed(ChatPlace.Screen(width: 400, content: content, below: below)) { shown.append($0) } }
+        screen(3000, below: 0)
+        // A long answer was guessed too tall, and turned out shorter after the chat had scrolled.
+        screen(4100, below: 0)
+        XCTAssertEqual(shown, [])
+        screen(3700, below: -400)
+        XCTAssertEqual(shown, [.end])
+        // A finger may pull the chat past its end.
+        place.moved(.interacting, ChatPlace.Screen(width: 400, content: 3700, below: 0)) { shown.append($0) }
+        screen(3700, below: -60)
+        XCTAssertEqual(shown, [.end])
+    }
+
+    @MainActor func testTheNewestMessageShowsUnlessTheOwnerScrolledAway() {
+        let place = ChatPlace()
+        var shown: [ChatPlace.Spot] = []
+        func screen(_ content: CGFloat, _ below: CGFloat) -> ChatPlace.Screen { ChatPlace.Screen(width: 400, content: content, below: below) }
+        func changed(_ content: CGFloat, below: CGFloat) { place.changed(screen(content, below)) { shown.append($0) } }
+        func moved(_ phase: ScrollPhase, _ content: CGFloat, below: CGFloat) { place.moved(phase, screen(content, below)) { shown.append($0) } }
+        // The way to the end stops at a guessed one, above the newest answer.
+        changed(3000, below: 0)
+        place.goToEnd()
+        moved(.animating, 3000, below: 300)
+        changed(4000, below: 700)
+        XCTAssertEqual(shown, [], "not while it moves")
+        moved(.idle, 4000, below: 700)
+        XCTAssertEqual(shown, [.end])
+        changed(4000, below: 0)
+        // The answer turns out taller afterwards.
+        changed(4600, below: 600)
+        XCTAssertEqual(shown, [.end, .end])
+        changed(4600, below: 0)
+        // The owner scrolls up, and an answer above grows.
+        moved(.interacting, 4600, below: 500)
+        moved(.idle, 4600, below: 900)
+        changed(4700, below: 1000)
+        XCTAssertEqual(shown, [.end, .end], "the owner is reading")
+    }
+
+    @MainActor func testATapOnTheClockLeavesTheEnd() async throws {
+        let place = ChatPlace()
+        var shown: [ChatPlace.Spot] = []
+        func screen(_ below: CGFloat) -> ChatPlace.Screen { ChatPlace.Screen(width: 400, content: 3000, below: below) }
+        place.goToEnd()
+        place.changed(screen(0)) { shown.append($0) }
+        try await Task.sleep(for: .seconds(0.6))
+        place.moved(.animating, screen(100)) { shown.append($0) }
+        place.moved(.idle, screen(2400)) { shown.append($0) }
+        place.changed(ChatPlace.Screen(width: 400, content: 3100, below: 2500)) { shown.append($0) }
+        XCTAssertEqual(shown, [])
+    }
+
+    @MainActor func testAChatKeepsItsMessageWhenItsWidthChanges() async throws {
+        let place = ChatPlace()
+        var shown: [ChatPlace.Spot] = []
+        func screen(_ width: CGFloat, below: CGFloat) { place.changed(ChatPlace.Screen(width: width, content: 3000, below: below)) { shown.append($0) } }
+        screen(400, below: 0)
+        place.saw("m7", row(250, 100))
+        place.moved(.interacting, ChatPlace.Screen(width: 400, content: 3000, below: 900)) { shown.append($0) }
+        place.moved(.idle, ChatPlace.Screen(width: 400, content: 3000, below: 900)) { shown.append($0) }
+        XCTAssertEqual(shown, [], "it stays where the owner put it")
+        screen(600, below: 700)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(shown.first, .message("m7", share: 0.5), "the message in the middle, and not the end")
+        XCTAssert(shown.allSatisfy { $0 == shown.first })
     }
 }

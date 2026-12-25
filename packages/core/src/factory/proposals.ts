@@ -38,8 +38,8 @@ export type Proposal = {
   gained: boolean | null;
 };
 export type Stance = "support" | "oppose";
-/** What a proposal still needs from one agent. */
-export type Ask = { kind: "argue" | "judge" | "answer" | "measure"; proposal: number; title: string;
+/** What a proposal still needs from one agent. at: since when. */
+export type Ask = { kind: "argue" | "judge" | "answer" | "measure"; proposal: number; title: string; at: number;
   /** answer: the objections. */
   comments?: number[];
   /** measure: what the author promised. */
@@ -48,7 +48,7 @@ export type Ask = { kind: "argue" | "judge" | "answer" | "measure"; proposal: nu
 type Row = { item: number; author: string; title: string; created: number; measure: string; touches: string; critic: string | null; asked: number | null;
   told: number; task: number | null; tally: string | null; closed: number | null; reason: string | null; used: number | null; outcome: number | null; gained: number | null };
 type StanceRow = { agent: string; stance: number; item: number; at: number };
-type Objection = { item: number; agent: string };
+type Objection = { item: number; agent: string; at: number };
 
 const PARTS = [["problem", "Problem"], ["evidence", "Evidence"], ["change", "Change"], ["gain", "Expected gain"], ["measure", "How to measure it"]] as const;
 const OPEN = "p.task IS NULL AND p.closed IS NULL";
@@ -129,7 +129,7 @@ export class Proposals {
     this.db.run("DELETE FROM board_proposals WHERE item=?", [id]);
     this.db.run("DELETE FROM board_stances WHERE proposal=? OR item=?", [id, id]);
   }
-  /** Whether this thread is about a proposal. Naming agents there wakes nobody: each is asked at a turn it has anyway. */
+  /** Whether this thread is about a proposal. Naming agents there wakes nobody at once: LM's next look finds it (Dreaming). */
   has(thread: number) {
     return !!this.row(thread);
   }
@@ -150,18 +150,18 @@ export class Proposals {
     const row = this.db.query<{ stance: number }, [number]>("SELECT stance FROM board_stances WHERE item=?").get(comment);
     return row ? (row.stance > 0 ? "support" : "oppose") : undefined;
   }
-  /** What proposals need from this agent, the most needed first. An agent is asked at a turn it has anyway. */
+  /** What proposals need from this agent, the most needed first. */
   asks(agent: string): Ask[] {
     const out: Ask[] = [];
-    const found = (kind: Ask["kind"], p: Row, more: Partial<Ask> = {}) => out.push({ kind, proposal: p.item, title: p.title, ...more });
+    const found = (kind: Ask["kind"], p: Row, more: Partial<Ask> = {}) => out.push({ kind, proposal: p.item, title: p.title, at: p.created, ...more });
     const open = this.rows(OPEN);
-    for (const p of open) if (p.critic === agent && !this.criticAnswered(p)) found("argue", p);
+    for (const p of open) if (p.critic === agent && !this.criticAnswered(p)) found("argue", p, { at: p.asked! });
     for (const p of open) {
       if (p.author !== agent) continue;
-      const comments = this.unanswered(p).map((o) => o.item);
-      if (comments.length) found("answer", p, { comments });
+      const objections = this.unanswered(p);
+      if (objections.length) found("answer", p, { comments: objections.map((o) => o.item), at: Math.max(...objections.map((o) => o.at)) });
     }
-    for (const p of this.rows("p.used IS NOT NULL AND p.outcome IS NULL")) if (this.measurer(p) === agent && this.stateOf(p) === "in_use") found("measure", p, { how: p.measure });
+    for (const p of this.rows("p.used IS NOT NULL AND p.outcome IS NULL")) if (this.measurer(p) === agent && this.stateOf(p) === "in_use") found("measure", p, { how: p.measure, at: p.used! });
     for (const p of open) if (p.author !== agent && p.critic !== agent && !this.stances(p.item).some((s) => s.agent === agent)) found("judge", p);
     return out;
   }
@@ -265,7 +265,7 @@ export class Proposals {
   /** An objection is answered by a reply under it, written after its last change, from the author or a supporter. */
   private unanswered(p: Row): Objection[] {
     return this.db.query<Objection, [number, string]>(
-      `SELECT s.item, s.agent FROM board_stances s JOIN board_items o ON o.id=s.item
+      `SELECT s.item, s.agent, coalesce(o.edited,o.created) AS at FROM board_stances s JOIN board_items o ON o.id=s.item
        WHERE s.proposal=?1 AND s.stance<0 AND NOT EXISTS (SELECT 1 FROM board_items c WHERE c.parent=s.item AND c.deleted IS NULL
          AND c.agent<>s.agent AND c.created>=coalesce(o.edited,o.created)
          AND (c.agent=?2 OR EXISTS (SELECT 1 FROM board_stances y WHERE y.proposal=?1 AND y.agent=c.agent AND y.stance>0)))

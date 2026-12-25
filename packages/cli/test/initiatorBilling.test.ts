@@ -129,7 +129,7 @@ test("unverifiable attribution, revoked membership and unavailable capacity fail
   // No initiator on agent work: refused, not charged to the owner by default.
   expect((await r.run(s, lead))?.error).toMatch(/no verified initiator/);
   // A member with no subscription of their own.
-  expect((await r.run(s, lead, riya))?.error).toMatch(/riya has no connected subscription/);
+  expect((await r.run(s, lead, riya))?.error).toMatch(/^You have no account connected here/);
   // Someone who was never a member.
   expect((await r.run(s, lead, { kind: "user", id: "mallory" }))?.error).toMatch(/mallory is not an active member/);
   // Capacity switched away from "team" after the job was queued.
@@ -142,7 +142,7 @@ test("unverifiable attribution, revoked membership and unavailable capacity fail
   expect(r.runs).toEqual([]);
   // Every refusal carries the structured code a scheduler blocks on.
   const refusals = r.ledger.branch(s).filter((e: LedgerEvent) => e.kind === "turn.completed").map((e) => (e.payload as { code?: string }).code);
-  expect(refusals).toEqual(Array(5).fill("initiator_refused"));
+  expect(refusals).toEqual(["initiator_refused", "no_account", "initiator_refused", "initiator_refused", "initiator_refused"]);
 });
 
 test("a member's subscription is re-checked at launch against the billed initiator", async () => {

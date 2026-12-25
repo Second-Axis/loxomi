@@ -3,7 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allowWorktreeTool, projectWorktree, type WorktreeStarter } from "../src/worktreeTools";
+import { allowWorktreeTool, projectWorktree, worktreesOfTask, type WorktreeStarter } from "../src/worktreeTools";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "lm-worktree-tools-"))), root = join(base, "project"), other = join(base, "other");
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -53,4 +53,27 @@ test("a project whose Git needs approval, and every other tool, still ask", () =
   expect([enter(mine, { owner: true, git: false }), exit({ action: "remove" }, mine, { owner: true, git: false })]).toEqual([false, false]);
   for (const tool of ["claude.Bash", "claude.Write", "codex.commandExecution", "EnterWorktree"])
     expect(allowWorktreeTool(root, tool, { input: { path: mine, action: "keep" }, cwd: mine }, OWNER)).toBe(false);
+});
+
+test("a task's worktrees are the linked ones with its whole number in the folder's name", () => {
+  const app = join(base, "app-55"), away = join(base, "away-55");
+  mkdirSync(app);
+  git(app, "init", "-q");
+  git(app, "commit", "-q", "--allow-empty", "-m", "start");
+  // The main checkout never counts, whatever its name.
+  expect(worktreesOfTask(app, 55)).toEqual([]);
+  for (const name of ["heron-55", "w4f6-t55-old", "gull-task55", "gull-55b", "heron-551", "heron-155", "heron-5", "gull-55ab12c", "8b55-9"])
+    git(app, "worktree", "add", "-q", "--detach", ".worktrees/" + name);
+  git(app, "worktree", "add", "-q", "--detach", away);
+  mkdirSync(join(app, ".worktrees/plain-55")); // not registered
+  expect(worktreesOfTask(app, 55).sort()).toEqual([".worktrees/gull-55b", ".worktrees/gull-task55", ".worktrees/heron-55", ".worktrees/w4f6-t55-old", away]);
+  expect([551, 155, 5, 9, 8].map((task) => worktreesOfTask(app, task))).toEqual([[".worktrees/heron-551"], [".worktrees/heron-155"], [".worktrees/heron-5"], [".worktrees/8b55-9"], []]);
+  // Called from a linked worktree, that one stays out: the host itself runs there.
+  expect(worktreesOfTask(join(app, ".worktrees/heron-551"), 551)).toEqual([]);
+  // A folder that is gone from the disk needs no reminder. No Git and no folder at all give none either.
+  rmSync(away, { recursive: true });
+  expect(worktreesOfTask(app, 55)).not.toContain(away);
+  const plain = join(base, "no-git");
+  mkdirSync(plain);
+  expect([worktreesOfTask(plain, 55), worktreesOfTask(join(base, "none"), 55)]).toEqual([[], []]);
 });

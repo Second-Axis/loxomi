@@ -1,6 +1,6 @@
 import * as input from "./input";
 import type { EditorOpts } from "./lineEditor";
-import { modelChoice, modelChoices, savedChoice } from "./models";
+import { chatChoice, modelChoices, savedChoice } from "./models";
 import * as ui from "./ui";
 
 // Each row names the model and its exact ID. Typing matches the saved value, the ID or the name.
@@ -27,8 +27,9 @@ export async function pickModel(
   try {
     let name = arg;
     if (!name) {
-      // An attached host may list models this CLI has not seen, so its answer is read as a saved value.
-      const current = savedChoice(await access()).arg;
+      // An attached host may list models this CLI has not seen, so its answer is read as a saved value. An older host
+      // answers "opus" for Claude Opus 5.5.
+      const current = chatChoice(await access()).arg;
       if (!process.stdin.isTTY) {
         console.log(
           modelRows(current, "")
@@ -50,7 +51,7 @@ export async function pickModel(
       if (!answer?.trim()) return;
       name = answer.trim();
     }
-    const chosen = savedChoice(await access(savedChoice(name).arg));
+    const chosen = chatChoice(await access(savedChoice(name).arg));
     console.log(ui.metaLine(ui.symbols.ok, `${chosen.summary} · next turn in this conversation`, ui.c.teal));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not select a model.";

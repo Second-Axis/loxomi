@@ -31,6 +31,7 @@ struct MessageBoardView: View {
             }
         }
         .navigationTitle("Message board")
+        .titleStays()
         .refreshable { await board.refresh() }
         .task(id: Reading(filter: board.filter, visible: phase != .background)) {
             if phase != .background { await board.follow() }

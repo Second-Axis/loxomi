@@ -1,12 +1,15 @@
 import type { Database } from "bun:sqlite";
 import type { Principal } from "../types";
 import type { FileRef } from "../agent/files";
+import type { OpenWork } from "../agent/turnNote";
 import { makeIdGen } from "../ids";
 import { hiddenCharacter } from "../policy/visible";
 import { ownerText } from "./ownerMessage";
-import { APPROVE, chose, DENY, questionAnswers, sameAnswer, type AskDecision, type AskKind, type AskState, type OwnerAsk, type OwnerReply } from "./asks";
+import { APPROVE, chose, DENY, questionAnswers, sameAnswer, WITHDRAW_REFUSED, WITHDRAW_WHY, withdrawnNote, type AskDecision, type AskKind, type AskState, type OwnerAsk, type OwnerReply, type WithdrawWhy } from "./asks";
 import { withoutLinks } from "../links";
-import { approvalAsk, JobApprovals } from "./jobApprovals";
+import { APPROVAL_TASK, approvalAsk, JobApprovals, type JobApproval } from "./jobApprovals";
+import { STOPPED_AGAIN, StoppedCalls, stoppedNote, stoppedNoteIn, stoppedWhich } from "./stoppedCalls";
+import { alike } from "./openPoints";
 import { inPrompt } from "./people";
 import type { TeamJob } from "./teamWork";
 
@@ -34,6 +37,8 @@ const statusOf: Record<LegacyState, TaskStatus> = {
 };
 const OPEN = "('queued','in_progress','blocked','in_review','paused')";
 const CLOSED = ["done", "cancelled"] as const;
+/** The task t carries SELF_STARTED. */
+const MARKED = "EXISTS (SELECT 1 FROM json_each(coalesce(t.tags,'[]')) WHERE value='self-started')";
 /** Filters shared by the open list and the closed history. */
 type TaskFilter = { assignee?: string | null; tag?: string; involving?: string };
 const urgencyRank = "CASE urgency WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END";
@@ -50,7 +55,7 @@ export type TaskSummary = {
   status: TaskStatus;
   legacyState: LegacyState;
   needsOwner: boolean;
-  /** The teammate whose answer it waits for, by their id. */
+  /** The teammate whose answer or approval it waits for, by their id. */
   needsPerson?: string;
   urgency: Urgency;
   tags: string[];
@@ -95,6 +100,8 @@ export type TaskActivity = {
   canUndo?: boolean;
   answers?: string[];
   answer?: string;
+  /** What the host says about an ask that was taken back, when its step can't be undone. */
+  note?: string;
 };
 export type TaskDetail = {
   version: 1;
@@ -177,8 +184,8 @@ export type OwnerRecords = {
   stopped?: string;
   awaited: { id: number; title: string; status: TaskStatus; needsOwner: boolean; needsPerson?: string; assignee: string | null }[];
   needs?: { kind: "question" | "approval"; by: string } | { kind: "flag"; by: Principal | null; note: string; at: string } | { kind: "adopt" };
-  /** The question a teammate has open here, and who it is put to. */
-  asks?: { by: string; of: string };
+  /** What waits for a teammate here, and for whom: a question about their job, or a call to their own MCP server. Oldest first. */
+  asks: { kind: "question" | "approval"; by: string; of: string }[];
   /** The teammate who answered such a question, while nothing else has happened since. */
   answeredBy?: string;
   /** The owner's last words are newer than what they answer: the flag, else the last change of state. */
@@ -201,6 +208,8 @@ type ActivityRow = {
   id: number; task: number; revision: number; actor: string; kind: string; text: string | null; data: string | null; created: number;
 };
 
+/** The wake reason of a task that an agent noticed and nobody has. */
+export const NOTICED = "noticed";
 /** The host's mark on work that an agent started by itself. Nobody can set or remove it. */
 export const SELF_STARTED = "self-started";
 /** What started the turn an agent is in: a person's message, an agent's own idea (its own wake-up, a self-started task or
@@ -210,6 +219,8 @@ export type TurnStart = "person" | "own" | "work";
 export const UNATTRIBUTED = "initiator_unattributed";
 /** Note code: a Queue wake was not read by its worker after one retry. */
 export const WAKE_UNREAD = "wake_unread";
+/** LM's note on a blocked task that everything it waited for is closed. It names those tasks in `closed`. */
+const WAIT_OVER_NOTE = "wait_over";
 /** The wake reason of an agent that gets the owner's words on a task. */
 export const OWNER_REPLY = "owner_reply";
 
@@ -304,8 +315,10 @@ function retitle(value: unknown) {
 }
 
 export class TaskQueue {
-  /** Tool calls of these tasks that wait for the owner's approval. */
+  /** Tool calls of these tasks that wait for approval. */
   readonly approvals: JobApprovals;
+  /** Calls that Claude Code's own check stopped, for the cards of these tasks. */
+  readonly stopped: StoppedCalls;
   constructor(
     private readonly db: Database,
     private readonly isAgent: (id: string) => boolean,
@@ -320,6 +333,7 @@ export class TaskQueue {
     /** Why no work may start under a task yet, or null. */
     private readonly held: (task: number) => string | null = () => null,
   ) {
+    this.stopped = new StoppedCalls(db);
     this.approvals = new JobApprovals(db, (task, actor, text, data) => this.bump(task, actor, "owner_ask", text, data));
     const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(tasks)").all().map((c) => c.name));
     const add: [string, string][] = [
@@ -337,6 +351,8 @@ export class TaskQueue {
           id INTEGER PRIMARY KEY, task INTEGER NOT NULL, revision INTEGER NOT NULL, actor TEXT NOT NULL,
           kind TEXT NOT NULL, text TEXT, data TEXT, created INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS task_activity_task ON task_activity(task,id);
+        CREATE TABLE IF NOT EXISTS chat_orders(task INTEGER PRIMARY KEY, agent TEXT NOT NULL, state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS own_starts(task INTEGER PRIMARY KEY, agent TEXT NOT NULL, begun INTEGER);
         CREATE TABLE IF NOT EXISTS task_links(task INTEGER NOT NULL, other INTEGER NOT NULL, kind TEXT NOT NULL,
           PRIMARY KEY(task, other));
         CREATE TABLE IF NOT EXISTS task_requests(actor TEXT NOT NULL, request TEXT NOT NULL, task INTEGER NOT NULL,
@@ -347,6 +363,8 @@ export class TaskQueue {
         CREATE INDEX IF NOT EXISTS tasks_via ON tasks(json_extract(initiator,'$.via')) WHERE json_extract(initiator,'$.via') IS NOT NULL;
         CREATE TABLE IF NOT EXISTS task_wakes(target TEXT NOT NULL, task INTEGER NOT NULL, revision INTEGER NOT NULL,
           reasons TEXT NOT NULL, author TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(target, task));
+        CREATE TABLE IF NOT EXISTS task_reads(agent TEXT NOT NULL, task INTEGER NOT NULL, revision INTEGER NOT NULL,
+          PRIMARY KEY(agent, task)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS owner_asks(id TEXT PRIMARY KEY, task INTEGER NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, changes TEXT,
           can_undo INTEGER, answers TEXT NOT NULL, again TEXT, filed_by TEXT NOT NULL, filed INTEGER NOT NULL, state TEXT NOT NULL,
           decision TEXT, answer TEXT, words TEXT, via TEXT, closed_by TEXT, closed INTEGER,
@@ -355,6 +373,7 @@ export class TaskQueue {
         CREATE INDEX IF NOT EXISTS owner_asks_task ON owner_asks(task, filed);
       `);
       JobApprovals.schema(db);
+      StoppedCalls.schema(db);
       // A question to a teammate about their own job (task 874). Null: it is the owner's.
       if (!db.query("SELECT 1 FROM pragma_table_info('owner_asks') WHERE name='asked_of'").get()) db.exec("ALTER TABLE owner_asks ADD COLUMN asked_of TEXT");
       // #986: a keyed owner send's identity travels with its owed delivery.
@@ -448,17 +467,59 @@ export class TaskQueue {
       ...(HOLDING(status) && row.waiting_for ? { waitingFor: JSON.parse(row.waiting_for) as number[] } : {}),
     };
   }
+  /** The open tasks that the host made to hold requests of turns without a task: of one agent and one person's work, or all. */
+  requestTasks(of?: { worker: string; starter: Initiator }): { id: number; worker: string }[] {
+    return this.db.query<{ id: number; worker: string; requester: string; initiator: string | null }, [string]>(
+      `SELECT id, worker, requester, initiator FROM tasks WHERE status IN ${OPEN} AND EXISTS (SELECT 1 FROM json_each(coalesce(tags,'[]')) WHERE value=?) ORDER BY id`)
+      .all(APPROVAL_TASK).filter((r) => (JSON.parse(r.requester) as Principal).kind === "system" &&
+        (!of || (r.worker === of.worker && r.initiator === storedInitiator(of.starter)))).map(({ id, worker }) => ({ id, worker }));
+  }
+  /** File a request of a turn without a task, on a task made to hold it. That task is nobody's order: it counts as the
+   *  agent's own idea, so it gives none of the rights of a job that the owner ordered. The work stays the starter's.
+   *  It is no work either, so the Queue shows it only while the owner is asked. */
+  fileRequest(request: Omit<Parameters<JobApprovals["file"]>[0], "task">, name: string, starter: Initiator) {
+    const host = { kind: "system", id: "loxomi" } as const, { worker } = request;
+    // One step: a host that dies in between leaves neither an empty task nor a request without a card.
+    this.db.transaction(() => {
+      const { task } = this.create(host, {
+        title: name + " asks for an approval", assignee: worker, tags: [APPROVAL_TASK, "conversation"], source: "agent", ownIdeaFor: starter, runsFor: starter,
+        text: "You asked for the owner's approval in a turn that had no task. Loxomi made this task to hold that request, and its card shows the owner the exact action. It orders no other work.\n\n" +
+          "Loxomi wakes you here with the answer. After a yes, make exactly the same call once, in the same folder, if it is still needed. After a no, leave it. Then close this task with one line on what happened. If you leave it open, Loxomi closes it.",
+      });
+      this.update(host, task.id, { status: "blocked", note: "Waits for the owner's approval." });
+      this.approvals.file({ ...request, task: task.id });
+    }).immediate();
+  }
+  /** Close such a task once nothing on it waits or can still have an effect, and say what came of it. Teammates can read
+   *  that, so it never repeats the action. */
+  closeRequestTask(id: number, name: string) {
+    const all = this.approvals.of(id), said = (a: JobApproval) =>
+      a.state === "denied" ? "The owner said no to this call. It did not run."
+      : a.state !== "approved" ? "This request ended before the owner answered. The call did not run."
+      : a.used || !a.parked ? "The owner approved this call, and it went ahead."
+      : "The owner approved this call, but " + name + " did not make it. It did not run.";
+    const result = [...new Set(all.map(said))].join(" ") || "Nothing waits here.";
+    return this.update({ kind: "system", id: "loxomi" }, id, {
+      status: all.some((a) => a.state === "approved" || a.state === "denied") ? "done" : "cancelled", result, ownerText: result });
+  }
   /** The fields only the owner sees. The host adds them for the owner's own view, never for agents or members. */
   forOwner(id: number): Pick<TaskSummary, "ownerAsk" | "ownerReply"> {
-    // One at a time, oldest first: the question, or a tool call that waits for approval.
-    const [approval] = this.approvals.open(id), open = this.openAsk(id), question = open?.askedOf ? undefined : open;
-    const ask = approval && (!question || approval.filed < Date.parse(question.at)) ? approvalAsk(approval) : question;
-    const last = this.replyRecord(this.row(id)), reply = last?.acted ? undefined : last;
+    const ask = this.putTo(id), last = this.replyRecord(this.row(id)), reply = last?.acted ? undefined : last;
     return {
       ...(ask ? { ownerAsk: ask } : {}),
       ...(reply ? { ownerReply: { at: iso(reply.at), received: reply.receivedAt !== undefined,
         ...(reply.receivedAt !== undefined ? { receivedAt: iso(reply.receivedAt) } : {}) } } : {}),
     };
+  }
+  /** What this task has open for one teammate, or without one for the owner. One at a time, oldest first: the question,
+   *  or a tool call that waits for approval. */
+  putTo(id: number, person?: string): OwnerAsk | undefined {
+    const [approval] = this.approvals.openFor(id, person), open = this.openAsk(id), question = open?.askedOf === person ? open : undefined;
+    return approval && (!question || approval.filed < Date.parse(question.at)) ? approvalAsk(approval) : question;
+  }
+  /** The teammate that an entry's question or approval was put to. Undefined: the owner, or there is none with this id. */
+  askedOf(ask: string | undefined): string | undefined {
+    return ask ? (this.findAsk(ask) ?? this.approvals.get(ask))?.askedOf : undefined;
   }
   private replyRecord(row: Row) {
     return row.owner_reply ? JSON.parse(row.owner_reply) as ReplyRecord : undefined;
@@ -485,7 +546,10 @@ export class TaskQueue {
       "SELECT text FROM task_activity WHERE task=? AND kind='note' AND actor=? AND revision BETWEEN ?-2 AND ?-1 ORDER BY id DESC LIMIT 1")
       .get(id, status!.actor, status!.revision, status!.revision)?.text : undefined;
     const needs = this.ownerNeeds(task), reply = this.exchange(row, fresh);
-    const open = this.openAsk(id), ended = changed?.kind === "owner_ask" ? this.activity(changed) as TaskActivity & { ask?: string; state?: string } : undefined;
+    const open = this.openAsk(id), asks: (OwnerRecords["asks"][number] & { at: number })[] = [];
+    for (const a of this.approvals.open(id)) if (a.askedOf) asks.push({ kind: "approval", by: a.worker, of: a.askedOf, at: a.filed });
+    if (open?.askedOf) asks.push({ kind: "question", by: open.worker, of: open.askedOf, at: Date.parse(open.at) });
+    const ended = changed?.kind === "owner_ask" ? this.activity(changed) as TaskActivity & { ask?: string; state?: string } : undefined;
     const answered = ended?.state === "answered" ? this.findAsk(ended.ask ?? "")?.askedOf : undefined;
     const asked = needs?.kind === "flag" ? this.flag(id) : changed;
     // What the owner has to do stays true until the flag goes, whatever else changes. Only an answer to the owner replaces it.
@@ -497,7 +561,7 @@ export class TaskQueue {
       ...(row.about ? { about: (JSON.parse(row.about) as WrittenRecord).text } : {}),
       ...(said ? { written: { text: said.text, by: said.by, at: iso(said.at) } } : {}),
       ...(stopped ? { stopped } : {}), ...(needs ? { needs } : {}), ...(reply ? { reply } : {}),
-      ...(open?.askedOf ? { asks: { by: open.worker, of: open.askedOf } } : {}), ...(answered ? { answeredBy: answered } : {}),
+      asks: asks.sort((a, b) => a.at - b.at).map(({ at: _, ...ask }) => ask), ...(answered ? { answeredBy: answered } : {}),
     };
   }
   /** What this task waits for the owner with: its open question, or the flag set by hand with the note that came with it. */
@@ -568,10 +632,10 @@ export class TaskQueue {
       ...(a.text !== null ? { text: a.text } : {}), ...data };
   }
   /** What one person reads of a task's history. Everyone reads what the job is, who worked on it, their notes and
-   *  messages, and what came of it. A question is read by whoever it was put to and by the owner. Only the owner reads what was asked of the owner, the words written for the owner,
+   *  messages, and what came of it. A question or approval is read by whoever it was put to and by the owner. Only the owner reads what was asked of the owner, the words written for the owner,
    *  and what the owner told an agent in the middle of its work. */
   historyFor(activity: TaskActivity[], reader: string): TaskActivity[] {
-    return activity.filter((a) => a.kind !== "owner_text" && (a.kind !== "owner_ask" || this.findAsk((a as { ask?: string }).ask ?? "")?.askedOf === reader) &&
+    return activity.filter((a) => a.kind !== "owner_text" && (a.kind !== "owner_ask" || this.askedOf((a as { ask?: string }).ask) === reader) &&
       !(a.kind === "steer" && !(a.actor.kind === "user" && a.actor.id === reader)));
   }
   /** Whether a member has a part in this task, so that they may write on it: they asked for it, agents opened it for
@@ -684,11 +748,16 @@ export class TaskQueue {
       next: rows.length > limit && last ? Buffer.from(JSON.stringify([last.updated ?? 0, last.id])).toString("base64url") : null,
     };
   }
-  /** Compact privileged view for instructions: ids and enums only, no peer text. */
-  /** Turn snapshot. Conversation tasks stay in the Queue under their tag but
-   *  are not work, so they are left out of prompts. */
-  snapshot(agent: string, limit = 30) {
-    return this.list({ involving: agent, limit: limit * 4 }).filter((t) => !t.tags.includes("conversation")).slice(0, limit).map((t) => [t.id, t.revision, t.status, t.urgency, t.assignee, t.requester.kind === "user" ? "user:" + inPrompt(t.requester.id) : principalKey(t.requester), t.needsOwner ? 1 : 0]);
+  /** An agent's open work for LM's line about a turn: ids and set words only, no peer text. Conversation tasks stay in the
+   *  Queue under their tag but are not work, so they are left out of prompts. */
+  openWork(agent: string, limit = 30): OpenWork {
+    const where = ["status IN " + OPEN, "NOT EXISTS (SELECT 1 FROM json_each(coalesce(tasks.tags,'[]')) WHERE value='conversation')"], args: (string | number)[] = [];
+    this.filterSql({ involving: agent }, where, args);
+    return {
+      rows: this.list({ involving: agent, limit: limit * 4 }).filter((t) => !t.tags.includes("conversation")).slice(0, limit)
+        .map((t) => [t.id, t.revision, t.status, t.urgency, t.assignee, t.requester.kind === "user" ? "user:" + inPrompt(t.requester.id) : principalKey(t.requester), t.needsOwner ? 1 : 0] as const),
+      open: this.db.query<{ id: number }, (string | number)[]>("SELECT id FROM tasks WHERE " + where.join(" AND ")).all(...args).map((r) => r.id),
+    };
   }
 
   // ----------------------------------------------------------------- writes
@@ -753,20 +822,23 @@ export class TaskQueue {
     // An explicit title is one line, capped at 120 characters.
     const explicit = input.title !== undefined && input.title !== null;
     const title = explicit ? cap(text(input.title, "title", 200).replace(/\s+/g, " ").trim(), 120) : titleOf(body);
-    const assignee = this.checkAgent(input.assignee as string | null | undefined, "assignee");
+    const wanted = this.checkAgent(input.assignee as string | null | undefined, "assignee");
     const urgency = input.urgency === undefined ? "normal" : choice(input.urgency, URGENCIES, "urgency");
     const tags = input.tags === undefined ? [] : tagList(input.tags);
     const parent = input.parent === undefined || input.parent === null ? null : this.row(Number(input.parent)).id;
     const related = input.related === undefined ? [] : Array.isArray(input.related)
       ? input.related.map((r) => this.row(Number(r)).id) : fail("invalid", "Expected related task ids");
     const about = input.ownerText === undefined ? null : ownerText(input.ownerText);
-    const digest = JSON.stringify([body, title, assignee, urgency, tags, parent, related, ...(about !== null ? [about] : [])]);
+    const digest = JSON.stringify([body, title, wanted, urgency, tags, parent, related, ...(about !== null ? [about] : [])]);
     return this.db.transaction(() => {
       const prior = this.replay(actor, input.request, digest);
       if (prior) return prior;
       if (parent !== null) this.mayStart(actor, parent);
-      const marked = input.ownIdeaFor || this.selfStarted(actor, assignee, parent, tags) ? [...tags.filter((t) => t !== SELF_STARTED), SELF_STARTED]
+      const marked = input.ownIdeaFor || this.selfStarted(actor, wanted, parent, tags) ? [...tags.filter((t) => t !== SELF_STARTED), SELF_STARTED]
         : tags.filter((t) => t !== SELF_STARTED);
+      const idea = this.ownInTurn() && marked.includes(SELF_STARTED), gave = idea && actor.kind === "agent" && wanted === actor.id;
+      // An agent has one task of its own open. What else it finds is saved without an assignee.
+      const assignee = gave && parent === null && this.ownOpen(actor.id) ? null : wanted, own = gave && assignee !== null;
       const now = Date.now();
       const requester = clean(actor);
       const issuer = actor.kind === "agent" ? actor.id : principalKey(actor);
@@ -793,6 +865,7 @@ export class TaskQueue {
       );
       if (parent !== null) this.db.run("INSERT OR IGNORE INTO task_links VALUES(?,?,'parent')", [id, parent]);
       for (const r of related) if (r !== id) this.db.run("INSERT OR IGNORE INTO task_links VALUES(?,?,'related')", [id, r]);
+      if (!marked.includes(SELF_STARTED) && !tags.includes("conversation")) this.orderedInChat(id, actor, parent);
       const activity = this.log(id, 1, actor, "created", null, { to: assignee, ...(parent !== null ? { task: parent } : {}) });
       if (parent !== null) this.bump(parent, actor, "delegated", null, { task: id, to: assignee });
       // A direct human request is delivered as the human's own job. The host
@@ -806,10 +879,38 @@ export class TaskQueue {
           ["image:" + id, id, assignee, JSON.stringify(requester), input.send?.requestKey ?? null, input.send?.digest ?? null, input.waiting,
             filesJson(input.files), input.meta ? JSON.stringify(input.meta) : null, chatText(input.chat)]);
       this.remember(actor, input.request, digest, id, activity);
+      if (own) this.willStart(id, assignee!);
+      // What a worker noticed and nobody has goes to its coordinator once, who assigns it or cancels it.
+      const lead = idea && assignee === null && parent === null && actor.kind === "agent" ? this.leadOf(actor.id) : null;
       const wakes = assignee && !input.deliver && !(actor.kind === "agent" && actor.id === assignee)
-        ? [{ target: assignee, task: id, revision: 1, reason: "assigned" }] : [];
+        ? [{ target: assignee, task: id, revision: 1, reason: "assigned" }]
+        : lead && actor.kind === "agent" && lead !== actor.id ? [{ target: lead, task: id, revision: 1, reason: NOTICED }] : [];
       return { task: this.get(id), revision: 1, wakes, replay: false, activity };
     }).immediate();
+  }
+
+  /** A coordinator writes down what a person asks for in its chat. They wait there to hear how it ended. For a part of a
+   *  job that they already wait for, that job is enough. */
+  private orderedInChat(id: number, actor: Principal, parent: number | null) {
+    if (actor.kind !== "agent" || !this.isCoordinator(actor.id) || this.turnStart(actor.id) !== "person") return;
+    if (parent !== null && this.awaitedIn(parent)) return;
+    this.db.run("INSERT INTO chat_orders(task,agent,state) VALUES(?,?,'open') ON CONFLICT(task) DO UPDATE SET agent=excluded.agent, state='open'", [id, actor.id]);
+  }
+  /** The coordinator in whose chat a person ordered this task and has not heard how it ended. */
+  awaitedIn(task: number): string | undefined {
+    return this.db.query<{ agent: string }, [number]>("SELECT agent FROM chat_orders WHERE task=? AND state='open'").get(task)?.agent;
+  }
+  /** What people wait for in this coordinator's chat. closedBy: who closed it, if it is closed. */
+  awaited(agent: string): { task: number; title: string; closed: boolean; closedBy: Principal | null }[] {
+    return this.db.query<{ task: number }, [string]>("SELECT task FROM chat_orders WHERE agent=? AND state='open' ORDER BY task").all(agent).map(({ task }) => {
+      const { title, status } = this.get(task), closed = (CLOSED as readonly string[]).includes(status);
+      const by = closed ? this.db.query<{ actor: string }, [number]>("SELECT actor FROM task_activity WHERE task=? AND kind='status' ORDER BY id DESC LIMIT 1").get(task) : null;
+      return { task, title, closed, closedBy: by ? JSON.parse(by.actor) as Principal : null };
+    });
+  }
+  /** They heard of it, or LM asked its coordinator the one time. */
+  settleAwaited(task: number, state: "told" | "asked") {
+    this.db.run("UPDATE chat_orders SET state=? WHERE task=?", [state, task]);
   }
 
   /** Whether this new task is an agent's own idea. It is when it comes from the agent's own turn, or when the agent gives
@@ -823,8 +924,79 @@ export class TaskQueue {
       if (of.tags.includes(SELF_STARTED)) return true;
       if (!(CLOSED as readonly string[]).includes(of.status) && (of.assignee === actor.id || of.requester.id === actor.id)) return false;
     }
-    // Given work also brings up problems and conversations. Those are no work of their own.
-    return start === "own" || (start === "work" && assignee === actor.id && !tags.includes("finding") && !tags.includes("conversation"));
+    // Given work also brings up problems and conversations. Those are no work of their own. A worker's task without anybody
+    // on it is something it noticed. A coordinator's may be part of what it was asked to do.
+    return start === "own" || (start === "work" && (assignee === actor.id || assignee === null && !this.mayLink(actor)) &&
+      !tags.includes("finding") && !tags.includes("conversation"));
+  }
+  /** Set by the runtime: whether agents start one thing of their own at a time and LM starts it for them. Not in a benchmark. */
+  ownInTurn = () => true;
+  /** Set by the runtime: this agent's coordinator. */
+  leadOf: (agent: string) => string | null = () => null;
+  /** The open task that this agent gave itself, if there is one. Part of a larger task doesn't count, nor what it can't go on
+   *  with now. */
+  ownOpen(agent: string): { id: number; title: string } | undefined {
+    return this.db.query<{ id: number; title: string }, [string]>(`SELECT t.id, t.title FROM tasks t WHERE t.status IN ('queued','in_progress','in_review') AND t.worker=?1 AND ${MARKED}
+      AND (t.issuer=?1 OR EXISTS (SELECT 1 FROM own_starts o WHERE o.task=t.id AND o.agent=?1))
+      AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.task=t.id AND l.kind='parent') ORDER BY t.id LIMIT 1`).get(agent) ?? undefined;
+  }
+  /** An agent's own task that nobody has begun. Creating or taking it wakes nobody, so LM starts it later (ownWaiting). */
+  private willStart(task: number, agent: string) {
+    this.db.run("INSERT OR REPLACE INTO own_starts VALUES(?,?,NULL)", [task, agent]);
+  }
+  /** Tasks that agents gave themselves and have not begun, oldest first. */
+  ownWaiting(): { task: number; agent: string }[] {
+    return this.db.query<{ task: number; agent: string }, []>(`SELECT o.task, o.agent FROM own_starts o JOIN tasks t ON t.id=o.task
+      WHERE o.begun IS NULL AND t.status='queued' AND t.worker=o.agent ORDER BY o.task`).all();
+  }
+  ownBegun(task: number) {
+    this.db.run("UPDATE own_starts SET begun=? WHERE task=?", [Date.now(), task]);
+  }
+  /** Whether LM started this task for the agent that gave it to itself. */
+  ownStarted(task: number) {
+    return !!this.db.query("SELECT 1 FROM own_starts WHERE task=? AND begun IS NOT NULL").get(task);
+  }
+  /** Blocked tasks that name other tasks in waitingFor, when all of those are closed and the task's agent has not been told
+   *  since the last of them closed. One that also waits for a person comes later, when that is over. */
+  waitsOver(): { task: TaskSummary; closed: TaskSummary[] }[] {
+    const one = (sql: string, ...args: (number | string)[]) => this.db.query<{ id: number | null }, (number | string)[]>(sql).get(...args)?.id ?? 0;
+    return this.db.query<Row, []>("SELECT * FROM tasks WHERE status='blocked' AND waiting_for IS NOT NULL AND worker<>'' ORDER BY id").all().flatMap((row) => {
+      const task = this.summary(row), closed = (task.waitingFor ?? []).map((id) => this.get(id));
+      if (!closed.length || task.needsOwner || task.needsPerson || closed.some((t) => !(CLOSED as readonly string[]).includes(t.status))) return [];
+      const news = closed.some((t) => one("SELECT max(id) AS id FROM task_activity WHERE task=? AND kind='status' AND json_extract(data,'$.to') IN ('done','cancelled')", t.id) >=
+        one(`SELECT max(a.id) AS id FROM task_activity a, json_each(a.data,'$.closed') c WHERE a.task=? AND a.kind='note'
+          AND json_extract(a.data,'$.code')=? AND c.value=?`, task.id, WAIT_OVER_NOTE, t.id));
+      return news ? [{ task, closed }] : [];
+    });
+  }
+  /** Put on record that a task's agent is told about these closed tasks. */
+  tellWaitOver(id: number, note: string, closed: number[]): Change {
+    return this.db.transaction(() => {
+      const { revision, activity } = this.bump(id, { kind: "system", id: "loxomi" }, "note", note, { code: WAIT_OVER_NOTE, closed });
+      return { task: this.get(id), revision, activity, replay: false, wakes: [] };
+    }).immediate();
+  }
+  /** What agents noticed and nobody has taken, oldest first. */
+  unclaimed(): { id: number; title: string; at: number }[] {
+    return this.db.query<{ id: number; title: string; at: number }, []>(`SELECT t.id, t.title, t.created AS at FROM tasks t
+      WHERE t.status='queued' AND t.worker='' AND coalesce(t.needs_owner,0)=0 AND ${MARKED} ORDER BY t.id`).all();
+  }
+  /** How many jobs agents started by themselves since then, and how many such jobs were finished. */
+  ownCounts(since: number): { started: number; finished: number } {
+    return this.db.query<{ started: number; finished: number }, [number]>(`SELECT count(CASE WHEN t.created>?1 THEN 1 END) AS started,
+        count(CASE WHEN t.status='done' AND EXISTS (SELECT 1 FROM task_activity a WHERE a.task=t.id AND a.created>?1 AND a.kind='status'
+          AND json_extract(a.data,'$.to')='done') THEN 1 END) AS finished
+      FROM tasks t WHERE t.updated>?1 AND ${MARKED} AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(t.tags,'[]')) WHERE value IN ('proposal','conversation'))`).get(since)!;
+  }
+  /** Open tasks whose title seems to name the same outcome as this one's. */
+  similar(id: number): { task: number; title: string; status: TaskStatus; assignee: string | null }[] {
+    const { title, parent, related } = this.get(id);
+    return this.openTasks().filter((t) => t.id !== id && t.id !== parent && !related.includes(t.id) && !t.tags.includes("conversation") && alike(t.title, title))
+      .slice(-3).map((t) => ({ task: t.id, title: t.title, status: t.status, assignee: t.assignee }));
+  }
+  /** How often this task was closed as done. */
+  timesDone(id: number) {
+    return this.db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM task_activity WHERE task=? AND kind='status' AND json_extract(data,'$.to')='done'").get(id)!.n;
   }
   isSelfStarted(id: number) {
     return this.get(id).tags.includes(SELF_STARTED);
@@ -842,12 +1014,13 @@ export class TaskQueue {
     return this.db.query<{ id: string }, [number]>(`SELECT DISTINCT json_extract(actor,'$.id') AS id FROM task_activity
       WHERE created>? AND json_extract(actor,'$.kind')='agent'`).all(since).map((r) => r.id);
   }
-  /** Jobs that ended well since this time and that this agent did, or ordered as a coordinator. Oldest first. */
-  finished(agent: string, since: number): { task: number; title: string; ms: number; at: number }[] {
-    return this.db.query<{ task: number; title: string; ms: number; at: number }, [number, string]>(
-      `SELECT t.id AS task, t.title, max(a.created)-t.created AS ms, max(a.created) AS at FROM task_activity a JOIN tasks t ON t.id=a.task
+  /** Jobs that ended well since this time and that this agent did, or only ordered as a coordinator. Oldest first. */
+  finished(agent: string, since: number): { task: number; title: string; ms: number; at: number; ordered: boolean; result: string }[] {
+    return this.db.query<{ task: number; title: string; ms: number; at: number; ordered: number; result: string }, [number, string]>(
+      `SELECT t.id AS task, t.title, max(a.created)-t.created AS ms, max(a.created) AS at, t.worker<>?2 AS ordered, coalesce(t.result,'') AS result FROM task_activity a JOIN tasks t ON t.id=a.task
        WHERE a.created>?1 AND a.kind='status' AND json_extract(a.data,'$.to')='done' AND t.status='done' AND (t.worker=?2 OR t.issuer=?2)
-         AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(t.tags,'[]')) WHERE value='conversation') GROUP BY t.id ORDER BY at`).all(since, agent);
+         AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(t.tags,'[]')) WHERE value='conversation') GROUP BY t.id ORDER BY at`).all(since, agent)
+      .map((r) => ({ ...r, ordered: !!r.ordered }));
   }
   /** Every open job, and every job that ended well since this time, with the person it belongs to. Conversations and
    *  reported problems are left out: they are nobody's order. */
@@ -856,7 +1029,8 @@ export class TaskQueue {
     const cols = "id,title,brief,status,worker,needs_owner,tags,initiator,updated";
     const asked = new Map(this.db.query<{ task: number; asked_of: string }, []>("SELECT task,asked_of FROM owner_asks WHERE state='open' AND asked_of IS NOT NULL").all()
       .map((a) => [a.task, a.asked_of]));
-    const approvals = new Set(this.approvals.open().map((a) => a.task));
+    const approvals = new Set<number>();
+    for (const a of this.approvals.open()) if (!a.askedOf) approvals.add(a.task); else if (!asked.has(a.task)) asked.set(a.task, a.askedOf);
     const rows = [
       ...this.db.query<R, []>(`SELECT ${cols} FROM tasks WHERE status IN ${OPEN}`).all(),
       // A later note moves `updated`, never the time the job was done.
@@ -937,7 +1111,19 @@ export class TaskQueue {
       return true;
     }).immediate();
   }
-  /** A Queue wake whose read or turn failed again after its one retry: a
+  /** How often each agent has read any task since this host started. */
+  private readonly reads = new Map<string, number>();
+  readsBy(agent: string) { return this.reads.get(agent) ?? 0; }
+  /** An agent has read this task up to this revision. */
+  noteRead(agent: string, id: number, revision: number) {
+    this.reads.set(agent, this.readsBy(agent) + 1);
+    this.db.run(`INSERT INTO task_reads VALUES (?,?,?)
+      ON CONFLICT(agent, task) DO UPDATE SET revision=max(revision, excluded.revision)`, [agent, id, revision]);
+  }
+  hasRead(agent: string, id: number, revision: number) {
+    return !!this.db.query("SELECT 1 FROM task_reads WHERE agent=? AND task=? AND revision>=?").get(agent, id, revision);
+  }
+  /** A Queue wake that was not read, also not after its one retry: a
    *  typed system note the requester and board can see. It wakes no one and
    *  changes neither status nor needsOwner. False for a closed or missing task. */
   noteUnreadWake(id: number, note: string, revision: number | null): boolean {
@@ -1051,6 +1237,8 @@ export class TaskQueue {
         if (target && target !== actorAgent && this.isAgent(target) && !wakes.has(target)) wakes.set(target, reason);
       };
       const requesterAgent = current.requester.kind === "agent" ? current.requester.id : null;
+      /** Whoever created the task hears how it stands, and so does the coordinator in whose chat a person opened it again. */
+      const report = (reason: string) => { wake(requesterAgent, reason); wake(this.awaitedIn(id), reason); };
       let revision = current.revision;
       let first: number | null = null;
       const step = (kind: string, body: string | null, data: Record<string, unknown> = {}) => {
@@ -1060,6 +1248,10 @@ export class TaskQueue {
       };
       if (parent !== undefined && parent !== null && parent !== current.parent) this.mayStart(actor, parent);
       if (assignee !== undefined && assignee !== current.assignee) this.mayStart(actor, id);
+      // An agent takes what nobody has. If that was somebody's idea, it is now its own one.
+      const takes = actorAgent !== null && assignee === actorAgent && current.assignee === null && current.status === "queued";
+      const has = takes && current.tags.includes(SELF_STARTED) && this.turnStart(actorAgent) !== "person" && this.ownInTurn() && this.ownOpen(actorAgent);
+      if (has) fail("conflict", "You already have an open task of your own, #" + has.id + " “" + has.title + "”. Finish it before you take another.");
       let participants = current.participants;
       // A retitle changes only the title, never the request text, and wakes no one.
       if (title !== undefined && title !== current.title) {
@@ -1100,6 +1292,7 @@ export class TaskQueue {
         if (current.assignee) this.approvals.leave(id, current.assignee, clean(actor));
         step("assigned", null, { from: current.assignee, to: assignee });
         wake(assignee, "assigned");
+        if (takes && this.ownInTurn()) this.willStart(id, assignee!);
       }
       if (urgency !== undefined && urgency !== current.urgency) {
         this.db.run("UPDATE tasks SET urgency=? WHERE id=?", [urgency, id]);
@@ -1113,20 +1306,21 @@ export class TaskQueue {
         // The previous result remains in task_activity. A new work cycle has
         // no current result and needs a delivery even with the same assignee.
         this.db.run("UPDATE tasks SET result=NULL, result_by=NULL, result_at=NULL WHERE id=?", [id]);
+        this.orderedInChat(id, actor, current.parent);
         wake(assignee === undefined ? current.assignee : assignee, "assigned");
       }
       if (note !== undefined) step("note", note);
       if (result !== undefined && !this.repeatsResult(id, actor, result)) {
         this.db.run("UPDATE tasks SET result=?, result_by=?, result_at=? WHERE id=?", [result, JSON.stringify(clean(actor)), Date.now(), id]);
         step("result", result);
-        wake(requesterAgent, "result");
+        report("result");
       }
       if (status !== undefined && status !== current.status) {
         this.closeAsk(id, status, actor);
         this.db.run("UPDATE tasks SET status=?, state=?, needs_owner=?, blocker=?, waiting_for=NULL WHERE id=?",
           [status, legacyOf[status], this.flagAfter(id, status, !!options.owner), HOLDING(status) ? blockerOf(note ?? result) : null, id]);
         step("status", null, { from: current.status, to: status });
-        if (["blocked", "in_review", "done", "cancelled"].includes(status)) wake(requesterAgent, status);
+        if (["blocked", "in_review", "done", "cancelled"].includes(status)) report(status);
         if (status === "cancelled") wake(this.summary(this.row(id)).assignee, status);
         if (status === "done" && current.parent !== null) wake(this.summary(this.row(current.parent)).assignee, "dependency_done");
         if (retry) wake(this.summary(this.row(id)).assignee, "retry");
@@ -1262,7 +1456,9 @@ export class TaskQueue {
   /** File the one ask a task has for the owner: a step to allow, or a question
    *  with answers of its own. It flags the task and wakes the coordinator, who
    *  can still settle it without the owner. */
-  ask(actor: Principal, id: number, input: { action?: unknown; changes?: unknown; canUndo?: unknown; question?: unknown; answers?: unknown; request?: string; coordinator?: string; askedOf?: string }): Change & { ask: OwnerAsk } {
+  ask(actor: Principal, id: number, input: { action?: unknown; changes?: unknown; canUndo?: unknown; question?: unknown; answers?: unknown; request?: string; coordinator?: string; askedOf?: string;
+    /** Which of the calls that Claude Code's own check stopped in this task it is about, by its number. 0: none. */
+    stoppedCall?: unknown; called?: (agent: string) => string }): Change & { ask: OwnerAsk } {
     const kind: AskKind = input.question === undefined ? "step" : "question", step = kind === "step";
     if (step && input.answers !== undefined) fail("invalid", "The host supplies the buttons " + APPROVE + " and " + DENY + " for a step, and their meaning. Leave answers out, or send question and answers without a step");
     if (!step && (input.action !== undefined || input.changes !== undefined || input.canUndo !== undefined))
@@ -1290,8 +1486,15 @@ export class TaskQueue {
       if (task.status === "done" || task.status === "cancelled") fail("conflict", "Closed tasks cannot ask the owner");
       const open = this.openAsk(id);
       if (open) fail("conflict", "This task already has a question open for " + (open.askedOf ? inPrompt(open.askedOf) : "the owner") + " (" + open.id + "). Withdraw it first to ask about something else");
-      const ask = this.openRow({ task: id, kind, action, changes, can_undo: canUndo === null ? null : canUndo ? 1 : 0, answers: JSON.stringify(answers), filed_by: JSON.stringify(clean(actor)), again: null,
+      // Such a call only ever comes from the owner's own work, so a teammate's question has none.
+      const calls = !step && input.askedOf ? [] : this.stopped.of(id, actor.id).map((c) => ({ ...c, answered: !!c.ask && this.findAsk(c.ask)?.state === "answered" }));
+      const which = input.stoppedCall ?? (calls.length ? undefined : 0), stopped = calls[Number(which) - 1];
+      if (typeof which !== "number" || (which !== 0 && !stopped)) fail("invalid", calls.length ? stoppedWhich(calls) : "No call is stopped in this task. Leave stoppedCall out");
+      if (stopped?.answered) fail("conflict", STOPPED_AGAIN);
+      const ask = this.openRow({ task: id, kind, action, changes, can_undo: canUndo === null ? null : canUndo ? 1 : 0, answers: JSON.stringify(answers), filed_by: JSON.stringify(clean(actor)),
+        again: stopped ? stoppedNote(input.called?.(stopped.worker) ?? stopped.worker, stopped.action, kind) : null,
         asked_of: step ? null : input.askedOf ?? null });
+      if (stopped) this.stopped.told(stopped, ask);
       this.db.run("UPDATE tasks SET participants=? WHERE id=?", [JSON.stringify(this.join(task.participants, actor.id)), id]);
       const { revision, activity } = this.bump(id, actor, "owner_ask", action, { ask, state: "open", ...(step ? { changes, canUndo } : {}), answers });
       this.remember(actor, input.request, digest, id, activity);
@@ -1307,8 +1510,9 @@ export class TaskQueue {
     if (!r.asked_of) this.db.run("UPDATE tasks SET needs_owner=1 WHERE id=?", [r.task]);
     return ask;
   }
-  /** Take an open question back. The owner no longer sees it, and nothing is approved. */
-  withdrawAsk(actor: Principal, id: number, ask: string, input: { reason: unknown; answer?: unknown }): Change & { ask: OwnerAsk } {
+  /** Take an open question back. The owner no longer sees it, and nothing is approved. For a step that can't be undone it
+   *  takes one of three reasons, and the host says itself that the step stays undone. */
+  withdrawAsk(actor: Principal, id: number, ask: string, input: { reason: unknown; answer?: unknown; why?: unknown; ownerWords?: unknown }): Change & { ask: OwnerAsk; note?: string } {
     const reason = text(input.reason, "reason", 2000).trim();
     const answer = input.answer === undefined ? undefined : text(input.answer, "answer", 2000).trim();
     return this.db.transaction(() => {
@@ -1316,12 +1520,21 @@ export class TaskQueue {
       if (actor.kind !== "agent" || (task.assignee !== actor.id && (JSON.parse(row.filed_by) as Principal).id !== actor.id && !this.isCoordinator(actor.id)))
         fail("forbidden", "Only the worker on this task or the coordinator can withdraw this question");
       if (row.state !== "open") fail("ask_closed", "This question is already " + row.state);
+      // A row without the field counts as a step that can't be undone.
+      let note: string | undefined, words: string | undefined;
+      if (row.kind === "step" && !row.can_undo) {
+        const why = input.why as WithdrawWhy;
+        if (why === "owner_said_yes" && typeof input.ownerWords === "string" && input.ownerWords.trim()) words = text(input.ownerWords, "ownerWords", 2000).trim();
+        if (!WITHDRAW_WHY.includes(why) || (why === "owner_said_yes" && !words)) fail("invalid", WITHDRAW_REFUSED);
+        note = withdrawnNote(row.action, why, words);
+      }
       this.db.run("UPDATE owner_asks SET state='withdrawn', words=?, answer=?, closed_by=?, closed=? WHERE id=?",
         [reason, answer ?? null, JSON.stringify(clean(actor)), Date.now(), ask]);
       if (!row.asked_of) this.db.run("UPDATE tasks SET needs_owner=0 WHERE id=?", [id]);
-      const { revision, activity } = this.bump(id, actor, "owner_ask", reason, { ask, state: "withdrawn", ...(answer ? { answer } : {}) });
+      const { revision, activity } = this.bump(id, actor, "owner_ask", reason + (words ? "\nThe owner's words that were taken for a yes: \"" + words + "\"" : ""),
+        { ask, state: "withdrawn", ...(answer ? { answer } : {}), ...(note ? { note } : {}) });
       const worker = this.getAsk(ask).worker;
-      return { task: this.get(id), ask: this.getAsk(ask), revision, replay: false, activity,
+      return { task: this.get(id), ask: this.getAsk(ask), revision, replay: false, activity, ...(note ? { note } : {}),
         wakes: worker !== actor.id && this.isAgent(worker) ? [{ target: worker, task: id, revision, reason: "ask_withdrawn" }] : [] };
     }).immediate();
   }
@@ -1374,11 +1587,14 @@ export class TaskQueue {
     return open && !open.askedOf ? 1 : 0;
   }
   private askedPerson(id: number) {
-    return this.db.query<{ asked_of: string }, [number]>("SELECT asked_of FROM owner_asks WHERE task=? AND state='open' AND asked_of IS NOT NULL").get(id)?.asked_of;
+    return this.db.query<{ asked_of: string }, [number]>("SELECT asked_of FROM owner_asks WHERE task=? AND state='open' AND asked_of IS NOT NULL").get(id)?.asked_of ??
+      this.db.query<{ asked_of: string }, [number]>("SELECT asked_of FROM job_approvals WHERE task=? AND state='open' AND asked_of IS NOT NULL ORDER BY filed, id LIMIT 1").get(id)?.asked_of;
   }
-  /** Someone is no longer in the project. What they were asked and have not answered is the owner's to answer. */
+  /** Someone is no longer in the project. What they were asked and have not answered is the owner's to answer. A call to
+   *  their own MCP server is not: it ends. */
   asksToOwner(person: string) {
     this.db.transaction(() => {
+      this.approvals.left(person, LOXOMI);
       for (const { id, task } of this.db.query<{ id: string; task: number }, [string]>("SELECT id,task FROM owner_asks WHERE state='open' AND asked_of=?").all(person)) {
         this.db.run("UPDATE owner_asks SET asked_of=NULL, announced=NULL WHERE id=?", [id]);
         this.db.run("UPDATE tasks SET needs_owner=1 WHERE id=?", [task]);
@@ -1390,6 +1606,12 @@ export class TaskQueue {
     const row = typeof ask === "string" ? this.db.query<AskRow, [string]>("SELECT * FROM owner_asks WHERE id=?").get(ask) : null;
     if (!row || (task !== undefined && row.task !== task)) return fail("task_not_found", "No such question on this task");
     return row;
+  }
+  /** The host's own note on the ask that this entry of a task's history took back. */
+  withdrawnNoteOf(activity: number): string | undefined {
+    const row = this.db.query<{ data: string | null }, [number]>("SELECT data FROM task_activity WHERE id=? AND kind='owner_ask'").get(activity);
+    const data = row?.data ? JSON.parse(row.data) as { state?: string; note?: string } : {};
+    return data.state === "withdrawn" ? data.note : undefined;
   }
   private askOfActivity(activity: number) {
     const data = this.db.query<{ data: string }, [number]>("SELECT data FROM task_activity WHERE id=?").get(activity)!.data;
@@ -1425,7 +1647,7 @@ export class TaskQueue {
     return {
       id: r.id, task: r.task, kind: r.kind, action: r.action, ...(r.kind === "step" ? { changes: r.changes!, canUndo: !!r.can_undo } : {}),
       answers: JSON.parse(r.answers) as string[], ...(r.again ? { again: r.again } : {}), ...(r.asked_of ? { askedOf: r.asked_of } : {}),
-      by, worker: assignee && this.isAgent(assignee) ? assignee : by.id, at: iso(r.filed), state: r.state,
+      by, worker: assignee && this.isAgent(assignee) ? assignee : by.id, at: iso(r.filed), state: r.state, ...(this.stopped.toldBy(r.id) ? { stopped: true as const } : {}),
       ...(r.state === "answered" ? { answer: { decision: r.decision!, answer: r.answer!, words: r.words!, by: closedBy, at, via: r.via! } } : {}),
       ...(r.state === "withdrawn" ? { withdrawn: { by: closedBy, at, reason: r.words!, ...(r.answer ? { answer: r.answer } : {}) } } : {}),
     };
@@ -1467,7 +1689,9 @@ export class TaskQueue {
       this.answerStage(ask.id, "done");
       if (status === "done" || status === "cancelled") return undefined;
       if (this.openAsk(ask.task)) return this.bump(ask.task, LOXOMI, "note", why, { code: "answer_lost" }).revision;
-      const next = this.openRow({ ...row, again: why, asked_of: askedOf });
+      const stopped = this.stopped.toldBy(ask.id);
+      const next = this.openRow({ ...row, again: why + (stopped ? "\n" + stoppedNoteIn(row.again ?? "") : ""), asked_of: askedOf });
+      if (stopped) this.stopped.toldAgain(ask.id, next);
       return this.bump(ask.task, LOXOMI, "owner_ask", row.action, { ask: next, state: "open", again: why, answers: JSON.parse(row.answers),
         ...(row.kind === "step" ? { changes: row.changes, canUndo: !!row.can_undo } : {}) }).revision;
     }).immediate();

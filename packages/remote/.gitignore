@@ -1,5 +1,6 @@
 dist/
 .test-tmp/
+.broken-pages/
 .test-ui-root
 .test-host-root
 remote.local.json

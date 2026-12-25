@@ -61,7 +61,7 @@ export function OwnerAnswer({ project, factory, ask:a, ownWords = true, onDone }
     </> : /* A step is shown exactly as written: that is what a yes approves. */
       <p className="font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{a.kind === "question" ? <LinkedText text={a.action}/> : a.action}</p>}
     {a.changes && <p className="whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{a.changes}</p>}
-    {a.again && <p className="[overflow-wrap:anywhere]">{a.again}</p>}
+    {a.again && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{a.again}</p>}
     {facts && <p className="text-xs text-muted-foreground">{facts}</p>}
     <div className="flex flex-wrap gap-2 pt-1">
       {a.answers.map((label, i) => <Button key={label} size="sm" variant={i === 0 && a.kind === "step" ? "default" : "outline"} disabled={sending !== null}

@@ -29,6 +29,7 @@ test("a project without teammates has one Orchestrator, one list and the same in
   const rows = await h.rows(h.O);
   expect(rows.map((r) => r.name).filter((n) => n.startsWith("orchestrator"))).toEqual(["orchestrator"]);
   expect(you(rows)).toEqual([["orchestrator", "Orchestrator"]]);
+  expect(rows.some((r) => "shared" in r)).toBe(false);
   for (const id of ["orchestrator", "backend-lead"]) expect(h.factory.instructions(id)).not.toMatch(/teammate has a chat|each teammate have a chat|More than one Orchestrator/);
   expect((await h.say(h.O, chatOf(h), "ORDER a FROM backend-lead")).status).toBe(202);
   await h.idle();
@@ -36,14 +37,14 @@ test("a project without teammates has one Orchestrator, one list and the same in
   expect(h.errors).toEqual([]);
 });
 
-test("joining makes the chat, each person lands in their own, and all have the same names", async () => {
+test("joining makes the chat, each person lands in their own, all have the same names, and only the owner sees the owner's", async () => {
   const h = await host(team());
   const before = h.ledger.events(chatOf(h)).length, { kabir, riya } = await three(h);
   const all = [["orchestrator", "Orchestrator"], ["orchestrator-kabir-singh", "Orchestrator · Kabir Singh"], ["orchestrator-riya", "Orchestrator · Riya"]];
   for (const [token, own] of [[h.O, 0], [kabir, 1], [riya, 2]] as const) {
     const rows = await h.rows(token);
     expect(you(rows)).toEqual([all[own]!]);
-    expect(rows.filter((r) => r.name.startsWith("orchestrator")).map((r) => [r.name, r.label]).sort()).toEqual(all);
+    expect(rows.filter((r) => r.name.startsWith("orchestrator")).map((r) => [r.name, r.label]).sort()).toEqual(token === h.O ? all : all.slice(1));
     // Nobody is shown an address.
     expect(JSON.stringify(rows)).not.toContain("corp.example.com");
   }
@@ -131,7 +132,7 @@ test("a blocked job and a job that stands still wake only the chat that ordered 
   expect(reasons(RIYA).every((r) => r.startsWith("Do the job c: "))).toBe(true);
 });
 
-test("findings, approvals and questions for the owner reach only the owner's side", async () => {
+test("the owner's card for a teammate's job is the owner's, and the news about it goes to the teammate's Orchestrator", async () => {
   let asked = "";
   const h: Host = await host(async (agent, t, call) => {
     if (agent === "orchestrator-riya" && orderIn(t.prompt)) await call("factory_send", { to: "backend-lead", kind: "assign", title: "Publish the project", text: "Publish.", request: "p" });
@@ -150,21 +151,23 @@ test("findings, approvals and questions for the owner reach only the owner's sid
   const task = h.queue.list({ scope: "all" }).find((t) => t.title === "Publish the project")!;
   expect(task).toMatchObject({ needsOwner: true, requester: { id: "orchestrator-riya" } });
   expect(JSON.stringify((await h.http(riya, "GET", h.base + "/tasks")).json)).not.toContain(asked);
-  expect(h.wakes(chatOf(h)).filter((w) => w.task === task.id).length).toBeGreaterThan(0);
-  expect(h.wakes(chatOf(h, RIYA)).filter((w) => w.task === task.id)).toEqual([]);
+  expect(h.wakes(chatOf(h)).filter((w) => w.task === task.id)).toEqual([]);
+  expect(h.wakes(chatOf(h, RIYA)).filter((w) => w.task === task.id).map((w) => w.reason)).toContain("owner_ask");
+  // What it asks is on the owner's card, and nobody else's agent is given it.
+  expect(h.runs.filter((r) => r.agent !== "backend-lead" && r.prompt.includes("example.test"))).toEqual([]);
   // "Approve" in a teammate's chat approves nothing, and that Orchestrator has no tool for it.
   await h.say(riya, chatOf(h, RIYA), "approve " + asked);
   await h.idle();
   expect(h.queue.asks(task.id).map((a) => a.state)).toEqual(["open"]);
   expect(h.runs.filter((r) => r.agent === "orchestrator-riya").some((r) => r.tools.some((n) => /resolve_approval|pending_approvals/.test(n)))).toBe(false);
-  // The problem went to the owner's Orchestrator.
+  // The problem that an agent found on that job went the same way.
   const found = h.queue.list({ scope: "all" }).find((t) => t.title === "Make the tests fast")!;
-  expect(found.assignee).toBe("orchestrator");
-  expect(h.wakes(chatOf(h)).some((w) => w.task === found.id)).toBe(true);
-  expect(h.wakes(chatOf(h, RIYA)).some((w) => w.task === found.id)).toBe(false);
+  expect(found.assignee).toBe("orchestrator-riya");
+  expect(h.wakes(chatOf(h)).some((w) => w.task === found.id)).toBe(false);
+  expect(h.wakes(chatOf(h, RIYA)).some((w) => w.task === found.id)).toBe(true);
 });
 
-test("a call that needs approval on a teammate's job is the owner's to decide: the owner's Orchestrator hears once, the teammate's chat not at all", async () => {
+test("a call that needs approval on a teammate's job is the owner's to decide: the teammate's Orchestrator hears once that it waits, the owner's chat only has the card", async () => {
   const h = await host(async (agent, t, call) => {
     if (agent === "orchestrator-riya" && orderIn(t.prompt)) await call("factory_send", { to: "backend-lead", kind: "assign", title: "Do the job p", text: "Publish.", request: "p" });
     if (agent === "backend-lead") {
@@ -177,9 +180,14 @@ test("a call that needs approval on a teammate's job is the owner's to decide: t
   await h.until("the approval", () => h.queue.approvals.open().length);
   const [approval] = h.queue.approvals.open();
   h.roles.tick(Date.now() + 121_000); h.roles.tick(Date.now() + 600_000);
-  await h.until("the owner's Orchestrator to hear", () => h.wakes(chatOf(h)).length);
-  expect(h.wakes(chatOf(h)).map((w) => [w.task, w.reason])).toEqual([[approval!.task, "approval_waiting"]]);
-  expect(h.wakes(chatOf(h, RIYA))).toEqual([]);
+  await h.until("the teammate's Orchestrator to hear", () => h.wakes(chatOf(h, RIYA)).length);
+  expect(h.wakes(chatOf(h, RIYA)).map((w) => [w.task, w.reason])).toEqual([[approval!.task, "approval_waiting"]]);
+  // It learns that a call waits, and not what the call would do.
+  const told = h.ledger.events(chatOf(h, RIYA)).map((e) => (e.payload as any)?.approval).find((a) => a);
+  expect(told).toMatchObject({ tool: "publish", worker: "backend-lead", action: "Not shown here: this is for the person it was put to." });
+  expect(h.wakes(chatOf(h))).toEqual([]);
+  expect(h.ledger.events(chatOf(h)).filter((e) => e.kind === "ext.approval.relayed")).toHaveLength(1);
+  expect(h.runs.filter((r) => r.agent === "orchestrator")).toEqual([]);
   const answer = (token: string) => h.http(token, "POST", h.base + "/tasks/" + approval!.task + "/asks/" + approval!.id + "/answer", { answer: "Approve" });
   expect((await answer(riya)).status).toBe(403);
   expect(h.published).toEqual([]);

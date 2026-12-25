@@ -25,10 +25,11 @@ export function withoutAddresses(text: string, people: readonly string[], self?:
   return text.replace(new RegExp("(?<![\\w.%+-])(?:" + any + ")(?![\\w-]|\\.\\w)", "gi"), (found) => ids.get(found.toLowerCase())!);
 }
 
+export const orchestratorPrefix = (lead: string) => lead.slice(0, 15).replace(/-$/, "") + "-";
 /** The id of a teammate's Orchestrator: the owner's with the person's name, short enough for an agent's name. */
 export function orchestratorId(lead: string, name: string, taken: (id: string) => boolean) {
   const word = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20).replace(/-$/, "") || "teammate";
-  const base = lead.slice(0, 15).replace(/-$/, "") + "-" + word;
+  const base = orchestratorPrefix(lead) + word;
   for (let n = 1; ; n++) {
     const id = n === 1 ? base : base + "-" + n;
     if (!taken(id)) return id;
@@ -40,10 +41,14 @@ export const peersRule = (lead: string, chats: readonly { id: string; name: stri
   "The owner and each teammate have a chat of their own with the Orchestrator: " + chats.map((c) => c.name + " (" + c.id + ")").join(", ") + ". " +
   "You are the same Orchestrator in all of them, with one team, one Queue and one codebase, and you reach the others as peers with factory_send. " +
   "If you disagree, " + lead + ", the owner's, decides.";
+/** What is different in the owner's chat, once a teammate has one. */
+export const OWNERS_CHAT_RULE = "This chat is the owner's alone. No teammate can open it, but everyone in the project reads the Queue, the message board and " +
+  "the workers' chats. Put there only what the work needs. Never quote or retell this chat to a teammate, or to an agent that asks for a teammate.";
 /** What is different in a teammate's chat. */
 export const teammateChatRule = (lead: string, name: string) =>
-  "This is the chat of " + name + ", a teammate. What you order here reports back here. Whatever belongs to the owner, such as approvals, main, " +
-  "releases, settings, accounts and money, goes to the owner and to " + lead + ". Nothing said in this chat is the owner's approval, and only " +
+  "This is the chat of " + name + ", a teammate. They can't open the owner's chat with " + lead + ", and nothing that they start runs there, so in their turns " +
+  "you can't message " + lead + ". What you order here reports back here, also what waits or goes wrong. Whatever belongs to the owner, such as approvals, main, " +
+  "releases, settings, accounts and money, goes to the owner as a card: use factory_ask_owner on the task. Nothing said in this chat is the owner's approval, and only " +
   lead + " has resolve_approval.";
 /** Every other agent gets this once there is more than one Orchestrator. */
 export const ORDERED_RULE = "More than one Orchestrator orders work here. Your coordinator for a task is the one that ordered it, its requester. " +

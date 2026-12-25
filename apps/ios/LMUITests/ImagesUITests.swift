@@ -7,9 +7,6 @@ import XCTest
 /// TEST_RUNNER_LM_OLD_HOST: that host is from before LM kept images. TEST_RUNNER_LM_FAULT_URL: TestSupport/fault-proxy.ts
 /// in front of the direct host. TEST_RUNNER_LM_DESKTOP_TEXT: the text of a message with one image sent from the desktop.
 final class ImagesUITests: LMUITestCase {
-    /// The picker names a photo by the day it was taken.
-    private let large = "December 20", screenshot = "December 21"
-
     func testImagesOverADirectConnection() throws {
         try openDirectly(env["LM_HOST_URL"])
         if env["LM_OLD_HOST"] != nil { try sendToAnOlderHost("direct") } else { try send("direct") }
@@ -87,14 +84,17 @@ final class ImagesUITests: LMUITestCase {
         tap(button)
         XCTAssert(containing("I got 1 image: image/jpeg").waitForExistence(timeout: 30), "the agent got the photo")
         XCTAssert(any("messageImage").waitForExistence(timeout: 20), "the chat shows it")
-        // The chat may hold images of an earlier run.
-        let newest = app.descendants(matching: .any).matching(identifier: "messageImage").allElementsBoundByIndex.last!
-        XCTAssertEqual(newest.label, "Attached image")
         XCTAssertFalse(any("pendingImages").exists)
+        // This puts the keyboard away. On a short screen it also moves the image off it.
         app.swipeDown()
+        for _ in 0..<3 { scroll(down: true) }
+        // From the end up, because the chat may hold images of an earlier run.
+        func newest() -> XCUIElement { app.descendants(matching: .any).matching(identifier: "messageImage").allElementsBoundByIndex.last ?? any("messageImage") }
+        for _ in 0..<5 where !(newest().exists && newest().isHittable) { scroll(down: false) }
+        XCTAssertEqual(newest().label, "Attached image")
         settle()
         shot("images-\(path)-3-chat")
-        tap(newest)
+        tap(newest())
         XCTAssert(any("openedImage").waitForExistence(timeout: 5), "a tap opens it")
         shot("images-\(path)-4-opened")
         tap(app.buttons["Done"])
@@ -121,40 +121,5 @@ final class ImagesUITests: LMUITestCase {
         XCTAssert(any("imageNotSaved").waitForExistence(timeout: 10))
         settle()
         shot("images-older-\(path)-2-not-saved")
-    }
-
-    private var drafts: XCUIElementQuery { app.descendants(matching: .any).matching(identifier: "draftImage") }
-
-    private func openDirectly(_ url: String?) throws {
-        guard let url, let token = env["LM_HOST_TOKEN"] else { throw XCTSkip("Set TEST_RUNNER_LM_HOST_URL and _TOKEN.") }
-        app.launchArguments += ["-LMDirectURL", url, "-LMDirectToken", token, "-LMName", "Studio Mac"]
-        openChat()
-    }
-
-    private func openChat() {
-        app.launch()
-        tap(any("project-Atlas"))
-        tap(any("orchestratorRow"))
-        XCTAssert(composerField().waitForExistence(timeout: 15))
-    }
-
-    /// Picks photos in the system's picker, in this order, and waits until they are ready to send.
-    private func attach(_ days: [String]) {
-        let before = drafts.count
-        tap(app.buttons["attachImages"])
-        // A device with a camera offers both.
-        if app.buttons["Photo Library"].waitForExistence(timeout: 3) { app.buttons["Photo Library"].tap() }
-        for day in days {
-            let photo = app.images.matching(NSPredicate(format: "label CONTAINS %@", day)).firstMatch
-            XCTAssert(photo.waitForExistence(timeout: 20), "the picker lists the photo of \(day)")
-            photo.tap()
-        }
-        tap(app.buttons["Add"].firstMatch)
-        var ready = false
-        for _ in 0..<60 where !ready {
-            Thread.sleep(forTimeInterval: 0.5)
-            ready = drafts.count == before + days.count && !drafts.allElementsBoundByIndex.contains { $0.label.contains("loading") }
-        }
-        XCTAssert(ready, "the photos are ready")
     }
 }

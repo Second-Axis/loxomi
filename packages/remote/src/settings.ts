@@ -27,7 +27,7 @@ interface Route { method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; path: str
 export const SETTINGS_FIELDS: Record<string, string[]> = {
   factories: [], team: ["factory"],
   capacity: ["factory", "capacity", "revision"],
-  "member-set": ["factory", "member", "role"], "member-remove": ["factory", "member", "confirm"],
+  "member-set": ["factory", "member", "role", "reissue"], "member-remove": ["factory", "member", "confirm"],
   "credential-add": ["factory", "provider", "kind", "label", "secret", "consent"],
   "credential-toggle": ["factory", "id", "enabled"], "credential-remove": ["factory", "id", "confirm"],
   "login-start": ["factory", "label"], "login-status": ["factory", "id"], "login-cancel": ["factory", "id"],
@@ -154,7 +154,9 @@ export function settingsRoute(b: Body): Route {
       return { method: "PATCH", path: f + "/settings", send: { capacity: b.capacity, ...(b.revision === undefined ? {} : { revision: b.revision }) } };
     case "member-set":
       need(b.role === "admin" || b.role === "user", "Choose admin or user.");
-      return { method: "PUT", path: f + "/members/" + memberPath(b.member), send: { role: b.role } };
+      // An admin's "New sign-in code" (task 1338). The host makes one for nobody but the owner and admins.
+      need(b.reissue === undefined || b.reissue === true);
+      return { method: "PUT", path: f + "/members/" + memberPath(b.member), send: { role: b.role, ...(b.reissue ? { reissue: true } : {}) } };
     case "member-remove":
       return { method: "DELETE", path: f + "/members/" + memberPath(b.member, b.confirm ?? null) };
     case "credential-add":

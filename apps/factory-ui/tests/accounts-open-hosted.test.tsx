@@ -37,8 +37,7 @@ try {
   page.unmount();
   console.log("PASS hosted Settings keeps plain team reads: no open or passive field and no separate open (the relay refuses unknown fields)");
 
-  // #2442: hosted Accounts never lists usage sign-in rows, even if a row reached the page (the host sends none remotely;
-  // this is the page's own guard). Task 33: the owner with the capability can sign in, since the sign-in works from any
+  // #2442: a sign-in an older host kept only to read usage is never listed, even if such a row reached the page. Task 33: the owner with the capability can sign in, since the sign-in works from any
   // browser through Claude's code page; a member never can. Task 38: that is Sign in with Claude, in the Claude Code card.
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { UIProvider } = await import("../app/ui");
@@ -47,12 +46,12 @@ try {
     accounts: [{ id: "us_00000000000000c1", provider: "claude", label: "Hosted Usage", holder: "user:owner", mine: true, source: "usage-signin",
       kind: "usage_signin", account: null, state: "connected", pool: { eligible: false, reason: "usage_only" }, canDisconnect: false,
       canRefresh: true, live: true, windows: [{ name: "plan", kind: "five_hour", usedPercent: 10, windowMinutes: 300, resetsAt: null }], checkedAt: null }] });
-  assert.equal(ownerView.usageSignins?.length, 1, "the row decoded, so the page's guard is what hides it");
+  assert.deepEqual(ownerView.accounts, [], "dropped where the page reads the host's answer");
   const html = renderToStaticMarkup(createElement(UIProvider, null, createElement(Accounts, { view: ownerView, factory: "alpha-factory", pending: null,
     mutate: async () => undefined, refresh: () => {}, project: "synthetic-project", opened: null })));
   assert.ok(html.length > 0);
   assert.doesNotMatch(html, /Hosted Usage|us_00000000000000c1/, "no row");
-  assert.doesNotMatch(html, /accounts-usage-signins|Add usage sign-in/, "no usage card without rows, and no second flow");
+  assert.doesNotMatch(html, /accounts-usage-signins|Add usage sign-in/, "no usage card, and no second flow");
   assert.match(html, /Sign in with Claude<\/button>/);
   const memberView = team({ factory: "alpha-factory", viewer: { principal: "user:mira", role: "user" }, canAdd: { usageSignin: { method: "signin" } }, accounts: [] });
   const theirs = renderToStaticMarkup(createElement(UIProvider, null, createElement(Accounts, { view: memberView, factory: "alpha-factory", pending: null,

@@ -155,7 +155,7 @@ enum StreamLines {
     }
 }
 
-/// The owner's operations as `{op, project, target?, ...}` bodies (apps/factory-ui/lib/bridge.ts ops,
+/// The owner's or a teammate's operations as `{op, project, target?, ...}` bodies (apps/factory-ui/lib/bridge.ts ops,
 /// plus the remote-machines contract's machine ops and `target` routing).
 final class OpsClient: LMClient {
     let transport: OpsTransport
@@ -165,8 +165,14 @@ final class OpsClient: LMClient {
     let served: Set<String>
     /// Shown for This Mac's projects when the connection can't list machines.
     let fallbackProjects: [ProjectSummary]
+    let member: Bool
+    /// The team's page as LM.app joins through it, read when an admin who isn't the owner makes a code. nil: LM.app can't.
+    let joinPage: @Sendable () async throws -> String?
 
-    init(transport: OpsTransport, gateway: String?, served: Set<String> = [], fallbackProjects: [ProjectSummary] = []) {
+    init(transport: OpsTransport, gateway: String?, served: Set<String> = [], fallbackProjects: [ProjectSummary] = [], member: Bool = false,
+         joinPage: @escaping @Sendable () async throws -> String? = { nil }) {
+        self.member = member
+        self.joinPage = joinPage
         self.transport = transport
         self.gateway = gateway
         self.served = served
@@ -203,6 +209,7 @@ final class OpsClient: LMClient {
     // MARK: Machines
 
     func machines() async throws -> [Machine] {
+        if member { return await [reached(Machine(id: Machine.localID, name: "Team project", kind: .local, state: "", detail: "On the owner's Mac", projects: nil, manageable: false))] }
         do {
             let r = try await op("machines", nil)
             guard let list = r["machines"]?.array else { throw LMError.unexpected("machine list") }
@@ -210,15 +217,24 @@ final class OpsClient: LMClient {
         } catch let e as LMError where Self.unknownOp(e) && gateway != nil {
             // Through a relay without the machine ops: This Mac with the projects the relay lists.
             // A direct host without POST /factory rethrows, and the app uses the host's own routes.
-            var projects = fallbackProjects
-            for i in projects.indices where projects[i].online {
-                if let dir = try? await directory(projects[i].ref) { Summaries.fill(&projects[i], directory: dir) }
-                projects[i].approvals = try? await approvals(projects[i].ref).approvals.count
-            }
-            let online = projects.contains(where: \.online)
-            return [Machine(id: Machine.localID, name: "This Mac", kind: .local, state: online ? "connected" : "disconnected",
-                            detail: online ? "Reached through remote access" : "Offline", projects: projects, manageable: false)]
+            return await [reached(Machine(id: Machine.localID, name: "This Mac", kind: .local, state: "", detail: "Reached through remote access", projects: nil, manageable: false))]
         }
+    }
+
+    /// The machine behind the relay with the projects that the relay lists.
+    private func reached(_ machine: Machine) async -> Machine {
+        var projects = fallbackProjects
+        for i in projects.indices where projects[i].online {
+            if let dir = try? await directory(projects[i].ref) { Summaries.fill(&projects[i], directory: dir) }
+            // Whose answer an agent waits for isn't in the list, so a teammate isn't told that it is theirs.
+            if member { projects[i].waitingAnswer = nil } else { projects[i].approvals = try? await approvals(projects[i].ref).approvals.count }
+        }
+        var m = machine
+        m.projects = projects
+        let online = projects.contains(where: \.online)
+        m.state = online ? "connected" : "disconnected"
+        if !online { m.detail = "Offline" }
+        return m
     }
 
     func connect(machine: String) async throws { try await op("machine-connect", nil, ["machine": .string(machine)]) }
@@ -293,7 +309,8 @@ final class OpsClient: LMClient {
 
     func factories(_ p: ProjectRef) async throws -> [FactoryRef] {
         let r = try await op("factories", p)
-        guard r["status"]?.string == "ok" else { return [] }
+        // A teammate gets the host's own answer, which has no status.
+        guard r["status"] == nil || r["status"]?.string == "ok" else { return [] }
         return (r["factories"]?.array ?? []).compactMap { f in
             guard let id = f["id"]?.string else { return nil }
             return FactoryRef(id: id, role: f["role"]?.string ?? "user")
@@ -333,10 +350,11 @@ final class OpsClient: LMClient {
                                           "text": .string(text), "requestKey": .string(requestKey)])
     }
 
-    func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, urgency: Urgency, requestKey: String) async throws -> TaskSummary? {
+    func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, assignee: String?, urgency: Urgency, requestKey: String) async throws -> TaskSummary? {
         var fields: [String: JSONValue] = ["factory": .string(factory), "request": .string(request),
                                            "urgency": .string(urgency.rawValue), "requestKey": .string(requestKey)]
         if let title, !title.isEmpty { fields["title"] = .string(title) }
+        if let assignee { fields["assignee"] = .string(assignee) }
         return TaskSummary(json: try await op("task-create", p, fields))
     }
 
@@ -384,8 +402,40 @@ final class OpsClient: LMClient {
     // MARK: Settings › Accounts
 
     func team(_ p: ProjectRef, factory: String) async throws -> TeamAnswer {
-        do { return TeamAnswer(json: try await op("team", p, ["factory": .string(factory), "passive": true])) }
+        // Only the owner's read has the field.
+        do { return TeamAnswer(json: try await op("team", p, member ? ["factory": .string(factory)] : ["factory": .string(factory), "passive": true])) }
         catch let e as LMError where Self.unknownOp(e) { return .unsupported(TeamAnswer.unsupportedText) }
+    }
+
+    // MARK: Settings › Teammates
+
+    func setCapacity(_ p: ProjectRef, factory: String, _ capacity: Capacity, revision: Int?) async throws {
+        var fields: [String: JSONValue] = ["factory": .string(factory), "capacity": .string(capacity.rawValue)]
+        if let revision { fields["revision"] = .number(Double(revision)) }
+        try await op("capacity", p, fields)
+    }
+
+    func setMember(_ p: ProjectRef, factory: String, member who: String, role: TeamRole, newCode: Bool) async throws -> IssuedCode {
+        var fields: [String: JSONValue] = ["factory": .string(factory), "member": .string(who), "role": .string(role.rawValue)]
+        if newCode { fields["reissue"] = true }
+        // Read first: a code that is made and then can't be shown would be lost.
+        let page = member ? try await joinPage() : nil
+        let r: JSONValue
+        do { r = try await op("member-set", p, fields) }
+        catch let e as LMError where newCode && member && Self.unknownOp(e) {
+            throw LMError(status: e.status, code: nil, message: "LM on the owner's Mac is too old to make a new code for you. The owner can make one.")
+        }
+        var issued = IssuedCode(json: r)
+        // The owner's answer has the code for LM.app, or why there is none. A teammate gets the host's own answer.
+        if member, let token = issued.token {
+            issued.invite = page.flatMap { Invite.encode(page: $0, workspace: p.project, code: token, email: who) }
+            issued.problem = issued.invite != nil ? nil : who.contains("@") ? .notSetUp : .noEmail
+        }
+        return issued
+    }
+
+    func removeMember(_ p: ProjectRef, factory: String, member who: String) async throws {
+        try await op("member-remove", p, ["factory": .string(factory), "member": .string(who), "confirm": .string(who)])
     }
 
     private func signin(_ name: String, _ p: ProjectRef, _ fields: [String: JSONValue], redact: String? = nil) async throws -> ClaudeSignin {

@@ -25,8 +25,8 @@ test("resolveCommandName: the launcher's name, else a bin link the shell ran, el
 test("help names the command it is given, with every row on that name", () => {
   for (const cli of ["lm", "secondaxis", "./loxomi"]) {
     const lines = plain(help(cli)).split("\n").map((l) => l.trim());
-    // All 17 command rows, and none left on `lm` when the user ran something else.
-    expect(lines.filter((l) => l.startsWith(cli + " ")).length).toBe(17);
+    // All 18 command rows, and none left on `lm` when the user ran something else.
+    expect(lines.filter((l) => l.startsWith(cli + " ")).length).toBe(18);
     if (cli !== "lm") expect(lines.filter((l) => l.startsWith("lm "))).toEqual([]);
     // The description column still has a gap after the longest command.
     expect(plain(help(cli))).toMatch(new RegExp(cli.replace(/[./]/g, "\\$&") + " agents reset --all +Back up"));

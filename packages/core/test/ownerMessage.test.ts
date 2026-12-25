@@ -108,7 +108,7 @@ test("a job that waits names the work and who does it, and drops the reason once
   now(BACK + " is on “Names for agents” right now.");
   r.currentTaskOf = () => undefined;
   r.roomReason = (numbers) => numbers ? "Waiting for room on this Mac: memory 93% used." : "Waiting for room on the project's computer.";
-  r.heldTasks = () => new Set([id]);
+  r.heldTasks = () => new Map([[id, undefined]]);
   now("Waiting for room on this Mac: memory 93% used.");
   expect(r.ownerMessage(id, "owner", member).text).toEndWith("so this can go on. Waiting for room on the project's computer.");
   // While something else is still open, that is what it waits for.
@@ -142,7 +142,7 @@ test("a dispatched job carries the owner's text, and one in line says that it st
   expect(read(r, second).text).toBe(`Waiting for ${BACK}, because nobody else may do this job.`);
   r.queue.update(worker, first, { status: "in_progress" });
   expect(read(r, first).label).toBe("Working");
-  r.heldTasks = () => new Set([first]);
+  r.heldTasks = () => new Map([[first, undefined]]);
   expect(says(read(r, first))).toEqual(["Waiting for other work", "You don't need to do anything", "Waiting for room on this Mac: memory 93% used."]);
   expect(r.ownerMessage(first, "owner", member).text).toBe("Waiting for room on the project's computer.");
   expect(() => r.dispatch("orchestrator", "2", [plan("Third", { ownerText: "See `x`." })])).toThrow("code or a commit id");

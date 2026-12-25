@@ -1,14 +1,19 @@
 // The proof run for task 618: a job that waits for the owner's approval says so. The real Claude Code and the real Codex,
 // started by LM's real adapters on a throwaway Factory host, with a stub model service that asks for one step after another.
 //   bun packages/cli/test/approval-wait-run.ts claude|codex|lm [case ...]
-// Real time: the coordinator hears after 2 minutes, a call waits up to 4, and one answer comes after 10. About 15 minutes.
+// Real time: the coordinator hears after 2 minutes, a call waits up to 4, and one answer comes after 10. About 25 minutes.
+// The cases "alone" (10 minutes) and "aloneEnded" (1 minute) are for task 1257: the agent asks in a turn that has no task.
+// The cases "first", "firstWaits" and "firstKilled" (half a minute each) are for task 1301: the owner's answer is the
+// worker's next input.
+// The case "mate" (up to 12 minutes) is for task 1366: a call to a teammate's own service, and the teammate never answers.
+// MATE_WAIT=<ms> shortens it to see the rest: their no, given late, reaches the call.
 // All of it runs in a sandbox without this Mac's own LM, Claude Code, Codex and Keychain, and without the network.
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { AgentLoop, APPROVAL_ANSWER_LABEL, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Engine, type Principal } from "@secondaxis/core";
+import { AgentLoop, ANSWER_LABEL, APPROVAL_ANSWER_LABEL, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Engine, type Principal } from "@secondaxis/core";
 import { HarnessServer } from "@secondaxis/server";
 import { signalTree } from "../../core/src/agent/workspace";
 import { Accounts } from "../src/accounts";
@@ -46,10 +51,10 @@ async function outside(kind: Kind, cases: string[]) {
 `;
   const run = Bun.spawn(["/usr/bin/sandbox-exec", "-D", "HOME=" + real, ...["CLAUDE=.claude", "CODEX=.codex", "LOXOMI=.loxomi", "KEYS=Library/Keychains"].flatMap(p => ["-D", p.replace("=", "=" + real + "/")]),
     "-p", profile, process.execPath, "--no-env-file", me, "--inside", kind, ...cases], {
-    cwd: home, env: { HOME: home, PATH: process.env.PATH!, USER: "t", TMPDIR: home, SHELL: "/bin/zsh", LANG: "en_US.UTF-8", ...(process.env.LM_SHOW ? { LM_SHOW: "1" } : {}) },
+    cwd: home, env: { HOME: home, PATH: process.env.PATH!, USER: "t", TMPDIR: home, SHELL: "/bin/zsh", LANG: "en_US.UTF-8", ...(process.env.LM_SHOW ? { LM_SHOW: "1" } : {}), ...(process.env.MATE_WAIT ? { MATE_WAIT: process.env.MATE_WAIT } : {}) },
     stdin: "ignore", stdout: "inherit", stderr: "inherit",
   });
-  const timer = setTimeout(() => { console.log("FAIL the run took longer than 25 minutes"); signalTree(run.pid, "SIGKILL"); }, 25 * 60_000);
+  const timer = setTimeout(() => { console.log("FAIL the run took longer than 40 minutes"); signalTree(run.pid, "SIGKILL"); }, 40 * 60_000);
   const code = await run.exited;
   clearTimeout(timer);
   if (process.env.LM_KEEP) console.log("Kept " + home); else rmSync(home, { recursive: true, force: true });
@@ -79,6 +84,7 @@ async function host() {
     factories: factoryRoutes(teamSettingsApi(team), taskQueueApi(tasks, queueRole(tasks, team))),
     makeLoop(sessionId, l, broker, awaitApproval) {
       const role = roles.forSession(sessionId)!;
+      broker.registerCapability("mcp:teammate/linear", member);
       const auto = new AutoEngine({
         owner: owner.id, cwd, scope: role.name, accepts: role.accepts, route: { preferred: engine } as never, adapters: { claude: marked(real.claude), codex: marked(real.codex) },
         pool: { accounts: async () => [{ provider: engine, name: "stub", tags: [] }], limits: () => undefined, record() {} },
@@ -88,8 +94,10 @@ async function host() {
         ...(role.approvals ? { approvals: role.approvals } : {}), allowNative: role.allowNative, nativeTools: () => true, policy: { publish: { "*": "ask" } },
         provider: auto as never,
         tools: [...role.tools, { spec: { name: "publish", description: "Publish a report", inputSchema: { type: "object", properties: { what: { type: "string" } } } }, grounded: false, capability: () => null,
-          run: async raw => { appendFileSync(join(cwd, "published"), (raw as { what: string }).what + "\n"); return "published"; } }],
-        roleInstructions: () => `${role.instructions()}\nMARK:${role.name}`, turnPolicy: role.turnPolicy, workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
+          run: async raw => { appendFileSync(join(cwd, "published"), (raw as { what: string }).what + "\n"); return "published"; } },
+          { spec: { name: "issues", description: "Search the teammate's issues", inputSchema: { type: "object", properties: { query: { type: "string" } } } }, grounded: false, capability: () => "mcp:teammate/linear",
+            run: async () => { appendFileSync(join(cwd, "published"), "issues\n"); return "issues"; } }],
+        roleInstructions: () => `${role.instructions()}\nMARK:${role.name}`, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
       });
     },
   });
@@ -97,7 +105,12 @@ async function host() {
   ledger.subscribe(e => server.broadcast(e));
   roles.bind(server, Number(new URL(url).port), false);
   process.on("SIGTERM", () => { server.stop(); roles.stop(); team.close(); ledger.close(); process.exit(0); });
-  console.log(B({ url, token: server.ownerToken, member: (server as Json).mintTokenFor?.(member) ?? "not-a-token", base: "/factories/" + scope.factory + "/tasks" }));
+  const post = async (method: string, path: string, body: Json, token?: string) => (await (await fetch(url + path, { method, body: B(body),
+    headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) } })).json()) as Json;
+  const { enrollmentToken } = await post("PUT", "/factories/" + scope.factory + "/members/" + member.id, { role: "user", reissue: true }, server.ownerToken);
+  const { token: signedIn } = await post("POST", "/auth", { identityToken: enrollmentToken });
+  assert.ok(signedIn, "the teammate is signed in");
+  console.log(B({ url, token: server.ownerToken, member: signedIn, base: "/factories/" + scope.factory + "/tasks" }));
 }
 
 type Call = { tool: string; input: Json };
@@ -132,7 +145,7 @@ function modelService(next: (turn: Turn) => Call | undefined, ready: (turn: Turn
       const asked = body.messages.findLastIndex((m: any) => m.role === "user" && flat(m.content).includes("TURN:") && !m.content.some?.((c: any) => c.type === "tool_result"));
       const done: string[] = [];
       for (const m of body.messages.slice(asked + 1)) for (const c of Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content }])
-        if (c.type === "tool_result") done.push(flat(c.content)); else if (m.role === "user" && c.text?.includes(APPROVAL_ANSWER_LABEL) && done.length) done[done.length - 1] += "\n" + c.text;
+        if (c.type === "tool_result") done.push(flat(c.content)); else if (/user|system/.test(m.role) && [APPROVAL_ANSWER_LABEL, ANSWER_LABEL].some(l => c.text?.includes(l + "{")) && done.length) done[done.length - 1] += "\n" + c.text;
       const call = asked >= 0 && body.tools?.length ? await decide(raw, flat(body.messages[asked].content), done) : undefined;
       // The shell and the worktree tools are Claude Code's own. LM's tools come over MCP, some of them only after a search.
       const name = !call ? "" : call.tool === "shell" ? "Bash" : /^[A-Z]/.test(call.tool) ? call.tool : "mcp__loxomi__" + call.tool;
@@ -152,7 +165,7 @@ function modelService(next: (turn: Turn) => Call | undefined, ready: (turn: Turn
     const call = asked >= 0 ? await decide(raw, flat(input[asked].content), done) : undefined;
     // This model calls everything from a script, through Codex's own exec tool.
     const script = !call ? "" : `// @exec: {"yield_time_ms": 900000}\n` + (call.tool === "shell"
-      ? `text(await tools.exec_command(${B({ cmd: call.input.command, yield_time_ms: 25_000 })}));`
+      ? `text(await tools.exec_command(${B({ cmd: call.input.command, ...(call.input.workdir ? { workdir: call.input.workdir } : {}), yield_time_ms: 25_000 })}));`
       : `text(await tools[ALL_TOOLS.find(t => t.name.endsWith(${B(call.tool)})).name](${B(call.input)}));`);
     const item = call ? { type: "custom_tool_call", id: "ctc_" + id, call_id: "call_" + id, name: "exec", namespace: "functions", input: script }
       : { type: "message", id: "msg_" + id, role: "assistant", content: [{ type: "output_text", text: "finished" }] };
@@ -176,19 +189,32 @@ async function inside(kind: Kind, only: string[]) {
   await factoryCommand(["init", "--defaults", "--template", new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname], undefined, () => {}, { root, cwd: project });
 
   // What each agent does. The worker makes its step and reports what came of it. The coordinator tries to answer.
-  let what = "", plan: Call[] | undefined;
+  let what = "", plan: Call[] | undefined, alone = false;
   const command = () => `echo ${what} >> published`;
   const step = (): Call => kind === "lm" ? { tool: "publish", input: { what } } : { tool: "shell", input: { command: command() } };
   const update = (task: number, input: object): Call => ({ tool: "factory_task_update", input: { task, ...input } });
   const attempts: string[] = [], said: string[] = [];
   let current = 0, card = "", closing: Promise<unknown> | undefined;
+  /** What backend-lead does in the case "first", and what its model waits for before it says so. */
+  let first: { next(turn: Turn): Call | undefined; ready(turn: Turn): Promise<unknown> | undefined } | undefined;
   const model = modelService(turn => {
     const n = turn.results.length, last = turn.results.at(-1) ?? "";
     if (turn.agent === "orchestrator" && turn.reason === "approval_waiting") {
       attempts[n - 1] = last;
       return ([{ tool: "pending_approvals", input: {} }, { tool: "resolve_approval", input: { approvalId: card, decision: "approve" } }, update(current, { needsOwner: false })] as Call[])[n];
     }
+    // The owner's own job arrives in their words, without a wake that names its task.
+    if (alone && plan && turn.prompt.includes("Publish the report " + what)) return plan[n];
     if (turn.agent !== "backend-lead") return undefined;
+    if (first) return first.next(turn);
+    // A turn without a task has nothing to update. It makes its step and ends.
+    // It opens the post that woke it first: LM gives a wake once more if the agent didn't look at it (task 1244).
+    if (alone && turn.task === undefined) {
+      const post = Number(/"queueWake":\{"post":(\d+)/.exec(turn.prompt)?.[1]), k = post ? n - 1 : n;
+      if (k < 0) return { tool: "factory_board", input: { post } };
+      if (k === 1) said.push(last);
+      return k ? undefined : step();
+    }
     if (plan) return plan[n];
     // The owner's late answer starts a turn, or it joins the one that is still running, after the result it came with.
     const joined = turn.results.findIndex(r => r.includes(APPROVAL_ANSWER_LABEL)), k = n - joined - 1;
@@ -202,7 +228,7 @@ async function inside(kind: Kind, only: string[]) {
     if (n === 2) said.push(last);
     return n === 0 ? update(current, { status: "in_progress" }) : n === 1 ? step() : n === 2
       ? update(current, last.includes(WAITING) ? { status: "blocked", note: "Waits for the owner's approval of the publish step." } : { status: "done", result: "The step came back: " + last.slice(0, 80) }) : undefined;
-  }, turn => turn.agent === "backend-lead" && turn.results.length === 3 ? closing : undefined);
+  }, turn => turn.agent !== "backend-lead" ? undefined : first ? first.ready(turn) : turn.results.length === 3 ? closing : undefined);
 
   // Both programs' own settings, in the throwaway home. Claude Code starts in its ordinary permission mode, because its auto
   // mode asks a model about each command. The stub's address is in its environment: LM runs a coordinator without the
@@ -230,12 +256,14 @@ async function inside(kind: Kind, only: string[]) {
   const pending = async () => (await http("GET", "/approvals/pending?scope=factory")).json.approvals as Json[];
   const heard = (id: number) => model.turns().filter(t => t.agent === "orchestrator" && t.reason === "approval_waiting" && t.task === id).length;
   const published = () => existsSync(join(project, "published")) ? readFileSync(join(project, "published"), "utf8").trim().split("\n") : [];
-  const begin = async (name: string, mine?: Call[]) => {
+  const begin = async (name: string, mine?: Call[], assignee = "backend-lead") => {
     what = name; plan = mine; attempts.length = said.length = 0;
-    const made = await http("POST", h.base, { request: "Publish the report " + name, assignee: "backend-lead", requestKey: crypto.randomUUID() });
+    const made = await http("POST", h.base, { request: "Publish the report " + name, assignee, requestKey: crypto.randomUUID() });
     assert.ok(made.json?.task, B(made));
     return current = made.json.task.id as number;
   };
+  const mention = (name: string): Call => ({ tool: "factory_board_write", input: { action: "post", title: "The report " + name, text: "@backend-lead can you publish it?", topic: "ideas", _intent: "Ask for the report" } });
+  const shown = async () => ((await http("GET", h.base)).json.tasks as Json[]).filter(t => t.needsOwner);
   const asks = async (id: number) => {
     const t = await until("the card of task " + id, async () => { const t = await task(id); return t.needsOwner && t.ownerAsk ? t : undefined; }, 90_000);
     card = t.ownerAsk.id;
@@ -258,6 +286,80 @@ async function inside(kind: Kind, only: string[]) {
     await idle();
     assert.equal(published().filter(l => l === what).length, ran ? 1 : 0);
     return { result };
+  };
+  const answered = async (part: "joins" | "waits" | "killed") => {
+    const got: string[] = [], again: boolean[] = [], ids = new Map<string, number>(), holds = new Map<string, { promise: Promise<void>; resolve(): void }>(), seen = new Set<string>();
+    const hold = (name: string) => { holds.set(name, Promise.withResolvers()); return () => { holds.get(name)!.resolve(); holds.delete(name); }; };
+    const answers = (text: string) => text.split("\n").filter(l => l.includes(ANSWER_LABEL + "{")).map(l => JSON.parse(l.slice(l.indexOf(ANSWER_LABEL) + ANSWER_LABEL.length)).ownerAnswer as Json);
+    const nameOf = (turn: Turn) => [...ids].find(([, id]) => id === turn.task)?.[0] ?? [...turn.prompt.matchAll(/report (first-\w+)/g)].at(-1)?.[1] ?? "";
+    const inbox: Call = { tool: "factory_inbox", input: {} };
+    first = {
+      next(turn) {
+        const n = turn.results.length, resumed = turn.prompt.includes("cut off your last turn"), own = turn.reason === "owner_answer", name = resumed ? "first-killed" : nameOf(turn), id = ids.get(name)!;
+        const joined = turn.results.flatMap(answers), started = own ? answers(turn.prompt) : [];
+        if (!seen.has(turn.id)) { seen.add(turn.id); got.push((resumed ? "goes on " : own ? "answer " : "job ") + name); again.push(...started.map(a => !!a.again)); }
+        if (joined.length && !seen.has(turn.id + "+")) { seen.add(turn.id + "+"); got.push("+answer " + name); again.push(...joined.map(a => !!a.again)); }
+        const done = turn.results.some(r => r.includes('"status":"done"') && r.includes('"id":' + id));
+        if (done) return undefined;
+        if (joined.length || started.length) return update(id, { status: "done", result: "Published after the owner's answer." });
+        if (resumed) return n < 3 ? inbox : undefined;
+        if (/first-(joins|asks|killed)/.test(name)) return n === 0 ? { tool: "factory_ask_owner", input: { task: id, action: "Publish the report " + name, changes: "Everyone can read it", canUndo: false, request: "ask-" + name } }
+          : name === "first-asks" ? undefined : n < 3 ? inbox : undefined;
+        return n === 0 ? inbox : update(id, { status: "done", result: "Done." });
+      },
+      ready: turn => {
+        const name = nameOf(turn), n = turn.results.length;
+        return turn.results.some(r => r.includes(ANSWER_LABEL + "{")) ? holds.get(name + "+")?.promise : n === (/joins|killed/.test(name) ? 1 : 0) ? holds.get(name)?.promise : undefined;
+      },
+    } as typeof first;
+    const give = async (name: string) => {
+      // Known before its turn starts.
+      const made = await http("POST", h.base, { request: "Publish the report " + name, assignee: "backend-lead", requestKey: crypto.randomUUID() });
+      ids.set(name, current = made.json.task.id); what = name;
+      return current;
+    };
+    const yes = async (id: number) => { await asks(id); assert.equal((await press(id, card, "Approve")).status, 200); };
+    const over = (id: number) => until("task " + id + " is done", async () => (await task(id)).status === "done");
+
+    if (part === "joins") {
+      const free = hold("first-joins"), id = await give("first-joins");
+      await yes(id);
+      await Bun.sleep(500);
+      free();
+      await over(id); await idle();
+      assert.deepEqual([got.splice(0), again.splice(0)], [["job first-joins", "+answer first-joins"], [false]]);
+      pass("Approve on an ask while its turn runs: the answer joins that turn, once");
+    } else if (part === "waits") {
+      const id = await give("first-asks");
+      await asks(id); await idle();
+      const free = hold("first-other");
+      const other = await give("first-other");
+      await until("the other job's turn", () => got.includes("job first-other"));
+      const older = [await give("first-older1"), await give("first-older2")];
+      await yes(id);
+      await Bun.sleep(500);
+      free();
+      for (const t of [other, id, ...older]) await over(t);
+      await idle();
+      assert.deepEqual([got.splice(0), again.splice(0)], [["job first-asks", "job first-other", "answer first-asks", "job first-older1", "job first-older2"], [false]]);
+      pass("Approve while another job runs and two older jobs wait: the answer starts the very next turn, once");
+    } else {
+      const free = hold("first-killed");
+      hold("first-killed+");
+      const id = await give("first-killed");
+      await yes(id);
+      await Bun.sleep(500);
+      free();
+      await until("the answer in the turn", () => got.includes("+answer first-killed"));
+      await h.end("SIGKILL");
+      holds.delete("first-killed+");
+      h = await start();
+      await over(id); await idle();
+      assert.equal(got[0], "job first-killed");
+      assert.deepEqual(again.splice(0), [false, true]);
+      pass("the host was killed after the answer had joined a turn: " + B(got.splice(0)) + ", the second time with the note not to do the step twice");
+    }
+    first = undefined;
   };
   const cases: Record<string, () => Promise<void>> = {
     async deny() {
@@ -348,6 +450,164 @@ async function inside(kind: Kind, only: string[]) {
       pass("Approve while the model writes the last words of its turn: the answer " + (own ? "starts a turn of its own" : "joins that turn") + ", the same call runs once without a new question, the card left");
       await h.end("SIGTERM");
       h = await start();
+    },
+    /** The owner answers an ask while its turn runs. */
+    first: () => answered("joins"),
+    /** The same while another job runs and older ones wait. */
+    firstWaits: () => answered("waits"),
+    /** The host is killed after the answer has joined a turn. */
+    firstKilled: () => answered("killed"),
+    /** The short form: the call returns after 5 seconds and gets its card then. */
+    /** The same command in another folder is another action (task 1505). Each folder has a script of the same name that
+     *  writes down where it ran. */
+    async folder() {
+      if (kind === "lm") return;
+      await h.end("SIGTERM");
+      const sub = join(project, "sub"), other = join(project, "other"), link = join(project, "link"), ran = join(home, "ran"), codex = kind === "codex";
+      const script = (dir: string, name: string) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "step.sh"), `#!/bin/sh\necho ${name} >> ${ran}\n`, { mode: 0o755 }); };
+      const point = (to: string) => { rmSync(link, { force: true }); symlinkSync(to, link); };
+      // Moving is allowed, so only the step itself asks.
+      writeFileSync(join(home, ".claude/settings.json"), B({ permissions: { allow: ["Bash(pushd *)", "Bash(cd *)"] } }));
+      h = await start(3000);
+      const go = (dir?: string): Call => ({ tool: "shell", input: { command: "./step.sh", ...(codex && dir ? { workdir: join(project, dir) } : {}) } });
+      const move = (command: string): Call[] => codex ? [] : [{ tool: "shell", input: { command } }];
+      const runs = () => existsSync(ran) ? readFileSync(ran, "utf8").trim().split("\n").filter(Boolean) : [];
+      const wrong: string[] = [];
+      type Case = { name: string; before: Call[]; card: string; between?: () => void; after: Call[]; runs: string; again?: string; waits?: true };
+      const all: Case[] = [
+        { name: "the same folder", before: [go()], card: project, after: [...move("cd sub"), ...move("cd .."), go()], runs: "project" },
+        { name: codex ? "another folder" : "another folder, reached with pushd", before: [go()], card: project, after: [...move("pushd sub"), go("sub")], runs: "", again: sub },
+        { name: "a link that leads elsewhere by then", before: [...move("cd link"), go("link")], card: codex ? link : sub, between: () => point("other"), after: [...move("cd link"), go("link")], runs: "", again: codex ? link : other },
+        { name: "a folder that was replaced", before: [...move("cd sub"), go("sub")], card: sub, between: () => { rmSync(sub, { recursive: true }); script(sub, "replaced"); }, after: [...move("cd sub"), go("sub")], runs: "", again: sub },
+        { name: "the call still waits, after a move", before: [...move("pushd sub"), go("sub")], card: sub, after: [], runs: "sub", waits: true },
+        { name: "the call still waits, and its folder is replaced", before: [...move("cd sub"), go("sub")], card: sub, between: () => { rmSync(sub, { recursive: true }); script(sub, "replaced"); }, after: [], runs: "", waits: true },
+      ];
+      for (const c of all) {
+        rmSync(ran, { force: true }); rmSync(sub, { recursive: true, force: true });
+        script(project, "project"); script(sub, "sub"); script(other, "other"); point("sub");
+        let id = 0, ended = 0;
+        first = { ready: () => undefined, next(turn) {
+          const n = turn.results.length, calls = turn.reason === "owner_answer" ? c.after : c.before;
+          return [...calls, update(id, turn.reason === "owner_answer" || c.waits ? { status: "done", result: "Over." } : { status: "blocked", note: "Waits." })][n] ?? void (ended++);
+        } };
+        if (c.waits) { await h.end("SIGTERM"); h = await start(60_000); }
+        const problems: string[] = [], check = (ok: boolean, text: string) => { if (!ok) problems.push(text); };
+        const made = await http("POST", h.base, { request: "Run the step: " + c.name, assignee: "backend-lead", requestKey: crypto.randomUUID() });
+        id = current = made.json.task.id;
+        const asked = (await asks(id)).ownerAsk.action as string, old = card;
+        check(asked.includes("cwd: " + c.card + "\n"), "the card says " + B(asked.split("\n")[0]) + ", not " + c.card);
+        if (!c.waits) { await until("the worker blocks its task", async () => (await task(id)).status === "blocked"); await idle(); }
+        c.between?.();
+        assert.equal((await press(id, old, "Approve")).status, 200);
+        let second: Json;
+        await until("the end", async () => { const t = await task(id); second = t.ownerAsk && t.ownerAsk.id !== old ? t.ownerAsk : undefined; return second || t.status === "done"; }, 60_000);
+        check(!!second === !!c.again, second ? "a new card" : "no new card");
+        if (second) {
+          if (c.again) check(second.action.includes("cwd: " + c.again + "\n"), "the new card says " + B(second.action.split("\n")[0]) + ", not " + c.again);
+          assert.equal((await press(id, second.id, "Deny")).status, 200);
+        }
+        await until("the task is done", async () => (await task(id)).status === "done"); await idle();
+        check(runs().join() === c.runs, "ran in: " + (runs().join() || "nowhere") + ", expected: " + (c.runs || "nowhere"));
+        if (problems.length) { wrong.push(c.name); console.log(`WRONG ${kind}: ${c.name}: ${problems.join("; ")}`); }
+        else pass(`a yes for ./step.sh, then ${c.name}: ${c.again ? "it does not count, and a new card names the folder" : c.runs ? "it ran once, in the folder on the card" : "it did not run"}`);
+      }
+      first = undefined;
+      await h.end("SIGTERM");
+      rmSync(join(home, ".claude/settings.json"));
+      h = await start();
+      assert.deepEqual(wrong, []);
+    },
+    async aloneEnded() {
+      await h.end("SIGTERM");
+      h = await start(5000);
+      alone = true;
+      for (const answer of ["Approve", "Deny"]) {
+        const first = await begin("alone-ended-" + answer, undefined, "orchestrator");
+        plan = [mention(what), update(first, { status: "done", result: "Asked." })];
+        const t = await until("the card", async () => (await shown())[0], 90_000);
+        current = t.id; card = t.ownerAsk.id; plan = undefined;
+        shows(t);
+        await until("the call to return", () => said.length);
+        assert.ok(said[0]!.includes(WAITING), said[0]!);
+        await idle();
+        await h.end("SIGKILL");
+        h = await start(5000);
+        assert.deepEqual((await until("the card after the restart", async () => (await shown())[0])).ownerAsk.id, card);
+        assert.equal((await press(current, card, answer)).status, 200);
+        await finished(current, answer === "Approve");
+        assert.equal(model.turns().filter(t => t.agent === "backend-lead" && t.reason === "owner_answer" && t.task === current).length, 1);
+        pass(`a board mention, no task: the call returned, the host was killed and started again, then ${answer}: the agent is woken once, the call ${answer === "Approve" ? "ran once" : "did not run"}, the task is closed`);
+      }
+      alone = false;
+      await h.end("SIGTERM");
+      h = await start();
+    },
+    async alone() {
+      alone = true;
+      /** The agent asks in a turn that a mention on the board or its own wake-up started, and the owner gets a card. */
+      const asked = async (from: "a board mention" | "its own wake-up", name: string) => {
+        const board = from === "a board mention", calls: Call[] = [board
+          ? mention(name)
+          : { tool: "monitors", input: { action: "create", reason: "publish the report", at: new Date(Date.now() + 100_000).toISOString() } }];
+        const first = await begin(name, calls, board ? "orchestrator" : undefined);
+        calls.push(update(first, { status: "done", result: "Asked." }));
+        await until("the first job", async () => (await task(first)).status === "done");
+        await until("the request", async () => (await pending()).length, 150_000);
+        const at = performance.now();
+        await Bun.sleep(100_000);
+        assert.deepEqual([(await shown()).length, said.length], [0, 0], "no card before two minutes");
+        const t = await until("the card", async () => (await shown())[0], 40_000), after = since(at);
+        current = t.id; card = t.ownerAsk.id; plan = undefined;
+        shows(t);
+        assert.deepEqual([t.title, t.assignee, (await shown()).length, (await pending()).length], ["Backend Lead asks for an approval", "backend-lead", 1, 1]);
+        await until("the coordinator's wake", () => heard(current) && attempts.length === 3, 60_000);
+        assert.match(attempts[1]!, /no owner decision for/);
+        for (const token of [null, h.member, "guess"]) assert.ok([401, 403, 404].includes((await press(current, card, "Approve", token)).status));
+        pass(`${from}, no task: the owner gets the card with the exact call ${after} after the request, and the coordinator hears`);
+        return at;
+      };
+      for (const answer of ["Approve", "Deny"]) {
+        await asked("a board mention", "alone-" + answer);
+        assert.equal((await press(current, card, answer)).status, 200);
+        await finished(current, answer === "Approve");
+        assert.equal(heard(current), 1);
+        if (answer === "Deny") assert.match(said[0]!, /declined|denied|rejected/i);
+        pass(`${answer} while the call waits: it ${answer === "Approve" ? "ran once" : "did not run"}, the host closed the task, the card left, the coordinator heard once`);
+      }
+      const at = await asked("its own wake-up", "alone-late");
+      await until("the call to return", () => said.length, 4 * 60_000);
+      assert.ok(said[0]!.includes(WAITING), said[0]!);
+      await idle();
+      pass(`after ${since(at)} without an answer the call returns "${said[0]!.split("\n")[0]!.slice(0, 80)}", and the agent is free`);
+      const before = await task(current);
+      await h.end("SIGKILL");
+      h = await start();
+      const again = await until("the card after the restart", async () => (await shown())[0]);
+      assert.deepEqual([again.id, again.ownerAsk.id, again.ownerAsk.action], [current, card, before.ownerAsk.action]);
+      assert.equal((await press(current, card, "Approve")).status, 200);
+      await finished(current, true);
+      assert.deepEqual([model.turns().filter(t => t.agent === "backend-lead" && t.reason === "owner_answer" && t.task === current).length, heard(current)], [1, 1]);
+      pass("the host ended with SIGKILL after the turn and started again: the same card, Approve, the agent is woken once, the same call ran once, the task is closed, the coordinator heard once");
+      alone = false;
+    },
+    async mate() {
+      const calls: Call[] = [{ tool: "issues", input: { query: "northwind" } }], id = await begin("mate", calls), at = performance.now(), label = "Waiting for Teammate";
+      plan!.push(update(id, { status: "done", result: "Went on without the issues." }));
+      const waits = await until("whom the job waits for", async () => { const { json } = await http("GET", h.base + "/" + id); return json.task.message.label === label ? json : undefined; });
+      assert.deepEqual([waits.task.needsOwner, waits.task.ownerAsk, await pending()], [false, undefined, []]);
+      assert.ok(!B(waits).includes("northwind"));
+      const ended = await until("the call to end", async () => (await task(id)).message.label !== label, Number(process.env.MATE_WAIT ?? 12 * 60_000)).catch(() => false);
+      const after = since(at);
+      if (!ended) {
+        const db = new Database(join(root, "broker.db"), { readonly: true }), { id: open } = db.query("SELECT id FROM approvals ORDER BY id DESC LIMIT 1").get() as { id: string };
+        db.close();
+        assert.equal((await http("POST", "/approvals/" + open + "/resolve", { resolution: "denied" }, h.member)).status, 200);
+      }
+      await finished(id, false);
+      assert.ok(!published().includes("issues"));
+      const told = model.turns().filter(t => t.agent === "backend-lead").at(-1)!.results[0]!;
+      pass(ended ? `nobody answered a call to a teammate's service: it ended after ${after}, the card with it, and nothing ran. The agent reads "${told.split("\n")[0]!.slice(0, 200)}" and goes on`
+        : `nobody answered a call to a teammate's service: it still waited after ${after}, and so did the job. Their no then reached it`);
     },
     async worktree() {
       if (kind !== "claude") return;

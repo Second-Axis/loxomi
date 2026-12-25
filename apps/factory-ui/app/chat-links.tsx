@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { parts, taskName, type Target } from "../lib/links";
+import { overlayActive } from "../lib/overlays";
 import type { BoardPlace } from "../lib/message-board";
 import type { View } from "./sidebar-queue";
 
@@ -27,6 +28,8 @@ export type Places = {
   /** What people call an agent, by its worker id. Undefined for one that isn't here, or from an older host. */
   nameOf:(agent:string) => string | undefined;
   open:(to:Target, from:HTMLElement, here:Here) => void;
+  /** Opens Settings › Accounts. */
+  accounts?:() => void;
 };
 export const PlacesContext = createContext<Places | null>(null);
 /** Names of retired agents, by id, from the Queue: their finished tasks still show who did them. */
@@ -93,9 +96,18 @@ const scroller = (el:Element):Element | null => {
   for (let up = el.parentElement; up; up = up.parentElement) if (/auto|scroll/.test(getComputedStyle(up).overflowY)) return up;
   return null;
 };
+/** Whether a mouse or a trackpad made this click, so the cursor may go to the message field. A key or a screen reader clicks
+ *  with detail 0 and keeps its place in the list. On a touch screen the field would bring up the keyboard. */
+export const byMouse = (e:{ detail:number; nativeEvent:Event }) => e.detail > 0
+  && (e.nativeEvent as PointerEvent).pointerType !== "touch" && matchMedia("(pointer: fine)").matches;
+
 let stop = () => {};
+const leaves = /^(Tab|Enter|Escape|Arrow|Page|Home|End)/;
+const field = "input, textarea, select, [contenteditable]";
 /** After a move: focus goes to the clicked link when coming back, else to the message field. What is needed may still be
- *  loading, so this looks for up to 5 s and holds the place while the chat lays itself out. A key or a click ends it. */
+ *  loading, so this looks for up to 5 s and holds the place while the chat lays itself out. A key or a click ends it.
+ *  On the way to the message field, letters don't end it: they are meant for the field. An open dialog or menu keeps the
+ *  cursor, and so does another field. */
 export function settle(place:Place) {
   stop();
   const { link } = place;
@@ -106,7 +118,15 @@ export function settle(place:Place) {
   let found = 0;
   const timer = setInterval(() => {
     const el = find();
-    if (el && !found) { found = Date.now(); el.focus({ preventScroll:true }); }
+    if (el && !found) {
+      const at = document.activeElement;
+      if (!link && overlayActive()) return;
+      if (!link && at !== el && at?.matches(field)) return stop();
+      found = Date.now();
+      el.focus({ preventScroll:true });
+      // A new field starts with the cursor before its draft. What is typed goes on after it.
+      if (el instanceof HTMLTextAreaElement && !el.selectionEnd) el.setSelectionRange(el.value.length, el.value.length);
+    }
     if (el && link) {
       const box = el.getBoundingClientRect();
       // As far down the window as it was, unless the window is smaller now.
@@ -116,7 +136,7 @@ export function settle(place:Place) {
     if (found ? !link || Date.now() - found > 800 : Date.now() - started > 5000) stop();
   }, 50);
   const events = ["keydown", "pointerdown", "wheel"];
-  const end = () => stop();
+  const end = (e:Event) => { if (link || e.type === "pointerdown" || leaves.test((e as KeyboardEvent).key ?? "")) stop(); };
   events.forEach(e => addEventListener(e, end, { capture:true, passive:true }));
   stop = () => { clearInterval(timer); events.forEach(e => removeEventListener(e, end, { capture:true })); stop = () => {}; };
 }

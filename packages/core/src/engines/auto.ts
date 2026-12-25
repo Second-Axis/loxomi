@@ -1,15 +1,17 @@
 import { instructionsBlock, loadInstructions } from "../agent/instructions";
 import type { TurnResult } from "../agent/loop";
 import type { EventKind, LedgerEvent, Principal } from "../types";
-import { InitiatorRefused, NoModelOutput, type Account, type Adapter, type Engine, type Limits, type Meter, type SessionEngine, type SessionRequest, type UserPrincipal } from "./session";
+import { NoAccount, noAccount } from "./noAccount";
+import { ENGINE_CUT, EngineCut, failedTurn, InitiatorRefused, NoModelOutput, type Account, type Adapter, type Engine, type Limits, type Meter, type SessionEngine, type SessionRequest, type TurnFor, type UserPrincipal } from "./session";
 import { createHash } from "node:crypto";
 import { nativeEffort } from "../agent/effort";
-import { attributedRequest, checkpoint, fromOutside } from "./continuity";
+import { attributedRequest, checkpoint, fromOutside, TAKEN_BACK, takenBack } from "./continuity";
 import { withFilesManifest } from "../agent/files";
 import { boardInput, boardNewsOf } from "../agent/board";
 import { teamNowOf } from "../agent/team";
+import { memoryNote, nowTold, quoted, turnNote, type Told } from "../agent/turnNote";
 import { inPrompt } from "../factory/people";
-import { QUEUE_WAKE, QUEUE_WAKE_CHANNEL, queueWakeOf, threadOf, turnsByThread, wakeInput as wakeText } from "../agent/wake";
+import { QUEUE_WAKE, QUEUE_WAKE_CHANNEL, queueWakeOf, threadOf, turnsByThread, wakePrompt } from "../agent/wake";
 
 export interface Pool {
   /** The requester lets a pool restrict capacity to what that principal may
@@ -20,6 +22,9 @@ export interface Pool {
   accounts(author?: Principal, initiator?: UserPrincipal): Promise<Account[]>;
   limits(name: string): Limits | undefined;
   record(name: string, limits: Limits): void;
+  /** Optional: asks the provider about those of these accounts that refused a turn without saying until when, once their
+   *  pause is over. It uses no model. What it learns is in limits() afterwards. */
+  look?(accounts: Account[]): Promise<void>;
   /** Optional: a fixed sentence for the owner when capacity is missing for a reason they can fix
    *  (e.g. a sign-in to renew). Used in the turn's error when no account can run it. */
   unavailable?(): string | undefined;
@@ -30,10 +35,13 @@ export interface Routing {
   only?: Engine;
   pin?: string;
 }
-type Saved = { account: string; provider: Engine; session: string; model?: string; cwd: string; scope: string; roleRevision?: string; tools?: string; rules?: string };
+type Saved = { account: string; provider: Engine; session: string; model?: string; cwd: string; scope: string; roleRevision?: string; tools?: string; rules?: string;
+  /** The instructions the session heard last, as a hash, and what LM's own lines told it. Missing: LM doesn't know. */
+  text?: string | undefined; told?: Told };
 // Providers whose native session registers its tool list and its own rules file
 // once, at thread start. Codex's thread/resume accepts no tools, so a resumed
-// thread would keep a stale list. Claude rebuilds both every run.
+// thread would keep a stale list. Claude rebuilds both every run. It hears changed
+// instructions of the agent's in the same thread (Attempt.changed).
 const NATIVE_BENCHMARK = new Set<string>(["codex", "claude"]);
 const FIXED_AT_START: ReadonlySet<Engine> = new Set(["codex"]);
 function toolsFingerprint(tools: { name: string; inputSchema?: unknown }[]) {
@@ -41,6 +49,9 @@ function toolsFingerprint(tools: { name: string; inputSchema?: unknown }[]) {
   return createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 32);
 }
 
+/** Whether an account fits how this host was started. How much of it is left doesn't count. */
+const fits = (a: Account, route: Routing) => (!route.only || a.provider === route.only) && (!route.pin || a.name === route.pin) &&
+  route.tags?.every((tag) => a.tags.includes(tag)) !== false;
 export function candidates(accounts: Account[], pool: Pool, route: Routing, last?: string, now = Date.now()) {
   const used = (a: Account) => {
     const state = pool.limits(a.name);
@@ -48,13 +59,7 @@ export function candidates(accounts: Account[], pool: Pool, route: Routing, last
     return state.used;
   };
   return accounts
-    .filter(
-      (a) =>
-        (!route.only || a.provider === route.only) &&
-        (!route.pin || a.name === route.pin) &&
-        route.tags?.every((tag) => a.tags.includes(tag)) !== false &&
-        used(a) < 100,
-    )
+    .filter((a) => fits(a, route) && used(a) < 100)
     .sort(
       (a, b) =>
         // A person's own accounts first, whatever the engine. One shared with them only when none of theirs is left.
@@ -64,6 +69,12 @@ export function candidates(accounts: Account[], pool: Pool, route: Routing, last
         used(a) - used(b),
     );
 }
+
+/** What a pool last offered each person, and the logins that just failed. Engines are built anew for each turn, so it stays with the pool. */
+const known = new WeakMap<Pool, { offered: Map<string, Account[]>; failed: Map<string, number> }>();
+const knownOf = (pool: Pool) => known.get(pool) ?? known.set(pool, { offered: new Map(), failed: new Map() }).get(pool)!;
+/** A login that failed is left alone this long by whatever waits for an account, so that it doesn't start and fail all the time. */
+const LOGIN_PAUSE_MS = 60_000;
 
 export class AutoEngine implements SessionEngine {
   readonly id: string;
@@ -76,10 +87,14 @@ export class AutoEngine implements SessionEngine {
       cwd: string;
       scope?: string;
       benchmark?: boolean;
-      // The host can check the actual delivery, not just the displayed role name.
+      // The host can check the actual delivery, not just the displayed role name. Such a host also keeps what no account can
+      // run and lets it go on by itself, so the text says so.
       accepts?: (id: string, author: Principal) => boolean;
       // Verified human Factory members. The pool decides which capacity they may spend.
       members?: (author: Principal) => boolean;
+      /** Whether this chat is the owner's alone (docs/factory-team.md, "Which account a chat's text goes to"). Nothing of
+       *  it, a summary included, goes to an account that the owner didn't connect, whoever the turn is for. */
+      ownersAlone?: (sessionId: string) => boolean;
     },
   ) {
     const r = opts.route;
@@ -92,6 +107,43 @@ export class AutoEngine implements SessionEngine {
       (author.kind === "agent" && this.opts.accepts?.(author.id, author) === true) ||
       (author.kind === "user" && this.opts.members?.(author) === true)
     );
+  }
+
+  /** The accounts that may run this chat's work of this person now, the best first, and what they read when there is none. */
+  private async choose({ sessionId, author, initiator }: Omit<TurnFor, "ledger">, o: { sticky?: string | undefined; wanted?: SessionRequest["account"]; look?: true } = {}) {
+    const { pool, route, accepts } = this.opts, whose = initiator?.id ?? this.opts.owner, now = Date.now();
+    const chosen = (a: Account) => a.name === o.wanted?.name && !a.lent;
+    const say = (e: NoAccount) => accepts && !o.wanted?.only ? e.waiting(author.kind === "user" ? "message" : "work", now) : e;
+    const alone = !!this.opts.ownersAlone?.(sessionId);
+    if (alone && initiator && initiator.id !== this.opts.owner) throw new InitiatorRefused("This chat is the owner's alone. What somebody else started doesn't run here.");
+    let usable: Account[];
+    try { usable = await pool.accounts(author, initiator); }
+    catch (e) { throw e instanceof NoAccount ? say(e) : e; }
+    // An account without a holder is one of this host's, so it is the owner's.
+    const offered = alone ? usable.filter((a) => !a.lent && (!a.holder || a.holder === "user:" + this.opts.owner)) : usable;
+    const { failed, offered: last } = knownOf(pool);
+    last.set(whose + this.roomKey({ sessionId }), offered);
+    const fitting = offered.filter((a) => fits(a, route) && (!o.wanted?.only || chosen(a)));
+    // What each account that was tried answered.
+    const tried = new Map<string, "limit" | "auth">();
+    if (o.look) {
+      await pool.look?.(fitting);
+      for (const a of fitting) if ((failed.get(a.name) ?? 0) + LOGIN_PAUSE_MS > now) tried.set(a.name, "auth");
+    }
+    const choices = candidates(offered, pool, route, o.sticky).filter((a) => (!o.wanted?.only || chosen(a)) && !tried.has(a.name))
+      .sort((a, b) => Number(chosen(b)) - Number(chosen(a)));
+    return { choices, tried, nobody: () => say(noAccount({ whose, offered, fitting, limits: (name) => pool.limits(name), tried, kept: offered.length < usable.length,
+      signin: whose === this.opts.owner ? pool.unavailable?.() : undefined })) };
+  }
+  /** The owner's own chats may use fewer accounts than the owner's other work. */
+  roomKey({ sessionId }: Pick<TurnFor, "sessionId">) { return this.opts.ownersAlone?.(sessionId) ? "\nowner's chat" : ""; }
+  room({ sessionId, author, initiator: by, look }: TurnFor): Promise<NoAccount | undefined> | undefined {
+    const { pool, route } = this.opts, initiator = author.kind === "user" ? author : by;
+    const { offered, failed } = knownOf(pool), last = offered.get((initiator?.id ?? this.opts.owner) + this.roomKey({ sessionId }));
+    // Asking for the accounts takes a moment. As long as one of the last ones has room, no turn waits for that.
+    if (!look && last && candidates(last, pool, route).some((a) => (failed.get(a.name) ?? 0) + LOGIN_PAUSE_MS <= Date.now())) return;
+    return this.choose({ sessionId, author, initiator }, { look: true }).then(({ choices, nobody }) => choices.length ? undefined : nobody(),
+      (e) => e instanceof NoAccount ? e : undefined);
   }
 
   async run(req: SessionRequest): Promise<TurnResult> {
@@ -132,8 +184,13 @@ export class AutoEngine implements SessionEngine {
     // Binding, role, model, account and branch checks below still apply.
     const lastStop = [...start].reverse().find(e => e.kind === "turn.completed");
     // A host that was killed closed nothing. Its last turn here still names the native session it ran in.
+    // So does a turn whose CLI ended early. Twice in a row, that session itself may be the reason, so it is left.
     const before = mine.at(-2)?.events;
-    const killed = before && !before.some((e) => e.kind === "turn.completed") ? new Set(before) : undefined;
+    const cut = (events?: LedgerEvent[]) => !!events?.some((e) => e.kind === ENGINE_CUT);
+    const killed = before && (cut(before) ? !cut(mine.at(-3)?.events) : !before.some((e) => e.kind === "turn.completed")) ? new Set(before) : undefined;
+    // A session that goes on still has the message that its author took back since its last answer.
+    const answered = start.map((e) => e.kind === "turn.completed" && (e.payload as { stopReason?: string }).stopReason === "end").lastIndexOf(true);
+    const back = start.slice(answered + 1).filter((e) => e.kind === TAKEN_BACK).map((e) => takenBack(start, e)).filter(Boolean).join("\n");
     const recovering = !!killed || ["aborted", "error"].includes((lastStop?.payload as {stopReason?: string})?.stopReason ?? "");
     const previous = [...start]
       .reverse()
@@ -153,27 +210,29 @@ export class AutoEngine implements SessionEngine {
     const prior = previous?.kind === "ext.engine.saved" || previous?.kind === "ext.engine.session" ? (previous.payload as Saved) : undefined;
     const saved = prior?.roleRevision === roleRevision ? prior : undefined;
     const lastStarted = [...start].reverse().find((e) => e.kind === "ext.engine.started") ??
-      [...all].reverse().find((e) => e.kind === "ext.engine.started");
+      [...all].reverse().find((e) => e.kind === "ext.engine.started" && !(e.payload as { chosen?: boolean }).chosen);
     const sticky = (lastStarted?.payload as { account?: string } | undefined)?.account;
     const initiator = author.kind === "user" ? author : req.initiator;
     const apart = !!req.apart || (!!initiator && initiator.id !== this.opts.owner);
     const personal = !apart && initiator?.id === this.opts.owner ? req.nativeTools : undefined;
     const workspaceTools = new Set(["bash", "read", "ls", "write", "edit"]);
-    const offered = await pool.accounts(author, initiator);
-    const choices = candidates(offered, pool, route, sticky);
-    if (!choices.length)
-      throw initiator && initiator.id !== this.opts.owner
-        ? new InitiatorRefused(offered.some((a) => a.lent)
-          ? `No account ${initiator.id} can use is available for this work (quota or provider), so it was not run.`
-          : `No subscription of ${initiator.id} is available for this work (quota or provider). It was not run on another account.`)
-        : new Error(pool.unavailable?.() ?? "No matching subscription available. Check lm accounts list and quota resets.");
+    const wanted = req.account;
+    const { choices, tried, nobody } = await this.choose({ sessionId, author, initiator }, { sticky, wanted });
+    if (!choices.length) throw nobody();
+    const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
     const result: TurnResult = {
       text: "",
       stopReason: "aborted",
-      usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 },
+      usage,
       toolRounds: 0,
       autoContinues: 0,
     };
+    // How much of each native session is counted already. A turn that failed or was cut off has its last count here too.
+    const counted = new Map<string, NonNullable<Meter["counted"]>>();
+    for (const e of all) {
+      const known = e.kind === "ext.engine.usage" ? (e.payload as Meter).counted : undefined;
+      if (known) counted.set(known.session, known);
+    }
     let last = sticky;
     let reason = "selection";
     const handoff = (events: LedgerEvent[], why: string) => {
@@ -206,6 +265,8 @@ export class AutoEngine implements SessionEngine {
     // Read again every turn, so an edit reaches running agents without a restart.
     const rules = loadInstructions(cwd, { projectOnly: apart });
     const rulesKey = createHash("sha256").update(instructionsBlock(rules)).digest("hex").slice(0, 32);
+    const text = createHash("sha256").update(req.instructions.join("\n\n")).digest("hex").slice(0, 32);
+    const memories = req.memories ?? [];
     outer: for (const account of choices) {
       if (signal.aborted) break;
       if (attempted.has(account.name)) continue;
@@ -217,8 +278,8 @@ export class AutoEngine implements SessionEngine {
         (!nativeTools ? "" : this.opts.benchmark ? ":native-benchmark" : ":native-workspace") +
         // Each person's sessions on a shared account are their own, apart from the holder's.
         (account.lent ? ":lent:" + (initiator?.id ?? "") : "") +
-        // Never one that the owner's own turns filled with their setup.
-        (apart ? ":apart" : "");
+        // Never one that the owner's own turns filled with their setup, nor one with what LM remembers of another teammate.
+        (apart ? ":apart:" + (initiator?.id ?? "") : "");
       // A coordination-only turn continues the native session with the CLI's own tools off.
       const builtins = nativeTools?.off ? undefined : nativeTools;
       // A CLI with its own tools reads its own rules file, except Claude Code in a benchmark, which loads
@@ -239,19 +300,28 @@ export class AutoEngine implements SessionEngine {
           ? saved.session
           : undefined;
       let selectedModel = resume ? saved?.model : undefined;
+      // A turn that was cut off may never have read what it was told.
+      let told = resume && !recovering ? saved?.told : undefined, heard = resume ? saved?.text : undefined;
+      /** LM's own lines, which open the input. A session that is new hears everything. */
+      const opening = () => {
+        const lines = [req.facts && turnNote(req.facts, told), memoryNote(memories, told)].filter(Boolean).join("\n");
+        told = nowTold(req.facts, memories, told);
+        return lines && lines + "\n\n";
+      };
+      const afresh = () => { told = heard = undefined; return opening(); };
       const prefix = start.slice(0, start.findIndex((e) => e.id === request.id));
       // What the person in this turn didn't write themselves. It comes before their message (Attempt.prelude).
-      let prelude =
+      let prelude = (reason === "selection" ? opening() : "") + quoted(
         (reason !== "selection" || resume || !prefix.some((e) => e.kind === "message.user" || e.kind === QUEUE_WAKE)
-          ? ""
+          ? resume && back ? back + "\n\n" : ""
           : handoff(prefix, "session change") + "\n\n") +
         (elsewhere.length
           ? "Since your last turn here you worked on Queue tasks " + elsewhere.map((id) => "#" + id).join(", ") +
             " in their own conversations. Read them with factory_task when they matter.\n\n"
           : "") +
         teamInput +
-        (news ? boardInput(news) + "\n\n" : "");
-      let prompt = prelude + (wake ? wakeText(wake) : withFilesManifest(attributedRequest(author, request.payload), request));
+        (news ? boardInput(news) + "\n\n" : ""));
+      let prompt = prelude + (wake ? quoted(wakePrompt(wake)) : withFilesManifest(attributedRequest(author, request.payload), request));
       if (author.kind !== "user") prelude = prompt;
       // A wake turn's prompt is host-written throughout: the reference, plus any
       // handoff of earlier history, the people's open work and labelled board news. A steering continuation is checked again below.
@@ -262,7 +332,7 @@ export class AutoEngine implements SessionEngine {
       let wakeIds = wake ? [request.id] : [];
       if (reason !== "selection") {
         resume = undefined;
-        prelude = teamInput + handoff(history(), reason);
+        prelude = afresh() + quoted(teamInput + handoff(history(), reason));
         prompt = prelude += "\nContinue request " + request.id + " (retrieve with recall_session if shortened).";
       }
       for (;;) {
@@ -273,8 +343,11 @@ export class AutoEngine implements SessionEngine {
           tags: account.tags,
           ...(account.holder ? { holder: account.holder } : {}),
           ...(account.lent ? { lent: true } : {}),
+          ...(wanted ? { chosen: true } : {}),
           reason,
           from: last,
+          // An old session, or one that somebody's edit reached. The provider reads this conversation again at full price.
+          ...(resume && heard !== text ? { instructions: "changed" } : {}),
         });
         last = account.name;
         let limits: Limits | undefined;
@@ -285,6 +358,8 @@ export class AutoEngine implements SessionEngine {
         const binding = (session: string): Saved => ({
           account: account.name, provider: account.provider, session, ...(selectedModel ? { model: selectedModel } : {}),
           cwd, scope, tools, rules: rulesKey,
+          // A turn that did nothing may have ended before the new instructions were in.
+          text: resume && !worked ? heard : text, ...(told ? { told } : {}),
           ...(roleRevision ? { roleRevision } : {}),
         });
         let named: string | undefined;
@@ -292,7 +367,10 @@ export class AutoEngine implements SessionEngine {
         // Wakes mixed with a person's or peer's steer go out as plain text with them.
         if (!wakeInput && wakeIds.length)
           log(QUEUE_WAKE_CHANNEL, { wakes: wakeIds, provider: account.provider, channel: "text", reason });
-        const attempt = await adapters[account.provider].run({
+        const count = () => {
+          for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const) usage[key] += meter?.[key] ?? 0;
+        };
+        const running = adapters[account.provider].run({
           account,
           ...(apart ? { apart: true as const } : {}),
           ...(initiator ? { initiator } : {}),
@@ -313,6 +391,7 @@ export class AutoEngine implements SessionEngine {
             ...(builtins.noEdits ? { noEdits: true } : {}),
             confirm: builtins.confirm,
             ...(builtins.workdir ? { workdir: builtins.workdir } : {}),
+            ...(builtins.checked ? { checked: builtins.checked } : {}),
             trace(callId, tool, phase, step, command) {
               worked = true;
               if (phase === "started") result.toolRounds++;
@@ -322,7 +401,8 @@ export class AutoEngine implements SessionEngine {
           tools: [...specs, recall],
           ...(deferred ? { deferredTools: deferred } : {}),
           signal,
-          ...(resume ? { resume } : {}),
+          ...(resume ? { resume, ...(heard !== text ? { changed: true as const } : {}) } : {}),
+          ...(resume && counted.has(resume) ? { counted: counted.get(resume)! } : {}),
           ...(resume && selectedModel ? { resumeModel: selectedModel } : {}),
           ...(effort ? { effort } : {}),
           ...(req.images?.length && !(resume && reason === "steering") ? { images: req.images } : {}),
@@ -377,6 +457,7 @@ export class AutoEngine implements SessionEngine {
             if (state === "selected") selectedModel = model;
             log("ext.engine.model", { model, state });
           },
+          compacted() { told = undefined; },
           nativeSession(id) {
             if (id !== named) log("ext.engine.session", binding(named = id));
           },
@@ -392,6 +473,7 @@ export class AutoEngine implements SessionEngine {
           },
           usage(value) {
             meter = value;
+            if (value.counted) counted.set(value.counted.session, value.counted);
             log("ext.engine.usage", value);
           },
           quota(value) {
@@ -405,11 +487,14 @@ export class AutoEngine implements SessionEngine {
             }
           },
         });
-        const usage = meter as Meter | undefined;
-        if (usage)
-          for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const)
-            result.usage[key] += usage[key];
-        if (result.usage.outputTokens) worked = true;
+        let attempt: Awaited<typeof running>;
+        try { attempt = await running; } catch (e) {
+          count();
+          if (e instanceof EngineCut) log(ENGINE_CUT, { provider: account.provider, ...e.how });
+          throw failedTurn(e, usage);
+        }
+        count();
+        if (usage.outputTokens) worked = true;
         if (signal.aborted || attempt.outcome === "aborted") {
           const session = attempt.session ?? resume;
           if (session) log("ext.engine.saved", binding(session));
@@ -419,40 +504,44 @@ export class AutoEngine implements SessionEngine {
         if (attempt.outcome === "resume" && resume) {
           reason = "native session unavailable";
           resume = undefined;
-          prelude = teamInput + handoff(history(), reason);
+          prelude = afresh() + quoted(teamInput + handoff(history(), reason));
           prompt = prelude += "\nContinue request " + request.id + ".";
           continue;
         }
         if (attempt.outcome === "limit" || attempt.outcome === "auth") {
           reason = attempt.outcome === "limit" ? "quota exhausted" : "login unavailable";
+          tried.set(account.name, attempt.outcome);
+          if (attempt.outcome === "auth") knownOf(pool).failed.set(account.name, Date.now());
           if (attempt.outcome === "limit") {
-            const reset = (limits as Limits | undefined)?.resetsAt ?? 0;
-            pool.record(account.name, { used: 100, resetsAt: reset > Date.now() ? reset : Date.now() + 300_000 });
+            // Its last figures say when it has room again only if they show the window that is full (task 1494).
+            const last = limits as Limits | undefined, reset = last && last.used >= 100 ? last.resetsAt ?? 0 : 0;
+            pool.record(account.name, reset > Date.now() ? { used: 100, resetsAt: reset } : { used: 100, resetsAt: Date.now() + 300_000, guess: true });
           }
           log("ext.engine.unavailable", { account: account.name, reason });
           continue outer;
         }
-        if (attempt.outcome !== "end" && attempt.outcome !== "context") throw new Error("Could not open session.");
+        if (attempt.outcome !== "end" && attempt.outcome !== "context") throw failedTurn(new Error("Could not open session."), usage);
         // The engine closed the turn before the model did anything, so the message is still unhandled.
         // Try it once more, away from the native session that swallowed it. Never repeat a turn that worked.
         if (attempt.outcome === "end" && !worked) {
           if (again)
-            throw new NoModelOutput("The model gave no output for this message, also after a retry in a fresh session. " +
-              "Nothing was done. Send the message again, or check the " + account.provider + " account.");
+            throw failedTurn(new NoModelOutput("The model gave no output for this message, also after a retry in a fresh session. " +
+              "Nothing was done. Send the message again, or check the " + account.provider + " account."), usage);
           again = true;
           reason = "no model output";
           resume = undefined;
-          prelude = teamInput + handoff(history(), reason);
+          prelude = afresh() + quoted(teamInput + handoff(history(), reason));
           prompt = prelude += "\nContinue request " + request.id + ".";
           continue;
         }
         // Both CLIs compact in place. Keep the native ID even if the CLI rejects
         // an oversized turn, so the next request can resume without replaying it.
         resume = attempt.session ?? resume;
+        heard = text;
         const waiting = attempt.outcome === "end" ? req.steering() : [];
         if (waiting.length) {
           const said = waiting.filter((s) => typeof s === "string"), others = waiting.filter((s) => typeof s !== "string");
-          prelude = [...(resume ? [] : [checkpoint(history())]), ...others.map((s) => s.text)].join("\n") + (said.length && (!resume || others.length) ? "\n" : "");
+          prelude = (resume ? "" : afresh()) + [...(resume ? [] : [checkpoint(history())]), ...others.map((s) => s.text)].map(quoted).join("\n") + (said.length && (!resume || others.length) ? "\n" : "");
           prompt = prelude + said.join("\n");
           // Host input only if every joined input is a Queue wake reference or board news.
           wakeInput = waiting.every((s) => typeof s !== "string" && !("agent" in s));
@@ -462,15 +551,14 @@ export class AutoEngine implements SessionEngine {
         }
         if (resume) log("ext.engine.saved", binding(resume));
         if (attempt.outcome === "context")
-          throw new Error("The provider reached its context limit. Loxomi did not retry the request. Try a shorter message.");
+          throw failedTurn(new Error("The provider reached its context limit. Loxomi did not retry the request. Try a shorter message."), usage);
         result.stopReason = "end";
         break outer;
       }
     }
     if (!signal.aborted && result.stopReason !== "end") {
       handoff(history(), reason);
-      throw new Error((reason === "login unavailable" && pool.unavailable?.()) ||
-        "No available subscription left (" + reason + "). Work saved to the session.");
+      throw failedTurn(nobody(), usage);
     }
     log("turn.completed", { ...result, text: undefined, requestedBy: author });
     return result;

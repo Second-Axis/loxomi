@@ -111,9 +111,9 @@ export interface ClaudeTokenResponse {
 // ------------------------------------------------------------------ the one login flow
 
 /**
- * The single "Sign in with Claude" in Settings. Same view shape as task 33's
- * usage sign-in dialog (UsageSigninView: id, label, state, url, localUrl,
- * error), so that dialog drives it unchanged.
+ * The single "Sign in with Claude" in Settings. Settings' sign-in dialog
+ * drives it through the usage-signins requests, which kept their name and their
+ * view (id, label, state, url, localUrl, error) from the sign-in before it.
  *   - `url`: the authorize page whose redirect is CLAUDE_OAUTH.codeRedirectUri.
  *     Claude shows a code there, which the owner pastes into `code()`. It works
  *     from any browser: this Mac, the hosted page, a phone, the desktop app.

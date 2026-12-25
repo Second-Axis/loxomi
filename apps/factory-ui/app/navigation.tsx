@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import { about, chatName, filterDirectory, jobLine, ownChat, workerStatus } from "../lib/activity";
 import type { Directory, Session, Worker } from "../lib/protocol";
+import { byMouse } from "./chat-links";
 import { usePins } from "../lib/pins";
 import SessionStatus from "./session-status";
 import "./navigation.css";
@@ -16,7 +17,7 @@ type Props = {
   offline:boolean;
   current?:string;
   reveal?:{ id:string } | undefined;   // a chat to scroll to, a new object each time
-  open:(id:string)=>void;
+  open:(id:string, typing:boolean)=>void;   // typing: put the cursor in the chat's message box
   createAgent?:()=>void;   // absent for a teammate: creating agents is the owner's
 };
 
@@ -66,7 +67,7 @@ export default function Navigation({ data, disabled, offline, current, reveal, o
     return <Tooltip key={w.agentId} label={about(w)} position="right" multiline w={240}>
       {row(w.agentId, name, !!agentPin(w),
         <NavLink component="button" className="navItem" active={current === w.agentId} aria-current={current === w.agentId}
-          onClick={() => open(w.agentId)} noWrap
+          onClick={e => open(w.agentId, byMouse(e))} noWrap
           label={job ? <>{name}<span className="block truncate text-xs font-normal text-muted-foreground">{job}</span></> : name}
           rightSection={state === "Idle" || state === "Offline" || state === "Ended" ? <small>{state}</small> :
             <Badge variant="light" tt="none" size="sm">{state}</Badge>}/>)}
@@ -74,7 +75,7 @@ export default function Navigation({ data, disabled, offline, current, reveal, o
   };
   const sessionRow = (s:Session) => row(s.sessionId, "Session " + s.sessionId.slice(-8), !!sessionPin(s),
     <NavLink component="button" className="navItem" active={current === s.sessionId}
-      aria-current={current === s.sessionId} noWrap onClick={() => open(s.sessionId)}
+      aria-current={current === s.sessionId} noWrap onClick={e => open(s.sessionId, byMouse(e))}
       label={"Session " + s.sessionId.slice(-8)} leftSection={<Icon name="session"/>}
       rightSection={<SessionStatus session={s} offline={offline}/>}/>);
   const pinned = [

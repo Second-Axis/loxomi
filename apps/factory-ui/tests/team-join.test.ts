@@ -92,7 +92,14 @@ async function test(name: string, check: () => Promise<void> | void) { await che
 try {
   await test("text that is no code is refused before anything is opened", async () => {
     assert.match(await no({ op: "join-start", code: "hello" }, 400, "bad_code"), /isn't a whole code/);
-    assert.match(await no({ op: "join-start", code: host.codeOf("user:" + KABIR) }, 400, "bad_code"), /only a part of the code/);
+    // The code that LM gives while something is missing on the owner's side (task 1572). It is whole, and updating LM alone gives the same kind again.
+    const bare = host.codeOf("user:" + KABIR);
+    for (const code of [bare, "sau_-vVmGNKpDoclotibTGdGQu0pSCs_CZQR", "  " + bare + "\n", "Hi Kabir, here is your code: " + bare + "\nSee you, Sam"]) {
+      const says = await no({ op: "join-start", code }, 400, "bad_code");
+      assert.match(says, /doesn't work in LM on your Mac.*turn on Remote access.*New sign-in code.*update/s, "what the owner has to do, in this order");
+      assert.doesNotMatch(says, /part of the code|whole/);
+    }
+    assert.match(await no({ op: "join-start", code: codeFor(KABIR).slice(0, 60) }, 400, "bad_code"), /isn't a whole code/, "one that is cut off");
     assert.equal(google.state.asked.length, 0);
   });
 

@@ -10,6 +10,7 @@
 //     Only the master authenticates; everything else multiplexes over it.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { answerOf } from "@secondaxis/core/answer";
 import { privateDir } from "../accounts";
 import type { HostKeyChange, MachineError, MachineErrorCode, MachineFix, MachineRecord, RemoteExec } from "./contract";
 import { failure } from "./store";
@@ -130,9 +131,8 @@ export function machineError(c: Classified, extra: Partial<MachineError> = {}): 
 
 /** Effective ssh options for a machine (`ssh -G`): lowercase keys, repeated keys joined by "\n". */
 export function effectiveConfig(record: MachineRecord): Record<string, string> {
-  const r = Bun.spawnSync([sshBinary(), "-G", ...sshArgs(record, "none")], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const out: Record<string, string> = {};
-  for (const line of r.stdout.toString().split("\n")) {
+  for (const line of answerOf([sshBinary(), "-G", ...sshArgs(record, "none")]).out.split("\n")) {
     const i = line.indexOf(" ");
     if (i <= 0) continue;
     const k = line.slice(0, i), v = line.slice(i + 1).trim();
@@ -152,8 +152,7 @@ export function knownHostsName(cfg: Record<string, string>): { host: string; fil
 
 /** The fingerprint of public key lines (known_hosts or .pub format), via ssh-keygen -lf -. */
 export function fingerprintOf(lines: string): { bits: number; fingerprint: string; comment: string; type: string }[] {
-  const r = Bun.spawnSync([sshKeygen(), "-l", "-E", "sha256", "-f", "-"], { stdin: new TextEncoder().encode(lines), stdout: "pipe", stderr: "pipe" });
-  return r.stdout.toString().split("\n").flatMap((line) => {
+  return answerOf([sshKeygen(), "-l", "-E", "sha256", "-f", "-"], { stdin: new TextEncoder().encode(lines) }).out.split("\n").flatMap((line) => {
     const m = /^(\d+) (SHA256:\S+) (.*) \(([^)]+)\)$/.exec(line.trim());
     return m ? [{ bits: Number(m[1]), fingerprint: m[2]!, comment: m[3]!, type: m[4]! }] : [];
   });

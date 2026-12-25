@@ -1,0 +1,18 @@
+{
+  "tools": [
+    { "id": "drill", "name": "Hammer drill", "about": "For concrete, with a set of bits", "waiting": [] },
+    { "id": "ladder", "name": "Ladder 5 m", "about": "Aluminium, folds to 2 m", "waiting": [] },
+    { "id": "saw", "name": "Circular saw", "about": "Cuts wood up to 60 mm", "waiting": [] },
+    { "id": "sander", "name": "Belt sander", "about": "With paper for wood and metal", "waiting": [] }
+  ],
+  "members": [
+    { "id": "m1", "name": "Ada Brandt", "owes": 0 },
+    { "id": "m2", "name": "Bo Lindqvist", "owes": 3 },
+    { "id": "m3", "name": "Cem Yilmaz", "owes": 0 },
+    { "id": "m4", "name": "Dora Keller", "owes": 14 }
+  ],
+  "loans": [
+    { "id": 1, "tool": "saw", "member": "m2", "start": "2026-11-02", "due": "2026-11-16", "returned": "2026-11-19" },
+    { "id": 2, "tool": "ladder", "member": "m1", "start": "2026-12-14", "due": "2026-12-28" }
+  ]
+}

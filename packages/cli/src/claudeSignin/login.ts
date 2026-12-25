@@ -17,7 +17,7 @@ import {
 import { TOKEN_REQUEST_TIMEOUT_MS, type ClaudeSignins } from "./store";
 
 const LABEL = /^[^\u0000-\u001f\u007f]{1,60}$/;
-/** What the code page shows: printable ASCII, no spaces. Same rule as the usage sign-in dialog. */
+/** What the code page shows: printable ASCII, no spaces. Same rule as the page's sign-in dialog. */
 const PASTED = /^[\x21-\x7e]{1,2048}$/;
 const DONE_PAGE = "<!doctype html><meta charset=utf-8><title>Signed in</title><p>Signed in to Claude. You can close this tab.";
 const FAIL_PAGE = "<!doctype html><meta charset=utf-8><title>Sign-in failed</title><p>The sign-in did not finish. Start it again in LM.";

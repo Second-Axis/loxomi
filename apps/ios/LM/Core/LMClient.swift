@@ -11,6 +11,8 @@ struct LMError: LocalizedError, Equatable, Sendable {
     static let offline = LMError(status: 0, code: nil, message: "Can't reach LM right now.")
     static func unexpected(_ what: String) -> LMError { LMError(status: 502, code: nil, message: "LM returned an unexpected \(what).") }
 
+    /// The owner's own chat with the Orchestrator, asked for by somebody else.
+    var isOwnersChat: Bool { code == "owner_chat" }
     /// A decision that is no longer waiting (already decided, stale): an outcome, not a failure.
     var isSettled: Bool { ["already_resolved", "stale", "not_pending"].contains(code ?? "") || status == 409 }
 }
@@ -133,8 +135,11 @@ struct ProjectSummary: Identifiable, Hashable, Sendable {
     }
 }
 
-/// The owner's operations on LM, the same over both connection paths.
+/// The operations on LM, the same over both connection paths.
 protocol LMClient: AnyObject, Sendable {
+    /// Whether this is a teammate's connection. Approvals, machines, new sessions, stopping an agent and images are the
+    /// owner's, and the host refuses them to a teammate.
+    var member: Bool { get }
     /// Machines with their projects. Before the remote-clients contract, one machine: the one this connection reaches.
     func machines() async throws -> [Machine]
     func connect(machine: String) async throws
@@ -161,10 +166,11 @@ protocol LMClient: AnyObject, Sendable {
     /// Runs a task once for the owner, who pays for it: one the host kept because it couldn't tell whose request it was.
     func adoptTask(_ p: ProjectRef, factory: String, id: Int, revision: Int) async throws
     func messageTask(_ p: ProjectRef, factory: String, id: Int, text: String, requestKey: String) async throws
-    func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, urgency: Urgency, requestKey: String) async throws -> TaskSummary?
-    /// The questions agents have open for the owner. Empty from a host or relay that has none to give.
+    /// assignee: the agent that gets it. A teammate has to name one.
+    func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, assignee: String?, urgency: Urgency, requestKey: String) async throws -> TaskSummary?
+    /// The questions agents have open for whoever asks. Empty from a host or relay that has none to give.
     func asks(_ p: ProjectRef, factory: String) async throws -> [OwnerAsk]
-    /// The owner's answer to exactly this question. 409 ask_closed: it was answered or taken back before.
+    /// Their answer to exactly this question. 409 ask_closed: it was answered or taken back before.
     func answer(_ p: ProjectRef, factory: String, ask: OwnerAsk, _ answer: OwnerAnswer) async throws
 
     /// The agents' message board, newest or best posts first. before: the feed's next, for older posts.
@@ -175,13 +181,22 @@ protocol LMClient: AnyObject, Sendable {
     func approvals(_ p: ProjectRef) async throws -> ApprovalList
     func decide(_ p: ProjectRef, approval: String, approved: Bool) async throws -> String
 
-    /// Settings › Accounts: the Factory's team answer, read passively (it starts no usage checks).
+    /// Settings › Accounts and Teammates: the Factory's team answer, read passively (it starts no usage checks).
     func team(_ p: ProjectRef, factory: String) async throws -> TeamAnswer
+    /// Settings › Teammates. revision: the one that was shown, so nobody overwrites a newer choice.
+    func setCapacity(_ p: ProjectRef, factory: String, _ capacity: Capacity, revision: Int?) async throws
+    /// Adds a person, or changes their role. newCode: a fresh code for someone who is in already. It replaces an unused one.
+    func setMember(_ p: ProjectRef, factory: String, member: String, role: TeamRole, newCode: Bool) async throws -> IssuedCode
+    func removeMember(_ p: ProjectRef, factory: String, member: String) async throws
     /// Sign in with Claude: usage-signin-start, -status, -code and -cancel (task 33). Each answers the sign-in's progress.
     func signinStart(_ p: ProjectRef, factory: String, label: String) async throws -> ClaudeSignin
     func signinStatus(_ p: ProjectRef, factory: String, id: String) async throws -> ClaudeSignin
     func signinCode(_ p: ProjectRef, factory: String, id: String, code: String) async throws -> ClaudeSignin
     func signinCancel(_ p: ProjectRef, factory: String, id: String) async throws -> ClaudeSignin
+}
+
+extension LMClient {
+    var member: Bool { false }
 }
 
 enum RequestKey {

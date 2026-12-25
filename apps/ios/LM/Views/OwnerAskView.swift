@@ -1,15 +1,16 @@
 import SwiftUI
 
-/// One question for the owner, with its answers. The Queue, the task and both chats show this same control. One
+/// One question for whoever is here, the owner or a teammate, with its answers. The Queue, the task and both chats show this same control. One
 /// press answers it, everywhere: the host takes the first answer and closes the question.
 struct OwnerAskView: View {
     let ask: OwnerAsk
     let model: ProjectModel
-    /// False where the screen has its own reply for the owner's words.
+    /// False where the screen has its own reply for their words.
     var ownWords = true
     /// After an answer: nil when it was sent, else why not. The question may be gone by then, so the screen says it.
     let done: (String?) async -> Void
     @State private var writing = false
+    @Environment(\.horizontalSizeClass) private var width
     @Environment(\.chatNames) private var names
     @Environment(\.agentNames) private var agentNames
     private var worker: String { agentNames[ask.worker] ?? ask.worker }
@@ -46,7 +47,7 @@ struct OwnerAskView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
         .sheet(isPresented: $writing) {
-            NoteSheet(title: "Your Answer", about: String(action.characters)) { text in
+            NoteSheet(title: "Your Answer", about: String(action.characters), tall: width == .regular) { text in
                 switch await model.answer(ask, .words(text)) {
                 case .failed(let why): return why
                 case .sent: writing = false; await done(nil); return nil
@@ -87,7 +88,7 @@ struct OwnerAskView: View {
     }
 }
 
-/// The questions open for the owner in one chat, above its messages: the orchestrator's chat has all of them, a
+/// The questions open for whoever is here in one chat, above its messages: their own Orchestrator chat has all of them, a
 /// worker's chat its own. Nothing shows while there are none.
 struct ChatAsks: View {
     let model: ProjectModel
@@ -97,7 +98,7 @@ struct ChatAsks: View {
     @State private var problem: String?
 
     private var asks: [OwnerAsk] {
-        OwnerAsks.shown(model.openAsks, in: model.directory?.workers.first { $0.agentId == session })
+        OwnerAsks.shown(model.openAsks, in: session, model.directory)
     }
 
     var body: some View {

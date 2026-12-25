@@ -14,6 +14,7 @@ import { modelRoute, switchable } from "../src/models";
 import { AgentStore, workspaceId } from "../src/agentStore";
 import type { MonitorStore } from "../src/monitors";
 import { factoryCommand } from "../src/factoryInit";
+import { opensWakes } from "./opensWakes";
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 
 const owner = { kind: "user", id: "owner" } as const;
@@ -62,7 +63,7 @@ function host(
       } };
       const provider = switchable(owner.id, choice => new AutoEngine({
         owner: owner.id, cwd: root, scope: role.name, accepts: role.accepts,
-        route: modelRoute({ preferred: engine }, choice), adapters: { claude: fake, codex: fake },
+        route: modelRoute({ preferred: engine }, choice), adapters: { claude: opensWakes(fake), codex: opensWakes(fake) },
         pool: { accounts: async () => [{ name: "fake", provider: choice.provider ?? engine, tags: [] }],
           limits: () => undefined, record() {} },
       }), role.model);
@@ -208,6 +209,8 @@ test("workspace factory delivers real queued assignments and reports across thre
     } else if (name === "orchestrator") {
       resumed = t.prompt.includes('"queueWake":{"task":' + task + ',"revision":') && !t.prompt.includes("Verified") &&
         (await call("task", { task })).includes("Verified");
+      // The owner ordered this in chat, so they hear the end there, and LM doesn't have to ask for it (task 1433).
+      await t.call({ id: crypto.randomUUID(), tool: "chat_tell", input: { text: "The draft is protected." } });
     }
   }, home);
   try {
@@ -217,6 +220,7 @@ test("workspace factory delivers real queued assignments and reports across thre
     expect(visits).toEqual(["orchestrator/codex","frontend-lead/claude","draft-worker/claude","frontend-lead/claude","orchestrator/codex"]);
     expect(guide).toContain("Keep unfinished input");
     expect(resumed).toBe(true);
+    expect(h.ledger.events(h.roles.sessions.get("orchestrator")!).filter((e) => e.kind === "message.agent" && !e.internal).at(-1)?.payload).toBe("The draft is protected.");
     expect(h.roles.sessions.size).toBe(6);
     const prompt = h.roles.manage("prompt_append", {name:"frontend-lead",text:"Prefer concise labels"}) as {effective:string};
     expect(prompt.effective).toContain("Prefer concise labels");
@@ -651,7 +655,7 @@ test("unknown targets, guest requests, role asks and explicit policy still prote
     h.roles.roles.orchestrator!.ask.pop();
     await h.send("invalid inputs and one valid worker");
     expect(results.slice(-4, -1).every(x => x.includes("error"))).toBeTrue();
-    expect(loop.sessionModel(owner)).toBe("opus");
+    expect(loop.sessionModel(owner)).toBe("claude-opus-5-6");
   } finally { h.close(); }
 });
 

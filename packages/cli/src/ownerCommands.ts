@@ -1,14 +1,23 @@
 // Which lm commands an LM agent may run. A command that acts as the owner uses the owner's token or accounts, so the
 // host would record what it does as the owner's own (task 504). An agent gets the reading commands, and those that start,
 // stop or update a host or the page.
-import { spawnSync } from "node:child_process";
+import { answerOf } from "@secondaxis/core/answer";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Accounts } from "./accounts";
 import { CLI } from "./commandName";
 import { underAgent } from "./underAgent";
+import { VERSION } from "./version";
 
 const HELP = ["help", "--help", "-h"];
+/** Whether this only prints help. Anywhere else the word is a message, a name or a value. */
+function printsHelp([cmd = "", ...rest]: string[]) {
+  if (HELP.includes(cmd)) return true;
+  if (cmd === "chat" || cmd === "config") return false;
+  const words = cmd === "attach" || cmd.startsWith("-") ? HELP.slice(1) : HELP;
+  if (cmd === "remote" && rest[0] === "local" || cmd === "factory" && rest[0] === "init" && rest[1] !== "help") rest.shift();
+  return rest.length === 1 && words.includes(rest[0]!);
+}
 /** Command -> the subcommands an agent may run. "" is the command by itself. */
 const ALLOWED: Record<string, readonly string[] | "all"> = {
   serve: "all", gateway: "all", monitor: "all", memory: "all",
@@ -40,7 +49,7 @@ export const isCommand = (cmd: string) => OWNER.includes(cmd) || Object.hasOwn(A
 /** The refusal for a command that acts as the owner. Undefined: an agent may run it, or there is no such command. */
 export function ownerOnly(args: string[]): string | undefined {
   const [cmd = "", sub = "", third = "", fourth = ""] = args;
-  if (HELP.includes(cmd) || HELP.includes(sub) || HELP.includes(third)) return;
+  if (VERSION.includes(cmd) || printsHelp(args)) return;
   const chat = !cmd || cmd.startsWith("-");
   if (!chat && !isCommand(cmd)) return;
   const allowed = Object.hasOwn(ALLOWED, cmd) ? ALLOWED[cmd]! : [];
@@ -61,9 +70,10 @@ export function ownerOnly(args: string[]): string | undefined {
 
 /** The home folder in the system's user record. Bun's userInfo() gives $HOME, which any job can set. */
 function accountHome() {
-  const out = spawnSync("/bin/sh", ["-c", 'eval echo "~$(/usr/bin/id -un)"'], { encoding: "utf8" });
-  const home = out.stdout?.trim() ?? "";
-  return out.status === 0 && home.startsWith("/") ? home : undefined;
+  try {
+    const { code, out } = answerOf(["/bin/sh", "-c", 'eval echo "~$(/usr/bin/id -un)"']), home = out.trim();
+    return code === 0 && home.startsWith("/") ? home : undefined;
+  } catch { return undefined; }
 }
 /** The empty home folder that LM's sandbox gives each command (sandbox.ts). An lm command there means the owner's LM. */
 const SANDBOX_HOME = /\/loxomi-shell-[^/]+\/\.loxomi$/;

@@ -38,7 +38,7 @@ export const SIGNIN_USAGE_EVERY_MS = 5 * 60_000;
 /** Accounts opened: a record older than this is read again (hostAccounts OPEN_FRESH_MS). */
 export const SIGNIN_USAGE_OPEN_FRESH_MS = 120_000;
 export const USAGE_REQUEST_TIMEOUT_MS = 15_000;
-/** The owner's nonessential-traffic switches (usageSigninRead PRIVACY_ENV). Set on the host: no read. */
+/** The owner's nonessential-traffic switches. Set on the host: no read. */
 const PRIVACY_ENV = ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_NONESSENTIAL_TRAFFIC"] as const;
 /** hostAccounts CHECK_DETAILS.privacy, the fixed sentence for that case. */
 const PRIVACY: NonNullable<LastCheck["detail"]> = "Your privacy setting turns off usage reads.";
@@ -132,7 +132,7 @@ let agent: string | undefined;
 export async function defaultUserAgent() {
   if (agent) return agent;
   const [{ claudeCodeVersion }, { hostClaudeBinary }] = await Promise.all([import("../claude"), import("../claudeUsage")]);
-  return agent = "claude-code/" + (claudeCodeVersion(hostClaudeBinary())?.join(".") ?? "unknown");
+  return agent = "claude-code/" + ((await claudeCodeVersion(hostClaudeBinary()))?.join(".") ?? "unknown");
 }
 
 export class SigninUsage {

@@ -302,12 +302,15 @@ export async function accountsCommand(args: string[], store = new Accounts()) {
     console.log("Finished. You can close this window.");
   } else if (cmd === "list") {
     const { Subscriptions } = await import("./subscriptions");
+    const { claudeModelId } = await import("./models");
     const pool = new Subscriptions(store);
     const items = await pool.accounts();
+    const modelsOf = (key: Engine) => [store.model(key) ?? "subscription default", ...store.alternatives(key)]
+      .map((m) => key === "claude" ? claudeModelId(m) : m).join(" → ");
     if (terminal()) {
       const models = (["claude", "codex"] as const).map((key) => ({
         label: key,
-        value: [store.model(key) ?? "subscription default", ...store.alternatives(key)].join(" → "),
+        value: modelsOf(key),
       }));
       console.log(banner("Accounts", "Auto · " + store.preferred + " first", models));
       console.log(accountList(items.map((a) => ({ ...a, ...pool.limits(a.name) }))));
@@ -315,17 +318,16 @@ export async function accountsCommand(args: string[], store = new Accounts()) {
     }
     console.log("Auto · preferred provider " + store.preferred);
     for (const key of ["claude", "codex"] as const)
-      console.log(
-        key + " model · " + [store.model(key) ?? "subscription default", ...store.alternatives(key)].join(" → "),
-      );
+      console.log(key + " model · " + modelsOf(key));
     for (const a of items) {
       const usage = pool.limits(a.name);
-      const note = usage ? usage.used + "% used · reset " + new Date(usage.resetsAt!).toLocaleString() : "";
+      const note = usage ? usage.used + "% used · reset " + (usage.guess ? "unknown" : new Date(usage.resetsAt!).toLocaleString()) : "";
       console.log([a.provider, a.name, a.tags.join(", "), note].join("\t"));
     }
   } else if (cmd === "model" && name) {
     store.setModel(engine(arg), name, args.slice(3));
-    console.log(arg + " · " + name);
+    const { claudeModelId } = await import("./models");
+    console.log(arg + " · " + (arg === "claude" ? claudeModelId(name) : name));
   } else if (cmd === "prefer") {
     store.prefer(engine(arg));
     console.log("Auto · preferred provider " + store.preferred);

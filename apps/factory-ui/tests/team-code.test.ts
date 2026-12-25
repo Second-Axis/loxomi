@@ -37,10 +37,11 @@ assert.equal(codeIn(" sau_plain12 "), "sau_plain12");
   try {
     assert.deepEqual(invited(invite.workspace, invite.email, invite.code, remote), { inviteProblem: "remote_off" }, "never turned on");
     assert.deepEqual(now({ enabled: false }), { inviteProblem: "remote_off" });
-    assert.deepEqual(now({ workspaces: ["b".repeat(64)] }), { inviteProblem: "remote_off" }, "on for another project");
+    assert.deepEqual(now({ workspaces: ["b".repeat(64)] }), { inviteProblem: "remote_off", elsewhere: true }, "on for another project");
+    assert.deepEqual(now({ workspaces: ["b".repeat(64)], enabled: false }), { inviteProblem: "remote_off" });
     assert.deepEqual(now({}, "kabir"), { inviteProblem: "no_email" });
     assert.deepEqual(now({}), { invite: code });
-    assert.deepEqual(now({ nativeClientId: undefined }), { inviteProblem: "not_set_up" }, "no Google sign-in for LM.app yet");
+    assert.deepEqual(now({ nativeClientId: undefined }), { inviteProblem: "not_set_up", page: invite.page }, "no Google sign-in for LM.app yet, but the page takes the code");
     const hosted = { relayUrl: "wss://relay.acme.com/v1/connect", local: undefined };
     assert.deepEqual(now(hosted), { inviteProblem: "not_set_up" }, "nothing says where the page is");
     assert.deepEqual(now({ ...hosted, pageUrl: invite.page }), { invite: code });

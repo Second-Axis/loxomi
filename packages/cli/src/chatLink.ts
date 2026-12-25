@@ -8,10 +8,13 @@ export type Chat = { agent: string; session: string; name: string };
 export type ChatView = {
   chats: Chat[];
   retired(agent: string): boolean;
+  /** The owner's own chat, on a teammate's turn: they can't open it. */
+  ownersOnly?(agent: string): boolean;
   /** Who a task is assigned to: null for nobody, undefined for no such task here. */
   worker(task: number): string | null | undefined;
 };
 
+const OWNERS = "is in the owner's own chat with the Orchestrator. This turn works for a teammate, who can't open it.";
 const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim().toLowerCase() === b.toLowerCase();
 
 export function chatLink(input: unknown, view: ChatView): string {
@@ -26,6 +29,7 @@ export function chatLink(input: unknown, view: ChatView): string {
     const chat = view.chats.find((c) => c.agent === worker);
     if (!chat) throw new Error("Task #" + id + " belongs to " + worker + ", " +
       (view.retired(worker) ? "which is retired. Its chat can't be opened." : "which has no chat here."));
+    if (view.ownersOnly?.(chat.agent)) throw new Error("Task #" + id + " " + OWNERS + " With card: true you can link its Queue card.");
     return lmLink("chat", chat.session, chat.name);
   }
   if (card !== undefined) throw new Error("card goes with task");
@@ -36,6 +40,7 @@ export function chatLink(input: unknown, view: ChatView): string {
   if (found.length > 1) throw new Error('"' + asked + '" fits ' + found.length + " agents: " + found.map((c) => c.agent).join(", ") + ". Pass the id of one.");
   if (!found.length) throw new Error(view.retired(asked) ? asked + " is retired. Its chat can't be opened."
     : 'No agent here is called "' + asked + '". list_agents shows them.');
+  if (view.ownersOnly?.(found[0]!.agent)) throw new Error("That " + OWNERS);
   return lmLink("chat", found[0]!.session, found[0]!.name);
 }
 

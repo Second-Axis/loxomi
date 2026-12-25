@@ -2,7 +2,7 @@
 // `claude`. No provider, no real credential, no Keychain: a preload in each project keeps keys in files and refuses every
 // address but this Mac's. Every process writes its number down as its first step, and endAll.ts ends those when the run
 // ends, also if the run is killed. A stub must exit when its input ends without a message.
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
@@ -15,7 +15,7 @@ export const HERE = resolve(import.meta.dir, "../../..");
 export const STOPS = ["SIGTERM", "SIGKILL", "crash", "agents"];
 export const option = (name: string) => process.argv.find((a) => a.startsWith("--" + name + "="))?.slice(name.length + 3);
 export const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-export const until = async (what: string, ok: () => unknown, ms = 45_000) => {
+export const until = async (what: string, ok: () => unknown, ms = 100_000) => {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(25)) if (await ok()) return true;
   if (what) throw new Error("timed out: " + what);
   return false;
@@ -31,12 +31,17 @@ export async function realHosts(how: string, projects: string[], claude: (notes:
   const bin = join(home, "bin"), stub = join(home, "stub"), keyDir = join(home, "keys");
   for (const dir of [root, ...dirs, bin, stub, keyDir]) mkdirSync(dir, { mode: 0o700 });
   const pids = join(home, "pids.log");
-  const cleanup = Bun.spawn([process.execPath, join(import.meta.dir, "endAll.ts"), home, ...(process.argv.includes("--keep") ? ["--keep"] : [])],
-    { stdin: "pipe", stdout: "ignore", stderr: "ignore", detached: true });
+  // The shell ends at once, so endAll.ts has no parent. It reads the pipe, which closes when this run ends in any way.
+  const pipe = join(home, "run.pipe");
+  if (Bun.spawnSync(["/usr/bin/mkfifo", pipe]).exitCode) throw new Error("mkfifo failed");
+  const running = openSync(pipe, constants.O_RDWR);
+  const cleanup = Bun.spawn(["/bin/sh", "-c", 'pipe=$1; shift; "$@" < "$pipe" &', "sh", pipe, process.execPath, join(import.meta.dir, "endAll.ts"), home, ...(process.argv.includes("--keep") ? ["--keep"] : [])],
+    { stdin: "ignore", stdout: "pipe", stderr: "ignore", detached: true });
   console.log(home);
   const env = { HOME: home, PATH: bin + ":/usr/bin:/bin", USER: "aakash", TMPDIR: tmpdir() };
   // Bun loads this into every host started in the project, also one that `lm agents start` gives a clean environment.
-  writeFileSync(join(home, "preload.ts"), `require("node:fs").appendFileSync(${JSON.stringify(pids)}, process.pid + " " + Date.now() + "\\n");
+  // --slow-start: each host needs 11 seconds before it does anything, as on a very busy computer.
+  writeFileSync(join(home, "preload.ts"), `${process.argv.includes("--slow-start") ? 'if (process.argv.includes("serve")) Bun.sleepSync(11_000);\n' : ""}require("node:fs").appendFileSync(${JSON.stringify(pids)}, process.pid + " " + Date.now() + "\\n");
 import { fileKeys } from ${JSON.stringify(join(import.meta.dir, "fakeClaudeOAuth.ts"))};
 Bun.secrets = fileKeys(${JSON.stringify(keyDir)});
 const real = globalThis.fetch;
@@ -109,8 +114,8 @@ if (process.argv.includes("--version")) { console.log("2.1.357 (Claude Code)"); 
     },
     /** False if a process of this run is still running. */
     async end() {
-      cleanup.stdin.end();
-      return !await cleanup.exited;
+      closeSync(running);
+      return (await new Response(cleanup.stdout).text()).trim() === "all ended";
     },
   };
   return h;

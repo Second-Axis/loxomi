@@ -90,7 +90,7 @@ if (homes.length) throw new Error("These files name this computer's home folder:
 
 async function pack(version: string, id: string) {
   writeFileSync(join(tree, "bundle.json"), JSON.stringify({ id, commit, bun: BUN.version, version }, null, 2) + "\n");
-  writeFileSync(join(stage, "bin", "lm"), readFileSync(join(here, "lm"), "utf8").replaceAll("@ID@", id).replaceAll("@BUN@", BUN_PACKAGE));
+  writeFileSync(join(stage, "bin", "lm"), readFileSync(join(here, "lm"), "utf8").replaceAll("@ID@", id).replaceAll("@BUN@", BUN_PACKAGE).replaceAll("@VERSION@", version));
   chmodSync(join(stage, "bin", "lm"), 0o755);
   writeFileSync(join(stage, "package.json"), JSON.stringify({ ...manifest, version }, null, 2) + "\n");
   const report = JSON.parse(await $`npm pack ${stage} --json --pack-destination ${out}`.cwd(build).quiet().text());

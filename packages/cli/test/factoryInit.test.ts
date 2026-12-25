@@ -70,7 +70,7 @@ test("init prints the models it writes, not the template's", async () => {
   expect(all.printed).toEqual(all.written);
   expect(all.lines.join("\n")).not.toContain("Astra");
   const one = await run(["init", "--model", "setup=astra-6.3", "--workers", "opus"]);
-  expect(one.printed).toEqual(["orchestrator=gpt-6.3-astra", "setup=gpt-6.3-astra", "workers=claude-opus-5-5"]);
+  expect(one.printed).toEqual(["orchestrator=gpt-6.3-astra", "setup=gpt-6.3-astra", "workers=claude-opus-5-6"]);
   expect(one.printed).toEqual(one.written);
   expect((await run(["init", "--defaults"])).printed).toEqual(["orchestrator=gpt-6.3-astra", "setup=claude-opus-5-6", "workers=claude-opus-5-6"]);
   // Asked interactively, the recommended models come once, before the question.
@@ -78,7 +78,9 @@ test("init prints the models it writes, not the template's", async () => {
   expect(kept.printed).toEqual(kept.written);
   // Changed interactively, the final choice comes after.
   const changed = await run(["init"], async (q: string) => q.startsWith("Keep") ? "no" : "opus");
-  expect(changed.written).toEqual(["orchestrator=claude-opus-5-5", "setup=claude-opus-5-5", "workers=claude-opus-5-5"]);
+  expect(changed.written).toEqual(["orchestrator=claude-opus-5-6", "setup=claude-opus-5-6", "workers=claude-opus-5-6"]);
+  // The older model takes its full name, and keeps it.
+  expect((await run(["init", "--all", "claude-opus-5-5"])).written).toEqual(["orchestrator=claude-opus-5-5", "setup=claude-opus-5-5", "workers=claude-opus-5-5"]);
   expect(changed.printed.slice(-3)).toEqual(changed.written);
 });
 
@@ -143,7 +145,7 @@ test("unattended selection and inspect support model aliases and reject bad inpu
   const results: string[] = [];
   await factoryCommand(["inspect", dir], skip, (s) => results.push(s));
   expect(JSON.parse(results[0]!).workers).toBe("gpt-6.3-astra");
-  expect(loadFactory(dir).agents.get("orchestrator")!.model).toBe("claude-opus-5-5");
+  expect(loadFactory(dir).agents.get("orchestrator")!.model).toBe("claude-opus-5-6");
   await factoryCommand(["inspect", dir, "frontend-lead"], skip, (s) => results.push(s));
   expect(results[1]).toContain("design-guide.md");
 });
@@ -167,7 +169,7 @@ test("factory binding uses the LM model selector and preserves later owner choic
   try {
     for (const [id, expected] of [
       ["orchestrator", "astra-6.3"],
-      ["backend-lead", "opus"],
+      ["backend-lead", "claude-opus-5-5"],
     ] as const) {
       const session = ledger.createSession();
       const engine = bind(id, session);

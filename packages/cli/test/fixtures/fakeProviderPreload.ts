@@ -44,6 +44,7 @@ if (o.child && isChild) {
     if (o.child === "does not start") throw Object.assign(new Error("no such program"), { code: "ENOENT" });
     return spawn(cmd, o.child === "has no key" ? { ...options, stdin: new Uint8Array(32) } : options);
   };
-  // The host gives the other process 70 s (CHILD_SEND_MS); a test need not wait that long.
-  globalThis.setTimeout = Object.assign((fn: () => void, ms?: number, ...a: unknown[]) => later(fn, ms === 70_000 ? 700 : ms, ...a), later) as typeof setTimeout;
+  // The host gives the other process 70 s (CHILD_SEND_MS). A test need not wait that long for one that hangs. The others
+  // end by themselves, and on a busy Mac that takes longer than a short limit.
+  globalThis.setTimeout = Object.assign((fn: () => void, ms?: number, ...a: unknown[]) => later(fn, ms === 70_000 && o.child === "hangs" ? 700 : ms, ...a), later) as typeof setTimeout;
 }

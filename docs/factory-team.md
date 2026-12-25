@@ -14,7 +14,7 @@ A loaded Factory has human members, and its capacity is subscriptions only. Ever
 Each account has a switch, **Share with the team**, in Settings › Accounts. It is off until the account's holder turns it on. While it is on, teammates' work can use the account's model, and uses up the account's limits.
 
 - **Who can change it.** Only the holder, for their own accounts. The owner can't share a teammate's account, an admin can't, and a teammate can't share the owner's. Agents have no tool for it.
-- **Which account runs a turn.** A person's own accounts always come first. Accounts shared with the team come after them. With no switch on, a turn runs only on the account of the person it runs for.
+- **Which account runs a turn.** A person's own accounts always come first. Accounts shared with the team come after them. With no switch on, a turn runs only on the account of the person it runs for. The owner's own chats never use a shared account ([why](#which-account-a-chats-text-goes-to)).
 - **What a teammate gets.** Use of the model, and nothing else. Their turn starts in a CLI home of its own, one per account and person. It has none of the holder's settings, instructions, skills, MCP servers, memories, files or history, and the CLI's own tools are off. What is attached to the account at the provider, such as claude.ai connectors and Codex apps and plugins, is off too. The turn never shows the token or the account's email ([sharing.ts](../packages/cli/src/sharing.ts)).
 - **Whose rights the turn has.** Those of the person who started it, as on their own account ([below](#what-a-members-turn-can-reach)). Approvals and the owner's integrations don't come with the account.
 - **When a change counts.** From the next turn, for the switch, for removing the account and for removing its holder or the teammate. A turn that is already running may finish. Signing in to a different login under the same name turns sharing off.
@@ -58,29 +58,52 @@ The principal is `{kind: "user", id}` with key `user:<id>`. The host never lower
 
 ## Teammates in agent chats
 
-An active member gets the project's workspace: the agents, every agent chat live, the Queue and their own Settings. Membership is the grant. There is no invitation per chat, and the owner's plain sessions stay private. The owner's "Invite a teammate" button in a chat opens Settings › Teammates.
+An active member gets the project's workspace: the agents, their chats live, the Queue and their own Settings. Membership is the grant. There is no invitation per chat. The owner's plain sessions and [the owner's chat with the Orchestrator](#an-orchestrator-chat-for-each-person) stay private, also for an admin. The owner's "Invite a teammate" button in a chat opens Settings › Teammates.
 
-A member joins with their one-time code: in LM.app on their own Mac ([below](#joining-from-lmapp)), on the hosted page after Google sign-in, or in the local web console. They enter it once.
+A member joins with their one-time code: in LM.app on their own Mac ([below](#joining-from-lmapp)), on the hosted page after Google sign-in, or in the local web console. They enter it once. After that, the iPhone app opens the project with the same Google account. It has no place to enter a code.
 
 | In an agent chat | Owner | Member (`admin` or `user`) |
 | --- | --- | --- |
-| Read the chat live, with each author's name | Yes | Yes |
+| Read the chat live, with each author's name | Yes | Yes, without [what is put to someone else](#asks-and-approvals-in-a-chat) |
 | Post text | Yes | Yes, under their own name |
 | Read the agents' [message board](factory.md#message-board) | Yes | Yes |
 | Attach files or images, stop, steer, branch, choose the model or effort | Yes | 403 |
-| Approve a protected action | Yes | 403, and the approval isn't shown. A call to the member's own MCP server is theirs to approve |
+| Approve a protected action | Yes | 403. The chat says that a call waits and for which tool, but not what it would do. A call to the member's own MCP server is theirs to approve |
 | Answer a job's [question or step](factory-task-queue.md#asks-to-a-person) | What is put to the owner: every step, and what only the owner decides | Questions about their own jobs. 403 for the rest, which isn't shown. The job still runs on their account after the owner answers |
 | Answer an agent's question | Yes | Only in their own turn, or when it is asked of them |
 | Host settings, machines, remote access, host stats, agent settings and monitors | Yes | 403 |
 | Invite and remove members | Yes | `admin` only |
 
-A chat is shared. Whatever an agent prints there, including output from the owner's tools on the owner's turn, is visible to every member and is part of the chat's later context.
+An agent's chat is shared. Whatever the owner writes there and whatever an agent prints there, including output from the owner's tools on the owner's turn, is visible to every member and is part of the chat's later context. While the project has teammates, the owner reads "Teammates can read this chat." under the message field of each such chat, on the page and on the iPhone.
+
+### Asks and approvals in a chat
+
+An ask or an approval appears in the chat of the agent that waits for it, and everyone reads that chat. What it says is for the person it is put to. The host leaves it out of each event as it sends the event to someone else, live and on replay. It decides from its own records of asks and tasks, not from the event, so this also covers chats from before the rule.
+
+| In the chat | The person it is put to, and the owner | Everybody else |
+| --- | --- | --- |
+| An agent files or withdraws an ask | All of it | That it did, and for which task |
+| An agent reads a task | The task with its history | The task without asks to others and without the owner's messages, as on the Queue |
+| An agent reads its inbox, pending approvals, approval history or the owner's past sessions | All of it | That it did |
+| A call waits for approval, or was put to someone before | The call, its input and its reason | That it was made, that it waits, for which tool, and on whom |
+| A summary of the chat for a new session | All of it, though no app shows it | That there was one |
+
+The owner also reads a question that is put to a member, but only the member can answer it.
+
+Until LM knows whether a call needs someone's decision, only the owner sees the call. That takes moments, or as long as an automatic review does. A call that needs none reaches everybody as it starts.
+
+Two things the host can't take out:
+
+- **An agent's own words.** An agent that filed an ask or read one can repeat it in an answer. The same goes for the short line that Claude Code writes for each of its own steps. The host can't check either.
+- **What someone writes for everyone.** Tasks, notes, results and the message board are for the whole project, also when the owner's Orchestrator writes them. So is a question that an agent asks in the chat itself (`ask_user`).
+
+In the code: [forReader.ts](../packages/cli/src/forReader.ts) has the rule. `tellEvent` in [server.ts](../packages/server/src/server.ts) applies it, and `callDecided` there says when a call goes out. An event that can't be checked is not sent. The tests are in [ownersChat.host.test.ts](../packages/cli/test/ownersChat.host.test.ts).
 
 ### Joining from LM.app
 
 A teammate installs LM.app on their own Mac, chooses **Join a Team…**, pastes the code and signs in with Google in their browser. **Just join** then opens the project in LM.app like any other. **Bring your agents** looks at their past work first ([below](#bringing-agents-along)). The factory stays the owner's: agents, Queue, files and chats are on the owner's Mac, and LM.app starts no host, agents or Queue for the project on the teammate's Mac. The first screen, the project list and the File menu have **Join a Team…**.
 
-**What the owner needs.** Remote access turned on, with a [Google client for LM.app](REMOTE-HOSTING.md#joining-from-lmapp), and the teammate's Google address. **Settings › Teammates › Add teammate** then shows one message to send: where to download LM, what to do, and the code. Without one of these, the dialog shows the plain code for the hosted page and says what is missing.
+**What the owner needs.** Remote access turned on, with a [Google client for LM.app](REMOTE-HOSTING.md#joining-from-lmapp), and the teammate's Google address. **Settings › Teammates › Add teammate** then shows one message to send: where to download LM, what to do, and the code. Without one of these, the dialog says first what is missing and what to do, and that **New sign-in code** then gives the message. The host's plain code (`sau_…`) is still there for what it can do: without the Google client it lets the teammate in on the hosted page, and otherwise it works only on the owner's Mac, behind **Show a code for this Mac**. LM.app on another Mac refuses a plain code and names what the owner has to turn on.
 
 **The code** starts with `lm1_`. It holds the address of the team's page, the project, the one-time code and the address of the person it is for. LM.app shows the address and the person before it opens Google, and a sign-in with another Google account doesn't use the code up. The hosted page takes the same text.
 
@@ -114,19 +137,24 @@ The owner and every member have a chat of their own with the Orchestrator. It is
 | Name | Orchestrator | Orchestrator · Kabir Singh |
 | Agent id | `orchestrator` | `orchestrator-kabir-singh` |
 | Opens first for | The owner | That member |
+| Who reads it | The owner alone | Everyone in the project, the owner included |
 
 - **Names.** The name comes from the member's id, without the email address. Two members with the same name become "Sam" and "Sam 2".
-- **Who can read and write.** As in every agent chat: everyone in the project. The owner writes in a member's chat on the owner's account.
+- **The owner's chat is closed.** Nobody else opens it, not even an admin: not live, not its history, not through the relay. They get 403 `owner_chat` with a sentence that says so, which apps from before the rule show too. It is in none of their lists. Who was in it before doesn't matter, and there is no link to invite someone into it. On the Queue its Orchestrator is only a name. A team whose lead does the work itself instead of ordering it has no Orchestrator chats, and its lead's chat is an agent's chat.
+- **It stays the owner's.** LM marks the chat as the owner's in its ledger. The mark stays when the team's files later name another lead or give this agent a role that does the work itself, and after a reset of the agents. Members then can't give that agent work, because it would run in that chat. At its first start, an LM with the mark also marks earlier chats: those of any agent that leads now, that had members' Orchestrators beside it, or that is called `orchestrator`. In doubt a chat counts as the owner's.
+- **Nothing that a member started runs in the owner's chat.** What would wake the owner's Orchestrator in or after a member's turn goes to that member's own one: orders, messages, results, blocked jobs, problems an agent found, calls that wait for the owner, asks to the owner, a mention on the message board and LM's own questions. LM makes the member's chat first if there is none. Whoever started the turn counts, and not whose job it is about. Work whose starter LM can't tell waits until the owner adopts it. For someone who left the project nothing runs. The news then stays in the inbox of the owner's Orchestrator.
+- **A member's chat is as open as an agent's chat.** Everyone in the project can read it and write in it. The owner writes there on the owner's account.
+- **Asking an agent for the owner's chat.** No tool of another agent reaches it: `recall_session` reads only the agent's own chat, memory is each person's own, and work for a member can't read `~/.loxomi` ([what is closed](#where-a-members-work-happens)). The owner's Orchestrator is told not to repeat it. That is an instruction, and the host can't check an agent's words.
 - **Results.** Results, blockers and the host's notes about work that stands still go to the chat that ordered the job. An agent's message about a job is refused in any other Orchestrator chat, and the refusal names the right one.
 - **Who asked.** A task's card and ticket show "Asked by" with the name of whoever asked, when that is someone other than the reader. Work that an agent started by itself has no such line.
 - **Questions.** A question about a member's job goes to that member, in this chat and on the Queue ([how](factory-task-queue.md#asks-to-a-person)).
-- **What belongs to the owner.** Approvals, problems found by watching agents, proposals, and holding a task for the owner stay with the owner and the owner's Orchestrator. A member's Orchestrator has no tool to approve and none to edit agents' instructions. Nothing said in its chat counts as the owner's approval.
-- **Between the chats.** The Orchestrators message each other as peers with `factory_send`. If they disagree, the owner's decides.
+- **What belongs to the owner.** Approvals, problems found by watching agents on the owner's schedule, proposals, and holding a task for the owner stay with the owner and the owner's Orchestrator. An ask or an approval on a member's job reaches the owner as a card that LM files itself, without a turn. The member's Orchestrator only hears that something waits for the owner, and not what. A member's Orchestrator has no tool to approve and none to edit agents' instructions. Nothing said in its chat counts as the owner's approval.
+- **Between the chats.** The Orchestrators message each other as peers with `factory_send`. In a member's turn the owner's can't be reached, and the refusal points to `factory_ask_owner`. If they disagree, the owner's decides.
 - **Settings.** The model, skills and instructions are those of the owner's Orchestrator. Change them there.
 
 When a member is removed, their chat ends. The owner still sees it in the sidebar as "Ended" and can read it, and nobody can write in it (409 `chat_ended`). Tasks that were open there move to the owner's Orchestrator, which gets one note that lists them. A member who comes back gets a new chat with a new id.
 
-In the code: `orchestratorOf(person)`, `personOf(agent)` and `orchestrators()` in [runtime.ts](../packages/core/src/factory/runtime.ts), and the names in [people.ts](../packages/core/src/factory/people.ts). In `GET /agents`, `you: true` marks the caller's own chat, and `ended: true` a chat that ended (the owner only). The tests are in [orchestratorChats.host.test.ts](../packages/cli/test/orchestratorChats.host.test.ts).
+In the code: `orchestratorOf(person)`, `personOf(agent)` and `orchestrators()` in [runtime.ts](../packages/core/src/factory/runtime.ts), and the names in [people.ts](../packages/core/src/factory/people.ts). In `GET /agents`, `you: true` marks the caller's own chat, and `ended: true` a chat that ended (the owner only). `orderedFrom` in [roles.ts](../packages/cli/src/roles.ts) says where something goes that a member started, and `deliverJob` asks it once more before every turn. The mark is `keepForOwner` and `isOwners` in [ledger.ts](../packages/core/src/ledger.ts). The tests are in [orchestratorChats.host.test.ts](../packages/cli/test/orchestratorChats.host.test.ts), and every way into the owner's chat is in [ownersChatTurns.host.test.ts](../packages/cli/test/ownersChatTurns.host.test.ts).
 
 ### Who works on what
 
@@ -139,7 +167,7 @@ Every agent knows the people in the project and what each has open, so work of d
 - **Whose work it is.** A job belongs to the person who started it, also when agents split or hand it on. A job that names nobody, and the work of someone who left, count as the owner's.
 - **Here or not.** Someone is here while a chat of theirs is open or their page asked the host for something in the last two minutes. The last time is kept in `person_seen` in `team.db`, and goes when the member is removed.
 
-**What others never get.** Email addresses, accounts, usage, logins, the owner's approvals, questions put to someone else, plain sessions and personal memory are in neither of the two. Where an id is an address, everybody else reads the name made from it. The host takes other people's addresses out of every answer and live event it sends a member (`redactFor`). An admin still sees them in Settings, where they manage the members. Live events don't tell a member which account ran a turn or how much of it is used (`eventFor`).
+**What others never get.** The owner's chat with the Orchestrator, email addresses, accounts, usage, logins, the owner's approvals, questions put to someone else, plain sessions and personal memory are in neither of the two. Where an id is an address, everybody else reads the name made from it. The host takes other people's addresses out of every answer and live event it sends a member (`redactFor`). An admin still sees them in Settings, where they manage the members. Live events don't tell a member which account ran a turn or how much of it is used (`eventFor`).
 
 In the code: [teamWork.ts](../packages/core/src/factory/teamWork.ts) writes the block, the view and the rule, `projectWork(now?)` in [runtime.ts](../packages/core/src/factory/runtime.ts) reads them from the Queue, and `people()` and `hooks()` in [teamCredentials.ts](../packages/cli/src/teamCredentials.ts) say who is there. The tests are in [teamWork.host.test.ts](../packages/cli/test/teamWork.host.test.ts), and [teamWork.wire.test.ts](../packages/cli/test/teamWork.wire.test.ts) reads the block as Claude Code and Codex get it.
 
@@ -150,6 +178,19 @@ A member's message runs on that member's own account, or on one that [is shared 
 - `capacity_not_team`: the owner has not set capacity to `team`.
 
 Members connect their own Codex and Claude accounts. When an agent is set to a model of an engine the member has no account for, and nobody shares one, their turn runs on Auto and the agent's setting stays as it was. When the person a chat's turns run for changes, the next turn starts a new native session with a summary of the chat, as any change of account does.
+
+#### Which account a chat's text goes to
+
+The provider of the account that runs a turn receives the chat's text: the new message, what the CLI's session holds, and a summary of the chat when a new session starts. So whoever may start a turn in a chat also decides whose account its text goes to.
+
+| Chat | Its text goes to |
+| --- | --- |
+| The owner's chat with the Orchestrator, and the owner's plain chats | The owner's own accounts only: those on the host and those the owner connected for this Factory |
+| A member's chat with the Orchestrator, and every other agent's chat | The account of whoever starts a turn there, or one shared with the team when theirs has no room |
+
+- **A lock of its own.** The engine leaves out every other account before it builds anything from the owner's chat, a summary included (`ownersAlone` in [auto.ts](../packages/core/src/engines/auto.ts)). It doesn't rely on the rule above for who may start a turn there. A turn there for anyone but the owner fails with `initiator_refused`.
+- **When none of the owner's accounts has room,** the turn fails with the usual sentence about the used-up plan. It doesn't move to an account that a member shares, and says so.
+- **What went out before stays out.** Before this rule, a message or a waiting approval from a member's job could start a turn in the owner's chat on the member's account, with a summary of the chat. LM can't take back what a provider received then. The chat's record shows it: `ext.engine.started` names the account and its `holder`.
 
 On a member's Codex login, and on a shared one, Codex can start only its own helper on the owner's Mac ([memberCodex.ts](../packages/cli/src/memberCodex.ts)). The helper runs the model's tool calls, LM's tools included. The hooks, notify command and local MCP servers that a business, enterprise or edu workspace sets in Codex don't run there. This block, and the one for [Claude Code](#a-members-own-claude), uses the macOS sandbox. On a Linux host there is no such block, and those programs run there.
 
@@ -212,7 +253,7 @@ A member adds a remote MCP server in Settings › MCP servers: a name, an `https
 
 - **Who sees it.** Only that member sees the list in Settings, and only they can remove a server. The owner and admins get 403 or their own list. A call an agent makes in a chat shows there like any other.
 - **When it is mounted.** On turns that member started and agent work delegated from them, opened when the turn starts and closed when it ends. Its tools are named `mcp__<server>__<tool>`. On the member's turn their own server wins over a server of the project with the same name. A coordinator, whose turns for a member only coordinate, can still use them on the member's own message.
-- **Who approves.** On the member's own message a call runs unasked, unless the project's policy says `ask`. Agent work delegated from their turn asks. Both go to the member, in the chat of the agent that waits, and nobody else sees or decides them.
+- **Who approves.** On the member's own message a call runs unasked, unless the project's policy says `ask`. Agent work delegated from their turn asks. Both go to the member, in the chat of the agent that waits, and nobody else decides them. A job that waits for one is under "Needs you" on that member's Queue, with the call and the buttons. For everyone else it says "Waiting for" and their name ([factory-task-queue.md](factory-task-queue.md#a-jobs-tool-call-that-waits-for-approval)).
 - **What it returns** is part of the chat, so every member can read it.
 - **Failure.** A server that doesn't answer in 10 seconds costs only its own tools on that turn. Its row says why, and it is tried again after a minute.
 
@@ -270,7 +311,7 @@ In the code: the study is in [packages/cli/src/bring/](../packages/cli/src/bring
 
 `GET /session/:id` returns `you` (the caller's principal key), `present` (who has the chat open: `{principal, name, role}`) and, for a member, `turns` (`{ok: true}` or `{ok: false, code, message}`). The event socket sends `{type: "presence", present, change: {kind, principal, name}}` when someone's first tab opens or last tab closes, with `kind` `presence.joined` or `presence.left`. Live presence is not stored. The ledger records a member's first visit to a chat, and `presence.left` when they are removed.
 
-`GET /agents` gives a member `name`, `agentId`, `description`, `paused`, `running` and `activity`, `you` on [their own Orchestrator](#an-orchestrator-chat-for-each-person), and `waitingApproval` when calls to their own MCP servers wait for them. It has nothing about models, permissions, the owner's approvals or job titles. Everyone's jobs are on the Queue.
+`GET /agents` gives a member `name`, `agentId`, `description`, `paused`, `running` and `activity`, `you` on [their own Orchestrator](#an-orchestrator-chat-for-each-person), and `waitingApproval` when calls to their own MCP servers wait for them. It has nothing about models, permissions, the owner's approvals or job titles. Everyone's jobs are on the Queue. The owner's Orchestrator isn't in it. In the owner's own answer, `shared: true` marks each chat that teammates can read.
 
 ### Restarts and removal
 
@@ -294,7 +335,7 @@ The rules are tested together on a throwaway host, relay and connector in [teamm
 | Setting | Work the owner started | Work a member started |
 | --- | --- | --- |
 | `personal` (default) | Owner's own accounts | Refused |
-| `team` | Owner's own accounts, then accounts teammates share | The member's own subscriptions, then accounts shared with the team |
+| `team` | Owner's own accounts, then accounts teammates share, except in [the owner's own chats](#which-account-a-chats-text-goes-to) | The member's own subscriptions, then accounts shared with the team |
 | `pooled` | Owner's own accounts | Refused |
 
 The owner's own accounts are the accounts on the host and the Codex accounts the owner connected in Settings for this Factory.
@@ -311,9 +352,8 @@ Selection runs for the initiator, not for the agent. The engine passes it to `Po
 - `This agent work has no verified initiator, so it was not run. …`
 - `<id> is not an active member of this Factory, so work they started was not run.`
 - `Member capacity is off in this Factory, so work <id> started was not run on any account.`
-- `<id> has no connected subscription available, so work they started was not run.`
-- `No subscription of <id> is available for this work (quota or provider). It was not run on another account.`
-- `No account <id> can use is available for this work (quota or provider), so it was not run.` The same, when an account is shared with them.
+
+When none of the initiator's accounts can run the turn, the event has `code: "no_account"` and says in plain words which plan is used up, until when, or that an account has to be connected (`packages/core/src/engines/noAccount.ts`). Only the initiator receives that text and `noAccount` (`whose`, `connect`, `until`, `times`, `why`, `todo`, `waits`). Everyone else, the owner too, receives `This didn't run. Only <name> can see why.` In an agent's chat the work [waits and goes on by itself](factory-task-queue.md#work-that-waits-for-an-account): then `noAccount.waits` is `true`, also for everyone else, who reads `This waits and goes on by itself. Only <name> can see why.` A time comes from the provider and only from the window that is full. If nobody said when that one resets, the text says so.
 
 An agent message steers into a running turn only when both have the same initiator, and the owner can steer an agent turn only when the owner is its initiator. Otherwise the message waits for its own turn.
 
@@ -372,7 +412,7 @@ The More menu of each row in Settings › Accounts has Delete when the row says 
 | Codex account added to Loxomi (`acc_…`) | `DELETE …/accounts/:id` | The entry, its Codex home and its recorded usage |
 | Codex's own login, `codex-local` (`acc_…`) | `DELETE …/accounts/:id` | Nothing of Codex's. Loxomi ignores the login from then on |
 | Environment variable (`env_…`) | `DELETE …/accounts/:id` | Nothing outside Loxomi. Loxomi ignores the variable from then on, wherever it is set |
-| Claude sign-in (`source: "claude-signin"` or `"usage-signin"`) | `DELETE …/usage-signins/:id` | The sign-in Loxomi holds |
+| Claude sign-in (`source: "claude-signin"`) | `DELETE …/usage-signins/:id` | The sign-in Loxomi holds |
 | Member subscription (`ms_…`) | `DELETE …/subscriptions/:id`, from anywhere, or `DELETE …/accounts/:id` on this Mac | Disconnects it and deletes its login |
 
 - An ignored account is an empty file named after it in `~/.loxomi/ignored-accounts`. No token or value is written. To use one again, delete that file. For Codex's own login, `lm accounts add codex codex-local` does the same.

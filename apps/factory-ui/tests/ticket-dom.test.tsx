@@ -2,6 +2,7 @@
 // anything, parts that stay open while the task refreshes, and a reply from the button that names its reader to the
 // agent's answer in the same place. Appearance is out of scope. Synthetic tasks only.
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import type { ComponentProps } from "react";
 
 GlobalRegistrator.register();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -11,6 +12,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { UIProvider } = await import("../app/ui");
 const { default: Detail } = await import("../app/tasks/detail");
+const { PlacesContext } = await import("../app/chat-links");
 
 const settle = (ms = 30) => act(async () => { await new Promise(r => setTimeout(r, ms)); });
 const REFRESH = 5200; // the page reads the task every 5 seconds
@@ -35,10 +37,10 @@ async function test(name:string, check:() => Promise<void>) {
   catch (e) { failures++; console.log("FAIL", name, "\n  ", (e as Error).stack?.split("\n").slice(0, 8).join("\n   ")); }
   finally { await close?.(); close = undefined; }
 }
-async function open(props:object = {}) {
+async function open(props:object = {}, places:ComponentProps<typeof PlacesContext.Provider>["value"] = null) {
   const host = document.body.appendChild(document.createElement("main")), root = createRoot(host);
-  await act(async () => root.render(<UIProvider><Detail project="alpha" factory="f" id={12} known={[]} workers={[]} board={{ canEdit:true }} depth={1} origin={12}
-    owner open={() => {}} back={() => {}} close={() => {}} gone={() => {}} refreshBoard={() => {}} {...props}/></UIProvider>));
+  await act(async () => root.render(<UIProvider><PlacesContext.Provider value={places}><Detail project="alpha" factory="f" id={12} known={[]} workers={[]} board={{ canEdit:true }} depth={1} origin={12}
+    owner open={() => {}} back={() => {}} close={() => {}} gone={() => {}} refreshBoard={() => {}} {...props}/></PlacesContext.Provider></UIProvider>));
   await settle();
   close = async () => { await act(async () => root.unmount()); host.remove(); document.body.innerHTML = ""; };
 }
@@ -60,7 +62,7 @@ await test("an open ticket says what it is, the state, whether to act, why, who 
   assert.match(text(), /Waiting for other workYou don't need to do anythingThe page is built\. It goes up with the faster start\.Heron · /);
   const parts = [...document.querySelectorAll<HTMLButtonElement>("[data-part] button")];
   assert.deepEqual(parts.map(b => [b.textContent, b.getAttribute("aria-expanded")]), [["Full result", "false"], ["Original order", "false"],
-    ["Linked work (1)", "false"], ["Discussion and activity (1)", "false"], ["Details and changes", "false"]]);
+    ["Linked work (1)", "false"], ["Discussion and activity (1)", "false"], ["Details", "false"]]);
   assert.ok(!/ORDER in full|RESULT in full|RAW NOTE|Blocked|worker-1|Cancel task|#12/.test(text()), text());
   assert.equal(document.querySelector(`label[for="${field().id}"]`)!.textContent, "Your reply");
   assert.ok(button("Reply to Heron").disabled, "nothing to send yet");
@@ -79,6 +81,10 @@ await test("what the owner opened stays open, and what they typed stays, while t
   assert.match(text(), /WorkingYou don't need to do anythingThe page is up\./);
   assert.ok(text().includes("ORDER in full") && text().includes("SECOND NOTE") && !text().includes("Cancel task"), text());
   assert.equal(field().value, "Half a sen");
+  // Radix measures an open part once, when it opens. Tied to that height, it cuts off what comes later (task 1574). happy-dom
+  // has no layout, so this reads the classes.
+  const part = document.querySelector('[data-part="discussion"] [data-slot="accordion-content"]')!;
+  for (const box of [part, part.firstElementChild!]) assert.doesNotMatch(box.className, /(^|\s)(max-)?h-/, "grows with its entries");
 });
 
 await test("a reply goes out once, says who has it, and the agent's answer appears in the same place", async () => {
@@ -112,6 +118,21 @@ await test("work that only the owner can move has its button beside the message"
   assert.equal(button("Retry").closest("[data-part]"), null);
   await click(button("Retry"));
   assert.deepEqual(sent.map(({ op, id, revision, status }) => ({ op, id, revision, status })), [{ op:"task-update", id:12, revision:3, status:"queued" }]);
+});
+
+await test("a job that waits for an account says until when in the reader's time, and has a button that leads to Accounts (task 1494)", async () => {
+  const until = Date.parse("2026-12-26T21:54:00Z"), words = "Your Codex plan is used up until HOST TIME. The work goes on by itself then.";
+  task = make({ status:"in_progress", message:message({ text:words, line:"Your Codex plan is used up until HOST TIME.", by:null, connect:"another", times:[{ text:"HOST TIME", at:until }] }) });
+  let opened = 0;
+  const places = { chat:() => undefined, chatOf:() => undefined, nameOf:() => undefined, open:() => {}, accounts:() => { opened++; } };
+  await open({}, places);
+  assert.ok(text().includes("Your Codex plan is used up until " + new Date(until).toLocaleString([], { weekday:"short", month:"short", day:"numeric", hour:"numeric", minute:"2-digit" }) + "."), text());
+  await click(button("Open Settings › Accounts"));
+  assert.equal(opened, 1);
+  await close!();
+  task = make({ status:"queued", message:message({ headline:"Connect an account so that this can go on", by:null, connect:"first" }) });
+  await open({}, places);
+  assert.ok(button("Connect an account"));
 });
 
 console.log(passes + " passed, " + failures + " failed");

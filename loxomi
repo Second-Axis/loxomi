@@ -8,4 +8,6 @@ if [[ -n $found && ${found:A} == ${0:A} ]]; then export LOXOMI_COMMAND=${0:t}
 elif [[ $0 == */* ]]; then export LOXOMI_COMMAND=$0
 fi
 export PATH="$HOME/.bun/bin:$PATH"
-exec bun --no-env-file "${0:A:h}/packages/cli/src/main.ts" "$@"
+main=main.ts
+if [[ ${1-} == (--version|-v) ]]; then main=version.ts; fi
+exec bun --no-env-file "${0:A:h}/packages/cli/src/$main" "$@"

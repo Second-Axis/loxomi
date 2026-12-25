@@ -45,7 +45,7 @@ export type Account = {
   usage?: UsageStatement; lastCheck?: LastCheck; checking?: true; stale?: boolean;
   // #1841, optional: whether the host can read this account's usage on request. Absent on older hosts.
   live?: boolean;
-  // #2137/#2442, usage sign-in rows only (owner only): the Claude account that sign-in reads, each part only when the host
+  // #2137/#2442, Claude sign-in rows only (owner only): the Claude account that sign-in is for, each part only when the host
   // names it. null today; the host fills it later (#2189). Never shown for any other row.
   account?: { email?: string; plan?: string } | null;
   // Task 455, optional. shared: its holder shares it with the team. canShare: for the holder only, whether they can.
@@ -56,21 +56,18 @@ export type Account = {
 export type AccountUse = { person: string; agent: string; at: number };
 // Steps are owner-only host instructions. Only `command` is ever copied.
 export type AddStep = { text: string; command?: string };
-// usageSignin (#2442 r10/r11): this host lets its owner add usage sign-ins. Only its presence counts, never its value.
+// usageSignin (#2442 r10/r11): this host lets its owner sign in with Claude. Only its presence counts, never its value.
 // claudeSignin (task 453): this host lets the viewer, a teammate, sign in with their own Claude. Presence only.
 export type CanAdd = { claude?: { method: "cli"; hint: string; steps?: AddStep[] }; codex?: { method: "device" }; usageSignin?: true; claudeSignin?: true };
 export type Team = {
   status: "ok"; factory: string; viewer: Viewer; capacity: Capacity; revision: number | null;
   members: Member[]; credentials: Credential[]; subscriptions: Subscription[]; models: Model[]; agents: Agent[];
-  // null: the host doesn't report accounts (older lm). [] means it reports none. Never holds usage sign-ins.
+  // null: the host doesn't report accounts (older lm). [] means it reports none.
   accounts: Account[] | null; canAdd: CanAdd;
-  // #2442: the owner's usage sign-ins (source "usage-signin"), kept apart from accounts so they're never agent accounts,
-  // teammates' accounts or job capacity. Absent or [] for everyone else.
-  usageSignins?: Account[];
   // Task 455: engines of the accounts other people share with the viewer now. Absent on older hosts.
   sharedEngines?: string[];
 };
-// #2137/#2442 usage sign-in progress, as the bridge passes it on. url only while waiting and only on an allowed host;
+// #2137/#2442 sign-in progress, as the bridge passes it on. url only while waiting and only on an allowed host;
 // badUrl when the host sent a link that isn't allowed (said as an error, never shown as a link). error only when failed.
 // localUrl (task 33): the same login's page that returns to Claude Code's listener on the host's own loopback, sent
 // only to a request from the host's machine and offered only when this page is served from that machine too.
@@ -113,7 +110,7 @@ export const routes = {
   account: (factory: string, id: string) => base(factory) + "/accounts/" + id,
   accountUses: (factory: string, id: string) => base(factory) + "/accounts/" + id + "/uses",
   accountRefresh: (factory: string, id: string) => base(factory) + "/accounts/" + id + "/refresh",
-  // #2137 usage sign-ins: owner-only and local; never relayed.
+  // Claude sign-ins (task 38), under the name of the usage sign-ins before them (#2137).
   usageSignins: (factory: string) => base(factory) + "/usage-signins",
   usageSignin: (factory: string, id: string) => base(factory) + "/usage-signins/" + id,
   usageSigninCode: (factory: string, id: string) => base(factory) + "/usage-signins/" + id + "/code",
@@ -149,7 +146,7 @@ export function loopbackSigninUrl(v: unknown) {
 // task 33: this page is served from the host's own machine, so a loopback return can reach Claude Code there.
 export const pageOnLoopback = (hostname = globalThis.location?.hostname) => !!hostname && loopback(hostname);
 
-// A name for a usage sign-in, as the host accepts it: 1 to 60 characters after trimming, no control characters.
+// A name for a Claude sign-in, as the host accepts it: 1 to 60 characters after trimming, no control characters.
 export const signinLabel = (v: unknown) => {
   const s = typeof v === "string" ? v.trim() : "";
   return /^[^\u0000-\u001f\u007f]{1,60}$/.test(s) ? s : undefined;
@@ -282,7 +279,7 @@ export function account(v: unknown): Account | undefined {
     ...(usage ? { usage } : {}), ...(lastCheck ? { lastCheck } : {}),
     ...(r.checking === true ? { checking: true as const } : {}), ...(typeof r.stale === "boolean" ? { stale: r.stale } : {}),
     ...(typeof r.live === "boolean" ? { live: r.live } : {}),
-    ...(source === "usage-signin" || source === "claude-signin" ? { account: signedInAs(r.account) } : {}),
+    ...(source === "claude-signin" ? { account: signedInAs(r.account) } : {}),
     ...(r.shared === true ? { shared: true as const } : {}), ...(typeof r.canShare === "boolean" ? { canShare: r.canShare } : {}),
     ...(r.shareRefusal === "keychain" || r.shareRefusal === "organization" ? { shareRefusal: r.shareRefusal } : {}),
   };
@@ -294,7 +291,7 @@ export function accountUses(v: unknown): AccountUse[] {
     return person && agent && at !== null ? [{ person, agent, at }] : [];
   });
 }
-// A usage sign-in's Claude account: an email and a plan name, each only when the host sends a plain one.
+// A Claude sign-in's account: an email and a plan name, each only when the host sends a plain one.
 function signedInAs(v: unknown): Account["account"] {
   if (!v || typeof v !== "object") return null;
   const r = v as Record<string, unknown>;
@@ -305,7 +302,7 @@ function signedInAs(v: unknown): Account["account"] {
 
 const signinStates: UsageSigninState[] = ["waiting", "signed_in", "failed", "cancelled"];
 const signinFailures: UsageSigninFailure[] = ["did_not_start", "login_failed", "not_signed_in", "expired", "invalid_code", "conflict", "duplicate"];
-// One usage sign-in's progress, allowlisted. Runs in the bridge on the host's reply and again in the browser, so it
+// One sign-in's progress, allowlisted. Runs in the bridge on the host's reply and again in the browser, so it
 // also accepts its own output (badUrl). A url outside the sign-in hosts becomes badUrl and is never passed on.
 export function usageSignin(v: unknown): UsageSignin | undefined {
   if (!v || typeof v !== "object") return;
@@ -361,10 +358,9 @@ export function team(v: unknown): Team {
       return provider && id ? [{ provider, id, default: m.default === true, available: m.available === true,
         sources: (Array.isArray(m.sources) ? m.sources : []).flatMap(s => safeId(s) ?? []).slice(0, 50) }] : [];
     }),
-    // #2442: usage sign-ins (#2137, source "usage-signin") never join accounts, so agent groups, Teammates and team jobs
-    // never see them. They're listed apart, for the owner's own group on Accounts.
+    // An older host can still send sign-ins it kept only to read usage (source "usage-signin"). No agent can use one, so
+    // they are never listed.
     accounts: all ? all.filter(a => a.source !== "usage-signin") : null,
-    usageSignins: all ? all.filter(a => a.source === "usage-signin") : [],
     ...(Array.isArray(r.sharedEngines) ? { sharedEngines: r.sharedEngines.flatMap(e => safeId(e) ?? []).slice(0, 10) } : {}),
     canAdd: canAdd(r.canAdd),
     agents: rows(r.agents).flatMap(a => {
@@ -432,7 +428,7 @@ export function credentialState(c: Credential) {
 export const sourceLabel = (s: string) => ({
   "setup-token": "Claude Code setup token", "device-login": "Codex sign-in",
   "codex-login": "Codex CLI login on the host", env: "Environment variable on the host",
-  "claude-code-login": "Claude Code sign-in on this host", "usage-signin": "Claude usage sign-in on this Mac",
+  "claude-code-login": "Claude Code sign-in on this host",
   "claude-signin": "Sign in with Claude, kept on this Mac",
 } as Record<string, string>)[s] ?? "Other source";
 // A sign-in a person made for their own work (Codex or, task 453, Claude), listed with its holder. The holder can turn it
@@ -451,7 +447,7 @@ const reasons: Record<string, string> = {
   missing_secret: "Token missing on the host", signed_out: "Signed out", probe_failed: "Couldn't check this account",
   not_checked: "Not checked yet", duplicate: "Same account as another row", disabled: "Turned off", removed: "Holder removed",
   not_used_by_agents: "Not used by agents", managed_on_host: "Managed on the host", unavailable: "Account unavailable",
-  capacity_not_team: "Team jobs are off in this Factory", usage_only: "Usage only",
+  capacity_not_team: "Team jobs are off in this Factory",
   sign_in_again: "Login ended", refresh_failing: "Can't refresh right now",
   api_keys_not_used: "Not used: Factory jobs run on connected accounts", subscriptions_only: "Factory jobs run on connected accounts only, so API keys can't be added",
 };
@@ -497,7 +493,6 @@ export function deleteText(a: Account): string {
     : a.source === "codex-login" ? "Agents stop using the Codex CLI's login on this Mac. The CLI stays signed in. To use it here again, run lm accounts add codex codex-local."
     : a.source === "claude-signin" && personal(a) ? "LM deletes this Claude login from the owner's Mac. " + (a.mine ? "Your" : "Its holder's") + " messages stop using it."
     : a.source === "claude-signin" ? "LM deletes this Claude sign-in from this Mac. Agents here and on your SSH machines stop using it."
-    : a.source === "usage-signin" ? "LM signs this usage sign-in out on this Mac and deletes it. Its usage stops showing here."
     : a.source === "setup-token" ? "LM deletes this setup token from this Mac, and agents stop using it."
     : "LM deletes this sign-in from this Mac, and " + (a.mine ? "your" : "its holder's") + " jobs stop using it.";
   return what + (a.lastRunnable ? " This is the last account " + (a.mine ? "your" : "their") + " agents can run on, so they stop until another one is connected." : "");
@@ -606,17 +601,8 @@ const failedAs: Record<CheckCode, string> = { signed_out: "found it signed out",
   probe_failed: "failed", permission: "was refused", unsupported: "isn't supported for this account" };
 const failedShort: Record<CheckCode, string> = { signed_out: "signed out", rate_limited: "rate limited",
   probe_failed: "", permission: "refused", unsupported: "not supported for this account" };
-// A usage sign-in (#2442 r27): when its host can't read the usage it says only that, on this Mac (no Agent SDK, an older
-// Claude Code), never that the account is why. Its rows say exactly that, and a failed check's own detail verbatim.
-// Agent account rows keep their wording.
-export const SIGNIN_UNREADABLE = "This Mac can't read usage for this sign-in.";
-const signinFailedAs: Record<CheckCode, string> = { ...failedAs, unsupported: "couldn't read on this Mac" };
-const signinFailedShort: Record<CheckCode, string> = { ...failedShort, unsupported: "couldn't read on this Mac" };
-export const lastCheckText = (c: LastCheck, now = Date.now(), signin = false) => {
-  const short = signin ? signinFailedShort : failedShort;
-  const failed = signin && c.detail ? "Failed: " + c.detail : "Failed" + (c.code && short[c.code] ? " (" + short[c.code] + ")" : "");
-  return (c.ok ? "Succeeded" : failed) + (c.at !== null ? " · " + ago(c.at, now) : "");
-};
+export const lastCheckText = (c: LastCheck, now = Date.now()) =>
+  (c.ok ? "Succeeded" : "Failed" + (c.code && failedShort[c.code] ? " (" + failedShort[c.code] + ")" : "")) + (c.at !== null ? " · " + ago(c.at, now) : "");
 
 export type UsageView = {
   windows: Window[];          // the windows the host reports, in its order
@@ -638,8 +624,7 @@ export function usageView(a: Account, now = Date.now(), opts: { busy?: boolean; 
   const checking = !!opts.busy || (a.checking === true && !stalled);
   const stale = isStale(a), failed = !checking && !stalled && checkFailed(a);
   const code = a.lastCheck?.code, detail = a.lastCheck?.ok === false ? a.lastCheck.detail : undefined;
-  const signin = a.source === "usage-signin";
-  if (a.usage === "unsupported") return { windows: [], empty: signin ? SIGNIN_UNREADABLE : "Usage isn't reported for this account",
+  if (a.usage === "unsupported") return { windows: [], empty: "Usage isn't reported for this account",
     checking: false, stalled: false, stale: false };
   // Only the windows the host reports. Expiry is the host's call; nothing is hidden or computed here.
   const windows = a.windows ?? [];
@@ -648,14 +633,14 @@ export function usageView(a: Account, now = Date.now(), opts: { busy?: boolean; 
   // keeps its one usage state below, so nothing reported still reads as nothing reported.
   const unavailable = a.live === false;
   const view = (more: Partial<UsageView>): UsageView => ({ windows, checking, stalled, stale,
-    ...(unavailable ? { statement: signin ? SIGNIN_UNREADABLE : LIVE_UNAVAILABLE } : {}), ...more });
+    ...(unavailable ? { statement: LIVE_UNAVAILABLE } : {}), ...more });
   if (windows.length) {
     const age = a.checkedAt !== null ? ago(a.checkedAt, now) : "";
     // Fresh: the latest good check is from this visit (lastCheck when the host sends it, else checkedAt).
     const checked = a.lastCheck?.ok ? a.lastCheck.at : a.lastCheck ? null : a.checkedAt;
     const opened = opts.opened ?? null;
     const note = checking ? "Checking…" : stalled ? "Check still running"
-      : failed ? (age ? "Checked " + age + " · " : "") + (detail ?? (age ? "latest check " : "Latest check ") + (signin ? signinFailedAs : failedAs)[code ?? "probe_failed"])
+      : failed ? (age ? "Checked " + age + " · " : "") + (detail ?? (age ? "latest check " : "Latest check ") + failedAs[code ?? "probe_failed"])
       : runObserved(a) ? (age ? "Last run " + age : undefined)
       : unavailable ? (age ? "Last reported " + age : undefined)
       : opened !== null && checked !== null && checked >= opened ? checkedText(checked, now)
@@ -665,8 +650,8 @@ export function usageView(a: Account, now = Date.now(), opts: { busy?: boolean; 
   }
   if (checking) return view({ empty: "Checking…" });
   if (stalled) return view({ empty: "Check still running" });
-  if (failed) return view({ empty: detail ?? (signin && code === "unsupported" ? "Couldn't read usage on this Mac"
-    : "Couldn't check usage" + (code && failedShort[code] ? ": " + failedShort[code] : "")), ...(can ? { action: "retry" as const } : {}) });
+  if (failed) return view({ empty: detail ?? "Couldn't check usage" + (code && failedShort[code] ? ": " + failedShort[code] : ""),
+    ...(can ? { action: "retry" as const } : {}) });
   // live:false and no reason from the host (r11): "Usage not reported", with the last report's age when there is one,
   // and no Check now, since the host can't read it on request. A host reason (unsupported, a failed check) is said above.
   if (unavailable) return view({ empty: "Usage not reported",

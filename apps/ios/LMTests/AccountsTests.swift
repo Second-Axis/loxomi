@@ -107,7 +107,7 @@ final class AccountsTests: XCTestCase {
           {"id":"u1","provider":"claude","label":"Usage","holder":"user:owner","mine":true,"source":"usage-signin","state":"connected","pool":{"eligible":false,"reason":"usage_only"}},
           {"id":"bad id","provider":"claude","label":"Broken","holder":"user:owner","source":"setup-token","state":"connected"}]}
         """#))
-        guard case .ok(true, let accounts?) = team else { return XCTFail("\(team)") }
+        guard case .ok(true, let accounts?, _) = team else { return XCTFail("\(team)") }
         let groups = AccountGroup.groups(accounts)
         XCTAssertEqual(groups.map(\.title), ["Claude Code", "Codex"])
         XCTAssertEqual(groups.map { $0.accounts.map(\.label) }, [["ci-runner", "Studio Max"], ["codex-local"]])
@@ -118,7 +118,7 @@ final class AccountsTests: XCTestCase {
 
     func testAnOlderHostSendsNoSignInRowsOrNoAccountsAtAll() {
         let older = TeamAnswer(json: json(#"{"status":"ok","canAdd":{"usageSignin":true},"accounts":[{"id":"c1","provider":"codex","label":"codex-local","holder":"user:owner","mine":true,"source":"codex-login","state":"connected"}]}"#))
-        guard case .ok(true, let accounts?) = older else { return XCTFail("\(older)") }
+        guard case .ok(true, let accounts?, _) = older else { return XCTFail("\(older)") }
         let groups = AccountGroup.groups(accounts)
         XCTAssertEqual(groups.map(\.accounts.count), [0, 1])
         XCTAssertEqual(groups[0].emptyText, "No Claude Code accounts yet.")

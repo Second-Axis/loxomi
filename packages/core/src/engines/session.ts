@@ -4,6 +4,8 @@ import type { ImageAttachment } from "../agent/images";
 import type { TurnResult } from "../agent/loop";
 import type { LedgerLike } from "../ledger";
 import type { Principal } from "../types";
+import type { TurnFacts } from "../agent/turnNote";
+import type { NoAccount } from "./noAccount";
 
 export type UserPrincipal = Extract<Principal, { kind: "user" }>;
 
@@ -22,6 +24,31 @@ export class NoModelOutput extends Error {
   readonly code = "no_output" as const;
 }
 
+/** How a CLI ended that left its turn unfinished. by: whether LM ended it. Without an exit code and a signal it had only
+ *  closed its output. errors: its last error output, without credentials or anything from the chat.
+ *  reason "length": the CLI ended only the turn, because its answers reached the maximum length (task 1419). */
+export interface EngineEnd {
+  by: "lm" | "other";
+  reason?: "length";
+  exitCode: number | null;
+  signal: string | null;
+  errors?: string;
+}
+/** Thrown when a CLI ended before its turn was complete, or gave up on it. What the turn did until then stands. The engine loop records
+ *  `how` in the turn (ENGINE_CUT), so the host can go on with the job where it was cut off. */
+export class EngineCut extends Error {
+  constructor(message: string, readonly how: EngineEnd) { super(message); }
+}
+export const ENGINE_CUT = "ext.engine.cut";
+
+const spent = new WeakMap<object, TurnResult["usage"]>();
+/** The same error, with what its turn had used by then. The host records it on turn.completed (tokensOf). */
+export function failedTurn(error: unknown, usage: TurnResult["usage"]) {
+  if (error instanceof Error && (usage.inputTokens || usage.outputTokens)) spent.set(error, usage);
+  return error;
+}
+export const tokensOf = (error: unknown) => (error instanceof Error ? spent.get(error) : undefined);
+
 /** A native CLI action as the CLI sent it. The host compares it and applies its rules to it. It is never stored or shown. */
 export interface NativeExact {
   input: Record<string, unknown>;
@@ -37,16 +64,23 @@ export interface SessionRequest {
     off?: boolean;
     /** This agent checks things and reports. The CLI's own file editing tools stay off. */
     noEdits?: boolean;
-    /** input: what the owner sees. call.exact: the action itself, only to recognize it again.
+    /** input: what the owner sees. call.exact: the action itself, only to recognize it again. Without it, as when the CLI
+     *  did not say in which folder it runs, only an answer to this very call counts.
      *  call.waiting: the answer is false because the owner has not answered yet, with what to tell the agent. */
-    confirm(tool: string, input: unknown, call?: { exact: NativeExact; waiting(note: string): void }): Promise<boolean>;
+    confirm(tool: string, input: unknown, call?: { exact?: NativeExact; waiting(note: string): void }): Promise<boolean>;
     /** step: a few words on what the call does. Never a command, a full path or file content.
      *  command: the short name of a shell command, such as "bun test". Never an argument. */
     trace(callId: string, tool: string, phase: "started" | "completed" | "failed", step?: string, command?: string): void;
+    /** Claude Code's own check stopped this call without asking LM, or the call ran (factory/stoppedCalls.ts).
+     *  action: what the owner sees of it. */
+    checked?(tool: string, exact: NativeExact, result: "stopped" | "ran", action: () => string): void;
     /** #178: an absolute directory a finished CLI tool call worked in (see workdirOf), for the branch the
      *  conversation header shows. Host-side only: never shown to the model. */
     workdir?(dir: string): void;
   };
+  /** The account LM chose for this turn, because it has the most left. only: if that one can't run the turn, no other one
+   *  does. It says nothing about where the agent's other work runs. */
+  account?: { name: string; only?: boolean };
   /** Someone other than the owner started this work, also when the owner has a word on it and it runs on their account.
    *  The engine then starts its CLI apart from the owner's own setup (Attempt.apart). */
   apart?: true;
@@ -59,7 +93,12 @@ export interface SessionRequest {
    *  agent turn means attribution is unknown, and a requester-aware pool must
    *  refuse it rather than fall back to the owner. */
   initiator?: UserPrincipal;
+  /** The same from turn to turn, unless somebody changed them. A change applies at once. */
   instructions: string[];
+  /** What LM says about this turn, in its own line at the start of the input. */
+  facts?: TurnFacts;
+  /** What LM remembers that fits the message. */
+  memories?: string[];
   tools: ToolSpec[];
   deferredTools?: ToolSpec[];
   call: (request: ToolCallReq, signal?: AbortSignal) => Promise<string>;
@@ -83,8 +122,15 @@ export interface SessionEngine {
   sessionModel?(ledger: LedgerLike, sessionId: string, choice?: string): string;
   /** The choices sessionModel accepts on this branch, with real model names, and what Auto runs here. */
   modelOptions?(ledger: LedgerLike, sessionId: string): ModelOptions;
+  /** Why no account could take a turn of this person now, without starting one. Undefined at once when one has room, as far
+   *  as the last answer of their accounts says. Any other obstacle is left for the turn to report. */
+  room?(at: TurnFor): Promise<NoAccount | undefined> | undefined;
+  /** What the answer of room() depends on beside the person: the model this session's next turn for them runs on, and whether the chat is the owner's alone. */
+  roomKey?(at: TurnFor): string;
   run(req: SessionRequest): Promise<TurnResult>;
 }
+/** A turn that has not started: where, and for whom. look: ask the accounts again, whatever they said last. */
+export type TurnFor = { ledger: LedgerLike; sessionId: string; author: Principal; initiator?: UserPrincipal | undefined; look?: boolean };
 
 export type Engine = "claude" | "codex";
 /** One model choice: the value sessionModel takes, the model's real name and the exact ID its engine is given.
@@ -108,6 +154,8 @@ export interface Account {
 export type Limits = {
   used: number;
   resetsAt?: number;
+  /** Nobody said when it resets: resetsAt is only when LM tries this account again. Never shown as a time. */
+  guess?: true;
   /** True when the provider reported this utilization; false when it was inferred from a status. */
   exact?: boolean;
   /** The provider's own name for the window this signal is about (Claude: rateLimitType), when it gave one. */
@@ -121,8 +169,13 @@ export type Limits = {
   /** The provider's own status for this window, only when it sent one of its documented values
    *  (Claude: rate_limit_info.status). Never derived from `used` or `utilization`. */
   status?: "allowed" | "allowed_warning" | "rejected";
+  /** Each plan window, when the provider said how long they are (Codex). */
+  plan?: { used: number; resetsAt?: number; minutes: number }[];
 };
-export type Meter = TurnResult["usage"] & { context: number; window: number };
+export type Tokens = TurnResult["usage"];
+export type Meter = Tokens & { context: number; window: number;
+  /** What LM has counted of this native session in all turns so far, for a CLI whose totals go on over turns. */
+  counted?: Tokens & { session: string } };
 export type Outcome = "end" | "limit" | "context" | "auth" | "resume" | "aborted";
 export interface Attempt {
   /** Present only when the CLI's own tools are on for this turn. */
@@ -152,7 +205,12 @@ export interface Attempt {
    *  not from the user) or "text" (a plain user-role reference). */
   inputChannel?: (channel: "synthetic" | "text") => void;
   instructions: string;
+  /** The session to resume last heard other instructions than these, or LM doesn't know which. For a CLI that keeps those
+   *  its session started with: it must hand over the new ones, or answer "resume" and get a new session. */
+  changed?: true;
   resume?: string;
+  /** Meter.counted of the session to resume, if LM knows it. */
+  counted?: Tokens;
   resumeModel?: string;
   tools: ToolSpec[];
   deferredTools?: ToolSpec[];
@@ -164,6 +222,8 @@ export interface Attempt {
   effort?: string;
   images?: ImageAttachment[];
   model?: (model: string, state: "selected" | "rejected") => void;
+  /** The CLI shortened its conversation, so what LM said in earlier turns may be gone from it. */
+  compacted?: () => void;
   /** The native session this turn runs in, as soon as it is known. A host that is killed can say no more. */
   nativeSession?: (id: string) => void;
   /** What the adapter actually sent for effort. null with a reason when the

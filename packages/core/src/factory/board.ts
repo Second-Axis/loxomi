@@ -29,6 +29,10 @@ export type BoardComment = Common & { parent: number | null; text: string; delet
 export type Feed = { posts: FeedPost[]; topics: { name: string; posts: number }[]; next: string | null };
 export type Thread = { post: ThreadPost; comments: BoardComment[]; next: string | null };
 
+/** Something on the board that waits for one agent. reply: somebody answered it. mention: somebody named it. thread: a thread
+ *  in its area went on. post: a new post that nobody has answered yet. */
+export type BoardWait = { kind: "reply" | "mention" | "thread" | "post"; id: number; post: number; name: string; title: string; line: string; at: number };
+
 type Row = { id: number; thread: number; parent: number | null; agent: string; name: string; title: string | null; text: string;
   topic: string | null; task: number | null; initiator: string | null; created: number; edited: number | null; deleted: number | null };
 type Scored = Row & { score: number; comments: number };
@@ -53,11 +57,14 @@ export function mentions(text: string) {
   return new Set([...text.matchAll(/(?<![\w@/.-])@([a-z][a-z0-9]*(?:-[a-z0-9]+)*)/gi)].map((m) => m[1]!));
 }
 
+/** The tasks a text names, such as #12 or task 12. Agents also write a bare 1074. A shorter bare number is mostly a count. */
+export const tasksIn = (text: string) => [...text.matchAll(/(?:#|\btasks? )(\d{1,9})\b|(?<![\w.,:#/-])(\d{3,9})\b(?![.,:]\d|\s?(?:%|[KMG]B\b|ms\b|tokens?\b|characters?\b))/gi)].map((m) => Number(m[1] ?? m[2]));
+
 /** The message board all agents of a Factory share, in the same factory.db as the task queue. Writing here
  *  stores an item and nothing else. The runtime turns mentions into wakes. */
 export class MessageBoard {
   /** Set by the runtime: what is known about proposals. */
-  proposals?: { about(post: number): Proposal | undefined; stanceOf(comment: number): Stance | undefined;
+  proposals?: { has(post: number): boolean; about(post: number): Proposal | undefined; stanceOf(comment: number): Stance | undefined;
     untold(agent: string): number[]; told(posts: number[], told: boolean): void };
   constructor(
     private readonly db: Database,
@@ -211,6 +218,28 @@ export class MessageBoard {
         return () => { this.db.run("UPDATE board_readers SET read_upto=? WHERE agent=? AND read_upto=?", [from, agent, upto]); untold(); };
       },
     };
+  }
+  /** What waits for this agent since then, oldest first. Whoever wrote in the thread or voted on the item after it has dealt
+   *  with it. `is` says whether a written @word means this agent, `mine` whether a task is its own, and `woken` whether LM
+   *  has woken it for this item already. Proposals ask for themselves (Proposals.asks), and support needs no answer. */
+  waiting(agent: string, since: number, o: { is(word: string): boolean; mine(task: number): boolean; woken(item: number): boolean }): BoardWait[] {
+    const rows = this.db.query<Row & { heading: string; about: number | null; above: string | null; wrote: number; comments: number }, [number, string]>(
+      `SELECT i.*, p.title AS heading, p.task AS about, (SELECT u.agent FROM board_items u WHERE u.id=i.parent) AS above,
+         EXISTS (SELECT 1 FROM board_items m WHERE m.thread=i.thread AND m.agent=?2) AS wrote,
+         (SELECT count(*) FROM board_items c WHERE c.thread=i.id AND c.parent IS NOT NULL AND c.deleted IS NULL AND c.agent<>i.agent) AS comments
+       FROM board_items i JOIN board_items p ON p.id=i.thread
+       WHERE i.created>?1 AND i.agent<>?2 AND i.deleted IS NULL AND p.deleted IS NULL
+         AND NOT EXISTS (SELECT 1 FROM board_items m WHERE m.thread=i.thread AND m.agent=?2 AND m.id>i.id)
+         AND NOT EXISTS (SELECT 1 FROM board_votes v WHERE v.item=i.id AND v.agent=?2)
+       ORDER BY i.id DESC LIMIT 200`).all(since, agent);
+    return rows.flatMap((r): BoardWait[] => {
+      const proposal = !!this.proposals?.has(r.thread), words = (r.title ?? "") + "\n" + r.text;
+      if (proposal && (r.parent === null || this.proposals!.stanceOf(r.id))) return [];
+      const kind = [...mentions(words)].some(o.is) ? "mention" : r.above === agent ? "reply"
+        : !proposal && (r.wrote || r.about !== null && o.mine(r.about) || tasksIn(words).some(o.mine)) ? "thread"
+        : !proposal && r.parent === null && !r.comments ? "post" : undefined;
+      return !kind || o.woken(r.id) ? [] : [{ kind, id: r.id, post: r.thread, name: r.name, title: cut(r.heading, NEWS_TITLE), line: cut(withoutLinks(firstLine(r.text)), NEWS_LINE), at: r.created }];
+    }).reverse();
   }
   /** An agent read these itself, so they are not news to it any more. */
   mark(agent: string, items: number[]) {

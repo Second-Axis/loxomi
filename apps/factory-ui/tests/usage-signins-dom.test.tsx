@@ -16,9 +16,9 @@ const { UIProvider } = await import("../app/ui");
 const { default: Settings } = await import("../app/settings");
 const { team } = await import("../lib/settings");
 const { SIGNIN_POLL_MS } = await import("../app/usage-signin-dialog");
-// The host's contract fixture at 585a4a2 (packages/cli/test/fixtures/usageSignins.json), copied as is.
-const { default: HOST } = await import("./fixtures/usage-signins-585a4a2.json");
-const NEEDS_UPDATE = HOST.errors.sdkMissing as { status: number; json: { error: string; code: string } };
+// What a host says when it can't sign in: one from before task 1297, and one with an older Claude Code.
+const NEEDS_UPDATE = { status: 409, json: { error: "Usage sign-ins need an update on this Mac.", code: "unsupported" } };
+const NOT_WAITING = { error: "This sign-in is not waiting for a code.", code: "conflict" };
 const NEEDS_VERSION = { status: 409, json: { error: "This needs Claude Code 2.1.330 or later on this host.", code: "unsupported" } };
 
 async function test(name: string, check: () => Promise<void>) {
@@ -73,7 +73,7 @@ const tabTo = (v: "visible" | "hidden") => act(async () => { visibility = v; doc
 type Raw = Record<string, unknown>;
 const MIN = 60_000, HOUR = 60 * MIN;
 const ISO = (ms: number) => new Date(ms).toISOString();
-const ID = "us_00000000000000b1", ID2 = "us_00000000000000b2";
+const ID = "cl_00000000000000b1";
 const CODE = "syntheticPaste#9Zq-Code";
 const LINK = "https://claude.ai/oauth/authorize?code=true&state=synthetic-state";
 const NOW = Date.now();
@@ -87,14 +87,10 @@ const bodies: string[] = [];
 const opens = () => teamReads.filter(k => k === "open").length;
 const signinOps = (op?: string) => ops.filter(o => String(o.op).startsWith("usage-signin-") && (!op || o.op === op));
 const signin = (state: string, extra: Raw = {}): Raw => ({ id: ID, label: "Personal Max", state, ...(state === "waiting" ? { url: LINK } : {}), ...extra });
-const HELD = "signin-00000000000000c1";
+const HELD = "signin-00000000000000c1", OLDER = "signin-00000000000000c0";
 const heldRow = (id: string, label: string, extra: Raw = {}): Raw => ({ id, provider: "claude", label, holder: "user:owner", mine: true,
   source: "claude-signin", account: { email: "person@example.test", plan: null }, state: "connected", pool: { eligible: true },
   canDisconnect: false, canRefresh: false, usage: "not_reported", windows: null, checkedAt: null, ...extra });
-const usageRow = (id: string, label: string, extra: Raw = {}): Raw => ({ id, provider: "claude", label, holder: "user:owner", mine: true,
-  source: "usage-signin", kind: "usage_signin", account: null, state: "connected", pool: { eligible: false, reason: "usage_only" },
-  canDisconnect: false, canRefresh: true, live: true, usage: "reported", checkedAt: ISO(NOW - 3 * MIN), lastCheck: { at: ISO(NOW - 3 * MIN), ok: true },
-  windows: [{ name: "plan", kind: "five_hour", usedPercent: 20, windowMinutes: 300, resetsAt: NOW + 2 * HOUR }], ...extra });
 function reset() {
   viewer = { principal: "user:owner", role: "owner" }; canAdd = { usageSignin: { method: "signin" } }; rows = [];
   handlers = {
@@ -167,7 +163,6 @@ const field = (label: string) => {
   assert.ok(l, "field " + label);
   return document.getElementById(l.htmlFor) as HTMLInputElement;
 };
-const group = () => document.querySelector<HTMLElement>("[data-usage-signins]");
 // Task 38: the one Sign in with Claude, in the Claude Code accounts card. It replaced the usage card's Add.
 const addButton = () => button(document, "Sign in with Claude");
 const claudeCard = () => document.querySelector<HTMLElement>('section[aria-labelledby="accounts-claude"]');
@@ -186,15 +181,13 @@ try {
       const page = await mount();
       assert.equal(!!addButton(), shown, JSON.stringify(given));
       if (shown) assert.ok(claudeCard()!.contains(addButton()!), "in the Claude Code accounts card");
-      none(group(), "no usage sign-ins: no usage card, whatever the capability");
       none(button(document, "Add usage sign-in"), "one sign-in flow only");
       await page.unmount();
     }
-    reset(); viewer = { principal: "user:mira", role: "user" }; rows = [usageRow(ID, "Personal Max")];
+    reset(); viewer = { principal: "user:mira", role: "user" }; rows = [];
     const page = await mount();
     assert.ok(page.host.textContent!.length > 0, "the member's Accounts rendered");
-    none(group()); none(addButton());
-    none(row(ID), "no usage sign-in row for a member");
+    none(addButton());
     await tick(); await teamPoll();
     assert.equal(signinOps().length, 0, "a member's page sends no usage sign-in op");
     await page.unmount();
@@ -442,10 +435,10 @@ try {
     await page.unmount();
   });
 
-  // Task 38: Sign in with Claude makes an agent account, listed with the Claude Code accounts, not a usage sign-in.
+  // Task 38: Sign in with Claude makes an agent account, listed with the Claude Code accounts.
   await test("signed in: the dialog closes, the new row shows with the Claude Code accounts with focus, and no usage read starts", async () => {
     reset();
-    rows = [usageRow(ID2, "Older One")];
+    rows = [heldRow(OLDER, "Older One")];
     const page = await mount();
     assert.equal(opens(), 1, "the entry open");
     await openAndStart();
@@ -456,7 +449,6 @@ try {
     none(dialog(), "closed");
     const li = row(HELD)!;
     assert.ok(li && claudeCard()!.contains(li), "the new row, in the Claude Code accounts card");
-    none(group()!.querySelector('[aria-labelledby="account-' + HELD + '"]'), "not in the usage sign-ins card");
     same(document.activeElement, li, "focus on the new row");
     assert.match(words(li), /Personal Max.*person@example\.test/);
     assert.doesNotMatch(words(li), /Usage only/);
@@ -527,7 +519,6 @@ try {
       pool: { eligible: true }, canDisconnect: false, canRefresh: false, live: false, usage: "not_reported", windows: null, checkedAt: null, ...DEL },
     heldRow(HELD, "Work", DEL),
     heldRow(ENDED, "Personal", { state: "unavailable", reason: "sign_in_again", pool: { eligible: false, reason: "sign_in_again" }, ...DEL }),
-    usageRow(ID, "Personal Max", DEL),
     { id: CODEX, provider: "codex", label: "kabir-plus", holder: "user:owner", mine: true, source: "device-login", state: "connected",
       pool: { eligible: true }, canDisconnect: true, canRefresh: true, live: true, usage: "reported", checkedAt: ISO(NOW - 3 * MIN),
       windows: [{ name: "primary", usedPercent: 12, windowMinutes: 300, resetsAt: NOW + 2 * HOUR }], ...DEL },
@@ -556,7 +547,6 @@ try {
       [SETUP, "claude-work", [], /deletes this setup token from this Mac, and agents stop using it/, "account-remove", "accounts-claude"],
       [HELD, "Work", ["Sign in again…"], /deletes this Claude sign-in from this Mac\. Agents here and on your SSH machines stop using it/, "usage-signin-remove", "accounts-claude"],
       [ENDED, "Personal", ["Sign in again…"], /deletes this Claude sign-in from this Mac/, "usage-signin-remove", "accounts-claude"],
-      [ID, "Personal Max", [], /signs this usage sign-in out on this Mac and deletes it/, "usage-signin-remove", "accounts-usage-signins"],
       [CODEX, "kabir-plus", [], /deletes this sign-in from this Mac, and your jobs stop using it/, "account-remove", "accounts-codex"],
       [CLI, "codex-local", [], /The CLI stays signed in\..*lm accounts add codex codex-local/, "account-remove", "accounts-codex"],
       [FILE_VAR, "ANTHROPIC_API_KEY", [], /ignore the ANTHROPIC_API_KEY variable in every project on this Mac\. LM can't unset it.*from \.env in this project/, "account-remove", "accounts-unused"],
@@ -591,7 +581,7 @@ try {
       assert.deepEqual([removals().length, sentOp, sentId, confirm], [sent + 1, op, id, id], label);
       none(more(label), label + ": the row is gone");
       assert.ok(page.host.textContent!.includes("Deleted " + label + "."), label + ": the notice says so");
-      // The usage sign-ins and the unused section go with their last row: focus is then on the first group.
+      // The unused section goes with its last row: focus is then on the first group.
       same(document.activeElement, document.getElementById(heading) ?? document.getElementById("accounts-claude"), label + ": focus on its group");
     }
     // Claude Code's own sign-in still isn't listed (task 171).
@@ -618,7 +608,7 @@ try {
     handlers["usage-signin-remove"] = () => [502, { error: "Couldn't sign out.", code: "sign_out_failed" }];
     const page = await mount();
     await showUnused();
-    for (const [label, why] of [["claude-work", /nothing was deleted/], ["Personal Max", /Couldn't sign out/], ["OPENAI_API_KEY", /nothing was deleted/]] as const) {
+    for (const [label, why] of [["claude-work", /nothing was deleted/], ["Work", /Couldn't sign out/], ["OPENAI_API_KEY", /nothing was deleted/]] as const) {
       await click((await menu(label)).item("Delete…")!);
       await click(button(confirmation()!, "Delete")!);
       await settle();
@@ -633,7 +623,7 @@ try {
     reset(); rows = everyRow().map(({ canDelete: _, ...r }) => r);
     const page = await mount();
     await showUnused();
-    for (const label of ["claude-work", "Personal Max", "kabir-plus", "codex-local", "OPENAI_API_KEY"]) {
+    for (const label of ["claude-work", "kabir-plus", "codex-local", "OPENAI_API_KEY"]) {
       assert.deepEqual((await menu(label)).names, ["Details"], label);
       await closeMenu();
     }
@@ -722,26 +712,7 @@ try {
     assert.deepEqual((await menu("Personal Max")).names, ["Details", "Delete…"]);
     await page.unmount();
   });
-  // ---- #2442 r27: a host that can't run usage sign-ins (585a4a2: no Agent SDK, or an older Claude Code). ----
-
-  await test("no Agent SDK: canAdd absent and an inert row; the card stays with no Add, Refresh or figures, and More offers Details only", async () => {
-    reset();
-    canAdd = {};
-    // As 585a4a2 sends a row it can't read: live false, canRefresh false, usage unsupported, no windows; the earlier check kept.
-    rows = [usageRow(ID, "Personal Max", { live: false, canRefresh: false, usage: "unsupported", windows: null, checkedAt: null })];
-    const page = await mount();
-    assert.ok(group(), "the card renders");
-    none(addButton(), "no Add");
-    none(button(row(ID)!, "Check usage for Personal Max"), "no Refresh");
-    none(row(ID)!.querySelector('[role="meter"]'), "no meter");
-    assert.doesNotMatch(words(row(ID)), /\d+ ?%/, "no figures");
-    assert.match(words(row(ID)), /This Mac can't read usage for this sign-in\./);
-    assert.equal(opens(), 1, "the entry's one open");
-    assert.deepEqual((await menu("Personal Max")).names, ["Details"], "Details only: the host didn't mark it");
-    await closeMenu();
-    assert.equal(signinOps().length, 0, "nothing was sent");
-    await page.unmount();
-  });
+  // ---- #2442 r27: a host that can't sign in (an older LM, or an older Claude Code). ----
 
   await test("start answers 409 unsupported: the host's sentence as is, no Start, Close focused, and Add stays hidden after (both sentences)", async () => {
     for (const reply of [NEEDS_UPDATE, NEEDS_VERSION]) {
@@ -792,7 +763,7 @@ try {
   await test("a code answered 409 conflict (not waiting): no Still waiting, one immediate progress read, then the host's state", async () => {
     // The host ended it: the dialog shows how.
     reset();
-    handlers["usage-signin-code"] = () => [409, HOST.errors.notWaiting.json];
+    handlers["usage-signin-code"] = () => [409, NOT_WAITING];
     handlers["usage-signin-status"] = () => [200, signin("failed", { error: "login_failed" })];
     let page = await mount();
     await openAndStart();
@@ -806,7 +777,7 @@ try {
     await page.unmount();
     // The host finished it meanwhile: signed in, the dialog closes as usual.
     reset();
-    handlers["usage-signin-code"] = () => [409, HOST.errors.notWaiting.json];
+    handlers["usage-signin-code"] = () => [409, NOT_WAITING];
     handlers["usage-signin-status"] = () => { rows = [heldRow(HELD, "Personal Max")]; return [200, signin("signed_in", { account: HELD })]; };
     page = await mount();
     await openAndStart();
@@ -818,13 +789,13 @@ try {
     await page.unmount();
     // Still waiting by the host's account: its sentence stays, with nothing added to it.
     reset();
-    handlers["usage-signin-code"] = () => [409, HOST.errors.notWaiting.json];
+    handlers["usage-signin-code"] = () => [409, NOT_WAITING];
     page = await mount();
     await openAndStart();
     await type(field("Paste code"), CODE);
     await submit(field("Paste code").form!);
     await settle();
-    assert.equal(words(dialog()!.querySelector('[role="alert"]')), HOST.errors.notWaiting.json.error);
+    assert.equal(words(dialog()!.querySelector('[role="alert"]')), NOT_WAITING.error);
     assert.equal(intervals.size, 1, "and the wait goes on");
     await page.unmount();
   });

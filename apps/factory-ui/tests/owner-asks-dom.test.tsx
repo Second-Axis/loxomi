@@ -124,7 +124,7 @@ await test("the task detail has the same question on top, its reply field answer
   assert.match(text(), /Waiting for youBackend Lead needs your approvalThe code is clean\..*Make the repository publicAnyone can read the code and its historyCan't be undoneApproveDeny/);
   assert.equal(button("Approve: Make the repository public").closest("[data-part]"), null, "the buttons are never inside a collapsed part");
   assert.match(text(), /This answers the question above, in your own words\./);
-  await click(button("Details and changes"));
+  await click(button("Details"));
   assert.ok(!/Clear owner flag|Write an answer/.test(text()));
   await type(document.querySelector<HTMLTextAreaElement>("[data-reply]")!, "go ahead");
   await click(button("Reply to Backend Lead"));
@@ -134,7 +134,7 @@ await test("the task detail has the same question on top, its reply field answer
     text: "This goes on when Backend Lead has acted on your reply.", by: null, reply: { text: "go ahead", at, to: lead, state: "sent" } } };
   await mount(<Detail {...props}/>);
   assert.match(text(), /You · .*go aheadSent to Backend Lead\./);
-  await click(button("Details and changes"));
+  await click(button("Details"));
   assert.match(text(), /Clear owner flag/);
   assert.ok(!text().includes("needs your approval"));
 });

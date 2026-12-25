@@ -44,13 +44,17 @@ final class OwnerFlowUITests: LMUITestCase {
     }
 
     func testOwnerAnswersAnAgentsQuestionThroughTheRelay() throws {
+        try connectThroughTheRelay()
+        try answerAQuestion()
+    }
+
+    private func connectThroughTheRelay() throws {
         guard let page = env["LM_RELAY_PAGE"], let token = env["LM_RELAY_TOKEN"] else {
             throw XCTSkip("Set TEST_RUNNER_LM_RELAY_PAGE and TEST_RUNNER_LM_RELAY_TOKEN to a local relay (TestSupport/local-relay.ts).")
         }
         app.launchArguments += ["-LMRemotePage", page, "-LMRemoteIDToken", token, "-LMName", "Away from home"]
         app.launch()
         tap(any("project-" + (env["LM_RELAY_PROJECT"] ?? "Atlas")))
-        try answerAQuestion()
     }
 
     private func answerAQuestion() throws {
@@ -63,20 +67,21 @@ final class OwnerFlowUITests: LMUITestCase {
         XCTAssert(containing("Anyone can read the code").exists && containing("Can't be undone").exists, "with what it changes")
         settle()
         shot("40-ask-in-chat")
-        if !isPad { back() }
+        if !columns { back() }
         tap(any("queueRow"))
         XCTAssert(approve.waitForExistence(timeout: 20), "the same question is on its Queue card")
         let task = String(approve.identifier.dropFirst("ask-Approve-".count))
         settle()
         shot("41-ask-on-card")
         tap(any("task-" + task))
-        XCTAssert(wait(any("taskState"), label: "Waiting for you", timeout: 15), "and in its task")
+        XCTAssert(wait(taskState, label: "Waiting for you", timeout: 15), "and in its task")
         XCTAssert(approve.waitForExistence(timeout: 5))
         settle()
         shot("42-ask-in-task")
         tap(approve)
-        XCTAssert(wait(any("taskState"), label: "Done", timeout: 40), "the agent went on with the answer, and the open task says so by itself")
+        XCTAssert(wait(taskState, label: "Done", timeout: 40), "the agent went on with the answer, and the open task says so by itself")
         XCTAssertFalse(approve.exists, "the question is answered")
+        XCTAssert(reach(any("part-result")))
         tap(any("part-result"))
         XCTAssert(reach(containing("The repository is public. You approved it")), "the full result is one tap away")
         settle()
@@ -88,11 +93,21 @@ final class OwnerFlowUITests: LMUITestCase {
     func testOwnerAnswersAJobsToolCallOnItsCard() throws {
         try connectDirectly()
         tap(any("project-" + (env["LM_HOST_PROJECT"] ?? "Atlas")))
+        try answerToolCalls()
+    }
+
+    /// The same away from home, which is where the owner has only the phone.
+    func testOwnerAnswersAJobsToolCallThroughTheRelay() throws {
+        try connectThroughTheRelay()
+        try answerToolCalls()
+    }
+
+    private func answerToolCalls() throws {
         for (answer, result) in [("Approve", "The docs site is live on staging"), ("Deny", "Publishing was denied")] {
             tap(any("orchestratorRow"))
             type(composerField(), "Please publish the docs")
             tap(app.buttons["composerButton"])
-            if !isPad { back() }
+            if !columns { back() }
             tap(any("queueRow"))
             let approve = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'ask-Approve-'")).firstMatch
             XCTAssert(approve.waitForExistence(timeout: 30), "the waiting call is on its Queue card")
@@ -104,7 +119,7 @@ final class OwnerFlowUITests: LMUITestCase {
             shot("44-approval-on-card-" + answer)
             if answer == "Approve" {
                 tap(any("task-" + task))
-                XCTAssert(wait(any("taskState"), label: "Waiting for you", timeout: 15), "and in its task")
+                XCTAssert(wait(taskState, label: "Waiting for you", timeout: 15), "and in its task")
                 XCTAssert(app.staticTexts["Frontend Lead needs your approval"].exists)
                 XCTAssertFalse(containing("This answers the question above").exists, "words are a message, not an answer")
                 XCTAssert(press.waitForExistence(timeout: 5))
@@ -117,15 +132,28 @@ final class OwnerFlowUITests: LMUITestCase {
                 tap(app.buttons["History"])
                 tap(any("task-" + task))
             }
-            XCTAssert(wait(any("taskState"), label: "Done", timeout: 40), "the agent went on with the answer")
+            XCTAssert(wait(taskState, label: "Done", timeout: 40), "the agent went on with the answer")
             if !containing(result).exists { tap(any("part-result")) }
             XCTAssert(reach(containing(result)), "and says what became of the call")
             scrollToTop()
             settle()
             shot("46-after-" + answer)
             back()
-            if !isPad { back() }
+            if !columns { back() }
         }
+    }
+
+    /// The Queue says from when to when the Mac slept, in the desktop's words. The host runs with --slept.
+    func testTheQueueSaysWhenTheMacSlept() throws {
+        guard env["LM_SLEPT"] != nil else { throw XCTSkip("Set TEST_RUNNER_LM_SLEPT to 1 with a test host started with --slept.") }
+        try openProject()
+        tap(any("queueRow"))
+        let lines = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The Mac was asleep from '"))
+        XCTAssert(lines.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(lines.count, 2)
+        for line in lines.allElementsBoundByIndex { XCTAssert(line.label.hasSuffix(". Agents were paused in that time."), line.label) }
+        settle()
+        shot("59-mac-asleep")
     }
 
     /// Each kind of task says what it is, whether the owner has to do something and who gets the reply (task 714). The
@@ -151,10 +179,11 @@ final class OwnerFlowUITests: LMUITestCase {
             ("LM opens faster", "Working", nothing, "Backend Lead"),
             ("Show prices on the website", "Waiting for other work", nothing, "Frontend Lead"),
         ].enumerated() { try look(title, state, headline, to, "5\(i + 1)") }
-        scrollToTop()
+        scrollToTop(until: app.buttons["History"])
         tap(app.buttons["History"])
         try look("Settings survive an update", "Done", nothing, "Frontend Lead", "56")
         try look("A second design for the start page", "Cancelled", nothing, "Frontend Lead", "57")
+        scrollToTop(until: app.buttons["Active"])
         tap(app.buttons["Active"])
 
         // The reply.
@@ -212,7 +241,7 @@ final class OwnerFlowUITests: LMUITestCase {
         let card = containing(title)
         XCTAssert(reach(card), title)
         tap(card)
-        XCTAssert(wait(any("taskState"), label: state, timeout: 15), "\(title): \(any("taskState").label)")
+        XCTAssert(wait(taskState, label: state, timeout: 15), "\(title): \(taskState.label)")
         XCTAssert(app.staticTexts[headline].exists, "\(title) says: \(headline)")
         XCTAssert(wait(any("replyButton"), label: "Reply to " + to, timeout: 5), "\(title): \(any("replyButton").label)")
         for part in ["order", "discussion", "details"] { XCTAssert(reach(any("part-" + part)), "\(title) has \(part)") }
@@ -223,7 +252,9 @@ final class OwnerFlowUITests: LMUITestCase {
         if !isPad { back() }
     }
 
-    private func scrollToTop() { for _ in 0..<4 { scroll(down: false) } }
+    private func scrollToTop(until first: XCUIElement? = nil) {
+        for i in 0..<20 where first.map({ !($0.exists && $0.isHittable) }) ?? (i < 4) { scroll(down: false) }
+    }
 
     func testOwnerOperatesAProject() throws {
         try connectDirectly()
@@ -303,21 +334,24 @@ final class OwnerFlowUITests: LMUITestCase {
         try operate(project)
     }
 
-    /// A teammate's message shows under their name, on the other side from the owner's own. The host is the hold mode of
-    /// packages/cli/test/teammates-run.ts, whose orchestrator chat has a message from LM_TEAMMATE.
+    /// A teammate's message in an agent's chat shows under their name, on the other side from the owner's own. The host runs
+    /// with --teammates, and TEST_RUNNER_LM_TEAMMATE has written TEST_RUNNER_LM_TEAMMATE_TEXT to the backend lead.
     func testTeammatesMessageShowsTheirName() throws {
-        guard let url = env["LM_HOST_URL"], let token = env["LM_HOST_TOKEN"], let teammate = env["LM_TEAMMATE"] else {
-            throw XCTSkip("Set TEST_RUNNER_LM_HOST_URL, TEST_RUNNER_LM_HOST_TOKEN and TEST_RUNNER_LM_TEAMMATE.")
+        guard let teammate = env["LM_TEAMMATE"], let text = env["LM_TEAMMATE_TEXT"] else {
+            throw XCTSkip("Set TEST_RUNNER_LM_TEAMMATE and TEST_RUNNER_LM_TEAMMATE_TEXT.")
         }
-        app.launchArguments += ["-LMDirectURL", url, "-LMDirectToken", token, "-LMName", "Throwaway"]
-        app.launch()
-        tap(any("project-Throwaway"))
-        tap(any("orchestratorRow"))
-        XCTAssert(containing(teammate + ": ").waitForExistence(timeout: 20), "the message carries its author")
-        let composer = composerField()
-        type(composer, "Hello from the owner")
+        try openProject()
+        let lead = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Backend Lead'")).firstMatch
+        XCTAssert(reach(lead, inList: true))
+        lead.tap()
+        XCTAssert(title("Backend Lead"))
+        let theirs = containing(teammate + ": " + text)
+        XCTAssert(theirs.waitForExistence(timeout: 20), "the message carries its author")
+        type(composerField(), "Hello from the owner")
         tap(app.buttons["Send"].firstMatch)
-        XCTAssert(containing("You: Hello from the owner").waitForExistence(timeout: 15), "the owner's own message is still theirs")
+        let mine = containing("You: Hello from the owner")
+        XCTAssert(mine.waitForExistence(timeout: 15), "the owner's own message is still theirs")
+        XCTAssertLessThan(theirs.frame.minX, mine.frame.minX, "on the other side")
         settle()
         shot("30-teammate-message")
     }
@@ -368,7 +402,7 @@ final class OwnerFlowUITests: LMUITestCase {
         type(composer, "Please publish the docs")
         tap(button)
         XCTAssert(containing("asked frontend-lead").waitForExistence(timeout: 20))
-        if !isPad { back() }
+        if !columns { back() }
         let approvals = any("approvalsRow")
         XCTAssert(approvals.waitForExistence(timeout: 30), "the project shows an approval waiting")
         shot("08-needs-you")
@@ -382,7 +416,7 @@ final class OwnerFlowUITests: LMUITestCase {
         shot("10-approved")
 
         // The Queue and one task. It has the desktop app's name everywhere.
-        if !isPad { back() }
+        if !columns { back() }
         XCTAssertFalse(app.staticTexts["Board"].exists, "the Queue is never called Board")
         tap(any("queueRow"))
         XCTAssert(app.navigationBars["Queue"].waitForExistence(timeout: 10), "the screen is titled Queue")

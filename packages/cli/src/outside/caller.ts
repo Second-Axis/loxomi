@@ -2,8 +2,9 @@
 // (task 884). An agent's shell could find a connection's key in a client's settings. So a call to /mcp from a process
 // below an LM host is refused, whatever key it has.
 //
-// What stays open: a process that an agent started, that then left its parents and cleared its environment, looks like
-// any other program of this user. It is the same limit that the owner's key has (task 504).
+// What stays open: a process that an agent started and that then left its parents looks like any other program of this user
+// if it cleared its environment, and without that if it is one of macOS's own, such as curl, because macOS hides theirs. It
+// is the same limit that the owner's key has (task 504). A shell in LM's sandbox can't use it: the host's port is closed there.
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { AGENT_MARK, ancestry, LM } from "../underAgent";
 

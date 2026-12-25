@@ -310,7 +310,7 @@ export function loadDeveloperPolicy(
       localAws && permissions.network === "development" && !!who &&
       (!!authorizedTask(who) || (factoryWork(who) && ownerContinuation?.(who) === true));
     const boundary = localSandbox(permissions.shell === "workspace-write" ? "workspace-write" : "read-only",
-      restrictions(root), { owner: ownerId, restrictions, git, worktreeState, awsProfile, closedPorts: () => lmPorts() }, permissions.network);
+      restrictions(root), { owner: ownerId, restrictions, git, worktreeState, awsProfile, closedPorts: () => lmPorts(join(home, ".loxomi")) }, permissions.network);
     const workspaces = new WorkspaceManager("lazy", async () => new LocalWorkspace(
       root, "local", boundary, (path, requester) => {
         const listing = externalListing(root, requester, path);
@@ -325,7 +325,7 @@ export function loadDeveloperPolicy(
       return operation && !autonomousGit && !operation.refused ? { ...operation, confirm: true } : operation;
     };
     const sharedBox = (network: SandboxNetwork) => localSandbox(boundary!.mode, restrictions(root), {
-      owner: ownerId, restrictions, shared: true, worktreeState: () => autonomousGit, closedPorts: () => lmPorts(),
+      owner: ownerId, restrictions, shared: true, worktreeState: () => autonomousGit, closedPorts: () => lmPorts(join(home, ".loxomi")),
       git: command => {
         const operation = sharedCommand(command);
         return operation?.repo && (!operation.confirm || asked.delete(command)) ? { remote: true, repo: operation.repo } : undefined;

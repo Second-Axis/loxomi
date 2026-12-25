@@ -70,8 +70,8 @@ export class Ledger {
   /** Listeners added after construction — how a running chat session hands
    *  its stream to a server that starts up later (`/serve`). */
   private listeners = new Set<(evt: LedgerEvent) => void>();
-  /** Streams running a machine turn: every event they append is internal. */
-  private internalTurns = new Set<string>();
+  /** Streams running a machine turn: every event they append is internal. shown: the turn told its person something. */
+  private internalTurns = new Map<string, { shown: boolean }>();
 
   constructor(path: string = ":memory:", opts: LedgerOpts = {}) {
     // Different workspace hosts open this file and append to it concurrently. Wait for
@@ -84,6 +84,9 @@ export class Ledger {
           active_leaf TEXT
         );
         CREATE TABLE IF NOT EXISTS archived_sessions (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS owner_sessions (
           session_id TEXT PRIMARY KEY REFERENCES sessions(id)
         );
         CREATE TABLE IF NOT EXISTS events (
@@ -150,19 +153,25 @@ export class Ledger {
   /**
    * Host-only. While a stream runs a turn whose input was internal, every
    * event appended to that stream is internal too, except approvals and
-   * questions, which a person must act on. A human input joining the turn
-   * ends the scope: what follows is visible again.
+   * questions, which a person must act on, and what the host appends as
+   * `shown`. A human input joining the turn ends the scope: what follows is
+   * visible again.
    */
   internalTurn(sessionId: string, streamId: string | undefined, on: boolean): void {
     const key = sessionId + "\0" + (streamId ?? "");
-    if (on) this.internalTurns.add(key);
+    if (on) this.internalTurns.set(key, { shown: false });
     else this.internalTurns.delete(key);
+  }
+  /** Whether what this stream appends now stays out of its chat. */
+  isInternalTurn(sessionId: string, streamId?: string): boolean {
+    return this.internalTurns.has(sessionId + "\0" + (streamId ?? ""));
   }
 
   append(
     sessionId: string,
     evt: NewEvent,
-    opts: { advanceLeaf?: boolean; streamId?: string } = {},
+    /** shown: host-only. The person whose chat this is sees the event, also in a machine turn. */
+    opts: { advanceLeaf?: boolean; streamId?: string; shown?: boolean } = {},
   ): LedgerEvent {
     if (!evt.author || !evt.author.kind || !evt.author.id) {
       throw new Error("ledger: every event requires an author principal");
@@ -187,9 +196,12 @@ export class Ledger {
 
     let internal = evt.internal === true;
     const scope = sessionId + "\0" + (opts.streamId ?? "");
-    if (this.internalTurns.has(scope) && !internal) {
+    const machine = this.internalTurns.get(scope);
+    if (machine && !internal) {
       if (evt.kind === "message.user") this.internalTurns.delete(scope);
-      else if (!HUMAN_ACTIONABLE.has(evt.kind)) internal = true;
+      else if (opts.shown) machine.shown = true;
+      // An app that shows a message of a turn waits for the end of that turn.
+      else if (!HUMAN_ACTIONABLE.has(evt.kind) && !(machine.shown && evt.kind === "turn.completed")) internal = true;
     }
     const event: LedgerEvent = {
       id: this.ids.next(),
@@ -327,6 +339,21 @@ export class Ledger {
   /** Whether this session was retired by archiveSessions (#1607 cleanup). */
   isArchived(sessionId: string): boolean {
     return !!this.db.query<{ n: number }, [string]>("SELECT 1 AS n FROM archived_sessions WHERE session_id = ?").get(sessionId);
+  }
+
+  /** Mark a chat as the host owner's alone. There is no way back: what was said there stays theirs, whichever agent
+   *  has the chat later. The mark is with the events, so it survives a reset of the agents too. */
+  keepForOwner(sessionId: string): void {
+    this.db.query("INSERT OR IGNORE INTO owner_sessions(session_id) SELECT id FROM sessions WHERE id = ?").run(sessionId);
+  }
+  isOwners(sessionId: string): boolean {
+    return !!this.db.query<{ n: number }, [string]>("SELECT 1 AS n FROM owner_sessions WHERE session_id = ?").get(sessionId);
+  }
+  /** Every session in which this agent has spoken, archived ones too. It reads the whole ledger. */
+  sessionsOfAgent(id: string): string[] {
+    return this.db.query<{ session_id: string }, [string]>(
+      "SELECT DISTINCT session_id FROM events WHERE kind = 'message.agent' AND json_extract(author, '$.kind') = 'agent' AND json_extract(author, '$.id') = ?")
+      .all(id).map((r) => r.session_id);
   }
 
   /** Active sessions, newest first — the resume picker's source. */

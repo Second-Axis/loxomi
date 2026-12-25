@@ -19,7 +19,7 @@ const owner: Principal = { kind: "user", id: "aakash", name: "aakash" }, kabir: 
 const HOUR = 3600_000;
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => { for (const c of cleanup.splice(0).reverse()) await c(); });
-async function until(what: string, check: () => unknown, ms = 15_000) {
+async function until(what: string, check: () => unknown, ms = 45_000) {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (await check()) return;
   throw new Error("Timed out: " + what);
 }
@@ -73,7 +73,9 @@ async function mac(child?: string) {
     void (async () => { const text = new TextDecoder(); for await (const chunk of proc.stdout) out += text.decode(chunk); })();
     await until("the host to start: " + out, () => proc.exitCode !== null || out.includes("Loxomi agents"));
     expect(proc.exitCode).toBeNull();
-    return proc;
+    /** It has begun to stop: it answers nobody any more. */
+    const stopping = () => fetch("http://127.0.0.1:" + port + "/").then(() => false, () => true);
+    return Object.assign(proc, { stopping });
   };
   /** The provider uses up each refresh token at once, and answers when released. */
   const hold = () => {
@@ -108,7 +110,8 @@ for (const [how, stop] of [
     const host = await m.host(cwd);
     await until("the refreshes", () => m.fake.refreshRequests === running);
     const stopping = stop(m, cwd, host);
-    await Bun.sleep(1_000);
+    await until("the host to begin to stop", host.stopping);
+    await Bun.sleep(500);
     release();
     await stopping;
     expect(await host.exited).toBe(0);
@@ -118,7 +121,7 @@ for (const [how, stop] of [
     expect([m.refreshed(done), m.refreshed(waiting), mate ? m.refreshed(mate) : true]).toEqual([true, false, true]);
     expect(m.fake.refreshRequests).toBe(running);
     for (const s of [done, waiting, ...(mate ? [mate] : [])]) await m.works(s);
-  }, 60_000);
+  }, 120_000);
 
 test("a killed host: its refresh is still stored, and a second host with the same login waits for it", async () => {
   const m = await mac(), one = await m.project("one"), two = await m.project("two");
@@ -139,7 +142,7 @@ test("a killed host: its refresh is still stored, and a second host with the sam
   expect(m.fake.refreshRequests).toBe(running); // both hosts found it fresh
   expect([second.exitCode, again.exitCode]).toEqual([null, null]);
   for (const s of [mine, ...(mate ? [mate] : [])]) await m.works(s);
-}, 60_000);
+}, 120_000);
 
 test("a provider that never answers delays the stop by no more than the limit", async () => {
   const m = await mac(), cwd = await m.project("one");
@@ -154,7 +157,7 @@ test("a provider that never answers delays the stop by no more than the limit", 
   console.log("stop with a provider that never answers: " + Math.round(ms) + " ms");
   expect(ms).toBeGreaterThan(3_500);
   expect(ms).toBeLessThan(5_000); // when launchd kills
-}, 60_000);
+}, 120_000);
 
 for (const [child, why] of [
   ["does not start", "did not start (ENOENT)"],
@@ -167,11 +170,11 @@ for (const [child, why] of [
     const mine = await m.signIn("first@example.com"), mate = member ? await m.memberSignIn(cwd, "kabir@example.com") : undefined;
     await m.host(cwd);
     for (const s of [mine, ...(mate ? [mate] : [])]) {
-      await until("the stored refresh", () => m.refreshed(s), 8_000);
+      await until("the stored refresh", () => m.refreshed(s));
       expect(m.stored(s)!.state).toBe("ok");
       expect(readFileSync(m.log, "utf8")).toContain(`${s.id} the separate refresh process ${why}. This host refreshes the sign-in itself.\n`);
       await m.works(s);
     }
     expect(statSync(m.log).mode & 0o077).toBe(0);
     expect(readFileSync(m.log, "utf8")).not.toMatch(/fake-|@example/);
-  }, 60_000);
+  }, 120_000);

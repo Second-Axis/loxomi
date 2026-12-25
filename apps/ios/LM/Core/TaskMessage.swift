@@ -54,6 +54,12 @@ struct TaskMessage: Hashable, Sendable {
     var text: String
     /// The first sentence, for a card.
     var line: String
+    private static let otherWork = "Waiting for other work", ownerWaits = "Waiting for the owner"
+    /// The person it waits for, when that isn't the reader: "the owner" or a teammate's name.
+    var waitsForPerson: String? {
+        guard state == .waiting, label != Self.otherWork else { return nil }
+        return label.hasPrefix("Waiting for ") ? String(label.dropFirst("Waiting for ".count)) : label
+    }
     var about: String?
     var progress: String?
     /// Nil: the host wrote it.
@@ -67,7 +73,8 @@ struct TaskMessage: Hashable, Sendable {
         guard let json, let state = json["state"]?.string.flatMap(State.init(rawValue:)), let label = json["label"]?.string,
               let headline = json["headline"]?.string, let text = json["text"]?.string else { return nil }
         func some(_ key: String) -> String? { json[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
-        self.init(state: state, label: label, headline: headline, text: text, at: json["at"]?.string ?? "")
+        // A host from before task 874 gives a teammate "you" for what waits for the owner.
+        self.init(state: state == .you && label == Self.ownerWaits ? .waiting : state, label: label, headline: headline, text: text, at: json["at"]?.string ?? "")
         line = some("line") ?? text
         about = some("about")
         progress = some("progress")
@@ -93,9 +100,9 @@ struct TaskMessage: Hashable, Sendable {
         if needsOwner {
             return owner
                 ? say(.you, "Waiting for you", "This needs you", "This host can't say here what is needed. Look under “Discussion and activity”, or reply to ask.")
-                : say(.you, "Waiting for the owner", "Waiting for the owner", "This goes on when the owner has answered.")
+                : say(.waiting, ownerWaits, ownerWaits, "This goes on when the owner has answered.")
         }
         if status == "in_progress" || status == "in_review" { return say(.working, "Working", nothing, "This is being worked on.") }
-        return say(.waiting, "Waiting for other work", nothing, status == "queued" ? "This has not started yet." : "This is on hold for now.")
+        return say(.waiting, otherWork, nothing, status == "queued" ? "This has not started yet." : "This is on hold for now.")
     }
 }

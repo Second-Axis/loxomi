@@ -1,0 +1,13 @@
+# Commands
+
+| Command | What it does |
+| --- | --- |
+| `lend tools` | All tools, and whether they are here |
+| `lend loans` | What is out, who has it and when it is due |
+| `lend borrow <tool> <member>` | Starts a loan for 14 days |
+| `lend wait <tool> <member>` | Puts a member on the waiting list of a tool |
+| `lend return <loan>` | Takes a tool back, and says who gets it next |
+| `lend remind` | The reminders that go out today |
+| `lend report` | The report for the board, about the last seven days |
+
+With `--json` a command prints data for other programs.

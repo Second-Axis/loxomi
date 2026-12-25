@@ -1,22 +1,23 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { gitLayout, splitCommand, type GitLayout } from "@secondaxis/core";
+import { answerOf, gitLayout, splitCommand, type GitLayout } from "@secondaxis/core";
 import { words, workspacePath } from "./readOnlyShell";
+
+/** Git in this checkout, with its own settings only. code is null if Git took too long. */
+const look = (cwd: string, args: string[]) => answerOf(["git", ...args], { cwd, timeout: 2000,
+  env: { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
 
 type GitCommand = { confirm: boolean; remote: boolean; filters: Set<string> };
 
 // Resolve HEAD in the checkout used by git -C. For an implicit destination
 // only infer the current branch when no push mapping could redirect it.
+// Undefined if Git didn't say: the caller then treats it as main.
 function currentBranch(cwd: string, implicit: boolean) {
-  const read = (args: string[]) => Bun.spawnSync(["git", ...args], {
-    cwd, stdout: "pipe", stdin: "ignore", stderr: "ignore", timeout: 2000,
-    env: { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-  });
   try {
-    if (implicit && read(["config", "--local", "--get-regexp", "^(remote\\..*\\.(push|mirror)|push\\.default|include.*)$"]).exitCode !== 1)
+    if (implicit && look(cwd, ["config", "--local", "--get-regexp", "^(remote\\..*\\.(push|mirror)|push\\.default|include.*)$"]).code !== 1)
       return;
-    const result = read(["symbolic-ref", "--quiet", "HEAD"]);
-    if (result.exitCode === 0) return result.stdout.toString().trim();
+    const { code, out } = look(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+    if (code === 0) return out.trim() || undefined;
   } catch { /* unresolved ref */ }
 }
 
@@ -165,19 +166,16 @@ function checkoutOf(root: string, at: string) {
     if (dir === root || dir === dirname(dir)) return;
   }
 }
-const known = (at: string, ...args: string[]) => {
-  const got = Bun.spawnSync(["git", ...args], { cwd: at, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 2000,
-    env: { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
-  return got.exitCode === 0 ? got.stdout.toString().trim() : undefined;
-};
-const isRemote = (at: string, name: string) => /^[\w-][\w.-]*$/.test(name) && known(at, "config", "--local", "--get", "remote." + name + ".url") !== undefined;
+const isRemote = (at: string, name: string) => /^[\w-][\w.-]*$/.test(name) && look(at, ["config", "--local", "--get", "remote." + name + ".url"]).code === 0;
 
 /** Whether the owner is asked about this push. */
 function asksForPush({ at, args }: GitCall): boolean {
   const [remote = "origin", ...names] = args.filter(arg => !arg.startsWith("-"));
   if (args.some(arg => arg.startsWith("-") && !ORDINARY_PUSH.test(arg))) return true;
-  const initial = known(at, "symbolic-ref", "--quiet", "refs/remotes/" + remote + "/HEAD")?.replace("refs/remotes/" + remote + "/", "");
-  const has = (ref: string) => known(at, "show-ref", "--verify", ref) !== undefined;
+  const head = look(at, ["symbolic-ref", "--quiet", "refs/remotes/" + remote + "/HEAD"]), initial = head.out.trim().replace("refs/remotes/" + remote + "/", "");
+  // 1 is Git's no. Without an answer, any branch could be the default one.
+  if (head.code === 0 ? !initial : head.code !== 1) return true;
+  const has = (ref: string) => [0, null].includes(look(at, ["show-ref", "--verify", ref]).code);
   return (names.length ? names : [currentBranch(at, true) ?? ""]).some(ref => {
     const [from = "", to = from, ...more] = ref.split(":");
     if (!from || !to || more.length || /[+*]/.test(ref)) return true;

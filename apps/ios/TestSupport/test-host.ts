@@ -8,6 +8,10 @@
 // $HOME/.loxomi (servers/<workspace>.json is where the bridge and the connector look the host up).
 // --tickets fills the Queue with one ticket of every kind instead: working, waiting, waiting for the owner, for an
 // approval, done and cancelled, with and without a text for the owner. An agent answers a reply on one after about 4 s.
+// --teammates adds two people, kabir.singh@corp.example.com and riya@corp.example.com, each with an account of their own
+// and work on the Queue, so that every kind of ticket of a project with several people is there. Kabir also has an MCP
+// server of their own, "calendar", which runs here. local-relay.ts --teammates signs them in.
+// --slept: the Mac slept last night and once more today, while jobs were open.
 // It refuses to run with your real home directory. On a throwaway machine (the Docker SSH test
 // machine), set LM_TEST_DISPOSABLE_MACHINE=1 to run it in that machine's own home, where LM's
 // remote helpers find it.
@@ -17,7 +21,14 @@
 //                                approval-gated `confirm` call waits for the owner
 //   contains "open source"      -> assigns "Make the repository public" to backend-lead, which asks
 //                                the owner and finishes the task only on the owner's own Approve
+//   "my calendar"               -> assigns "Read the calendar" to backend-lead. In that one chat a `confirm` call waits for the
+//                                owner, and a call to the teammate's own calendar server waits for that teammate
+//   "Paint the sign-in button"  -> assigns it to backend-lead, which asks whoever wrote this which colour it should have
 //   "approve <ask id>"          -> passes the owner's answer on (resolve_approval)
+//   "a switch for dark mode"    -> assigns it to backend-lead, which sends the orchestrator a note after 3 s and finishes
+//                                after 6 s. About the note the orchestrator says nothing to the owner. About the end it
+//                                tells them in the chat (chat_tell), without a message from them in between
+//   "a switch for sounds"       -> the same, but the orchestrator's turn about the end fails, and the owner sees that
 //   contains "slow"/"long"      -> keeps running for about 90 s (ends early on Stop), and answers
 //                                messages sent while it runs
 //   "Show the table", "Show everything" -> TestSupport/messages/table.md or everything.md, the Markdown both apps
@@ -51,13 +62,13 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  AgentLoop, ANSWER_LABEL, AttachmentStore, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager,
+  AgentLoop, ANSWER_LABEL, AttachmentStore, AutoEngine, CapabilityBroker, CHOICE_LABEL, Ledger, LocalWorkspace, TEAMMATE_ANSWER_LABEL, WorkspaceManager,
   type Adapter, type Attempt, type Pool, type Principal, type ToolDef,
 } from "../../../packages/core/src/index.ts";
 import { HarnessServer } from "../../../packages/server/src/server.ts";
 import { Roles } from "../../../packages/cli/src/roles.ts";
 import { factoryCommand } from "../../../packages/cli/src/factoryInit.ts";
-import { workspaceId } from "../../../packages/cli/src/agentStore.ts";
+import { AgentStore, workspaceId } from "../../../packages/cli/src/agentStore.ts";
 import { TeamStore, teamSettingsApi, type LoginClient, type Probe } from "../../../packages/cli/src/teamCredentials.ts";
 import { Accounts } from "../../../packages/cli/src/accounts.ts";
 import { HostAccountsSource } from "../../../packages/cli/src/hostAccounts.ts";
@@ -82,7 +93,7 @@ if (!process.env.HOME || (realHomes.includes(HOME) && process.env.LM_TEST_DISPOS
 }
 const port = Number(arg("port", "4610"));
 const projectName = arg("project", "Atlas")!;
-const seed = !process.argv.includes("--no-seed"), tickets = process.argv.includes("--tickets");
+const seed = !process.argv.includes("--no-seed"), tickets = process.argv.includes("--tickets"), teammates = process.argv.includes("--teammates");
 
 const owner: Principal = { kind: "user", id: "owner", name: "owner" };
 const root = join(HOME, ".loxomi");
@@ -93,6 +104,17 @@ writeFileSync(join(cwd, "README.md"), "# " + projectName + "\n\nA test project f
 class NoLogin implements LoginClient {
   async start(): Promise<never> { throw new Error("No sign-in on the test host"); }
   async probe(): Promise<never> { throw new Error("No sign-in on the test host"); }
+}
+/** Sign in with ChatGPT, done at once. */
+class AtOnce implements LoginClient {
+  async start(dir: string) {
+    // Each sign-in is an account of its own. LM connects no account twice, so with one for all only the first teammate got it.
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ email: "own-" + crypto.randomUUID().slice(0, 8) + "@example.com" }), { mode: 0o600 });
+    return { verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-EFGH", done: Promise.resolve(true) } as never;
+  }
+  async probe(dir: string) {
+    return { ...JSON.parse(readFileSync(join(dir, "auth.json"), "utf8")), type: "chatgpt", plan: "plus", models: ["gpt-x"], defaultModel: "gpt-x" } as never;
+  }
 }
 const HOUR = 3600_000;
 /** Codex's own login with fixed figures. */
@@ -125,7 +147,14 @@ try {
   if (!/already exists/.test(String((e as Error).message))) throw e;
 }
 const ledger = new Ledger(join(root, "test-host-" + projectName + ".db"));
-const roles = new Roles(ledger, cwd, root, undefined, { parallelWorkers: Number(arg("workers", "4")), unattended: false, ownerIntake: "chat" });
+const slept = process.argv.includes("--slept");
+if (slept) {
+  const store = new AgentStore(root, cwd), ago = (minutes: number) => Date.now() - minutes * 60_000;
+  store.saveSetting("pauses", [{ from: ago(22 * 60), to: ago(14 * 60) }, { from: ago(80), to: ago(25) }]);
+  store.close();
+}
+const roles = new Roles(ledger, cwd, root, undefined, { parallelWorkers: Number(arg("workers", "4")), unattended: false, ownerIntake: "chat",
+  ...(slept ? { lastSleep: async () => undefined } : {}) });
 const scope = roles.teamScope()!;
 // Sign in with Claude against the fake OAuth endpoint. Its authorize page carries Claude's host only so
 // the bridge's link allowlist passes it on; that page is never loaded (see the header).
@@ -166,7 +195,9 @@ Bun.serve({ hostname: "127.0.0.1", port: signinPort, fetch(req) {
 } });
 
 const team = new TeamStore(scope.dir, scope.factory, owner, {
-  keys: memoryKeys(), codex: new NoLogin(),
+  keys: memoryKeys(), codex: teammates ? new AtOnce() : new NoLogin(),
+  // Kabir's calendar server is on this machine, which the real rule refuses.
+  ...(teammates ? { mcp: { allowed: async () => {} } } : {}),
   jobs: (agent, author, text) => roles.memberJob(agent, author, text),
   agents: () => roles.factoryAgents(),
   ...(hostAccounts ? { host: hostAccounts } : {}),
@@ -174,7 +205,8 @@ const team = new TeamStore(scope.dir, scope.factory, owner, {
 });
 /** People who are in the project without an invitation. */
 const mates = new Set<string>();
-roles.allowMembers((a) => team.isMember(a) || mates.has(a.id), () => team.settings().capacity === "team");
+roles.allowMembers((a) => team.isMember(a) || mates.has(a.id), () => team.settings().capacity === "team",
+  ...(teammates ? [(a: Principal) => team.enginesFor(a).length > 0, () => team.joinedMembers()] as const : []));
 const capacity = team.capacity();
 const taskHost = roles.taskHost()!;
 
@@ -184,7 +216,6 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((done) => 
 });
 /** A sample message: Markdown as agents write it. */
 const message = (name: string) => readFileSync(join(import.meta.dir, "messages", name + ".md"), "utf8");
-const isWake = (prompt: string) => /\{"queueWake":/.test(prompt);
 /** The owner's newest words in a chat prompt. The host hands a fresh session the history as
  *  ["user","owner","text"] lines; a resumed session gets the text alone. */
 function said(prompt: string, most = 140) {
@@ -202,6 +233,11 @@ const confirmTool: ToolDef = {
   grounded: false, capability: () => null,
   run: async (input) => "Done: " + String((input as { action?: string }).action ?? "the action"),
 };
+/** The answer to this agent's question: the line that the host put on this turn right after its wake. */
+function choice(prompt: string) {
+  const line = prompt.split("\n").findLast((l) => l.startsWith(CHOICE_LABEL) || l.startsWith(TEAMMATE_ANSWER_LABEL));
+  return line && Object.values(JSON.parse(line.slice(line.indexOf("{"))) as Record<string, { answer: string; words: string }>)[0];
+}
 /** The owner's answer the host put on this turn: the line right after its wake. */
 function ownerAnswer(prompt: string) {
   const lines = prompt.split("\n"), line = lines[lines.map((l) => l.includes('{"queueWake":')).lastIndexOf(true) + 1];
@@ -210,11 +246,25 @@ function ownerAnswer(prompt: string) {
 const PUBLIC = { action: "Make the repository public", changes: "Anyone can read the code and its whole history.", canUndo: false };
 const denied = (out: string) => /^(denied|error)/i.test(out) || /\bdenied\b/i.test(out);
 
+/** What the orchestrator writes for itself in a turn that no person started. The owner never sees it. */
+const REMARK = "Noted for myself.";
+/** News from the Queue. The owner hears how a switch ended that they ordered. */
+async function news(t: Attempt) {
+  const wake = t.prompt.match(/\{"queueWake":\{[^}]*\}\}/g)?.at(-1), { task: id } = wake ? JSON.parse(wake).queueWake as { task?: number } : {};
+  if (!id) return;
+  const { task } = JSON.parse(await t.call({ id: crypto.randomUUID(), tool: "factory_task", input: { task: id } }));
+  const what = /^Add a switch for (.+)$/.exec(task?.title ?? "")?.[1];
+  if (!what || task.status !== "done") return;
+  if (what === "sounds") throw new Error("The model had a fault.");
+  await t.call({ id: crypto.randomUUID(), tool: "chat_tell", input: { text: "The switch for **" + what + "** is in. You find it in Settings › Look." } });
+}
+
 /** The orchestrator only coordinates: an action that needs approval goes to a worker as a task. */
 async function orchestrator(t: Attempt) {
   const text = said(t.prompt);
-  // Only the newest words count: a fresh session gets the history, with earlier wakes in it. A turn with no output is an error.
-  if (isWake(text)) { t.text("Noted."); return; }
+  // The host says whether a wake started this turn. A fresh session also gets the history, with earlier wakes in it. A turn
+  // with no output is an error.
+  if (t.wake) { await news(t); t.text(REMARK); return; }
   debug("orchestrator", JSON.stringify(text));
   const sample = /\bshow (?:the )?(table|everything)\b/i.exec(text)?.[1];
   if (sample) { t.text(message(sample.toLowerCase())); return; }
@@ -283,8 +333,29 @@ async function orchestrator(t: Attempt) {
     t.text(out.startsWith("answered") ? "Passed your answer on. backend-lead continues with it." : out);
     return;
   }
+  const wanted = /a switch for (dark mode|sounds)/i.exec(text)?.[1]!;
+  if (wanted) {
+    t.text("backend-lead builds the switch for " + wanted + ". I tell you here when it's done.");
+    await call("factory_task_create", { title: "Add a switch for " + wanted, text: "Add a switch for " + wanted + " to the settings.",
+      assignee: "backend-lead", request: "switch-" + crypto.randomUUID(), _intent: "Hand the switch to backend-lead" });
+    return;
+  }
+  if (/sign-in button/i.test(text)) {
+    t.text("I've asked backend-lead to paint the sign-in button. It asks you if it needs a decision.");
+    await t.call({ id: crypto.randomUUID(), tool: "factory_task_create", input: {
+      title: "Paint the sign-in button", text: "Paint the sign-in button. Ask for the colour first.",
+      assignee: "backend-lead", request: "paint-" + crypto.randomUUID(), _intent: "Hand the button to backend-lead" } });
+    return;
+  }
+  if (/my calendar/i.test(text)) {
+    t.text("I've asked backend-lead to read your calendar. Reading it is yours to allow, in the chat with backend-lead.");
+    await t.call({ id: crypto.randomUUID(), tool: "factory_task_create", input: {
+      title: "Read the calendar", text: "Read the calendar and put today on the team page.",
+      assignee: "backend-lead", request: "calendar-" + crypto.randomUUID(), _intent: "Hand the calendar to backend-lead" } });
+    return;
+  }
   if (/open source/i.test(text)) {
-    t.text("I've asked backend-lead to make the repository public. That step needs you, so it will ask you first.");
+    t.text("I've asked backend-lead to make the repository public. Only the owner can allow that step, so it asks the owner first.");
     await t.call({ id: crypto.randomUUID(), tool: "factory_task_create", input: {
       title: "Make the repository public", text: "Prepare the repository and make it public. Ask the owner before that step.",
       assignee: "backend-lead", request: "public-" + crypto.randomUUID(), _intent: "Hand the release to backend-lead" } });
@@ -339,7 +410,7 @@ const touched = new Set<number>();
 /** A worker on an assigned task: publishing waits on the owner's approval; anything else just starts. */
 async function worker(name: string, t: Attempt) {
   const call = async (tool: string, input: object) => t.call({ id: crypto.randomUUID(), tool, input });
-  const task = Number(/"task":(\d+)/.exec(t.prompt)?.[1] ?? /queue task (\d+)/i.exec(t.instructions)?.[1] ?? NaN);
+  const task = Number(/"task":(\d+)/.exec(t.prompt)?.[1] ?? NaN);
   debug(name, task, JSON.stringify(t.prompt.slice(-200)));
   const answer = ownerAnswer(t.prompt);
   if (answer) {
@@ -348,12 +419,43 @@ async function worker(name: string, t: Attempt) {
       ...(yes ? { result: "The repository is public. You approved it: “" + answer.words + "”." } : { note: "The owner said: " + answer.words }) });
     return;
   }
+  const chosen = choice(t.prompt);
+  if (chosen) {
+    await call("factory_task_update", { task, status: "done", result: "The sign-in button is painted. You said: “" + chosen.words + "”.", _intent: "Act on the answer" });
+    return;
+  }
   if (!Number.isFinite(task) || touched.has(task)) return;
   touched.add(task);
   const detail = JSON.parse(await call("factory_task", { task }));
   if (detail.task?.status === "blocked") return;
   const request = String(detail.request?.text ?? "") + " " + said(t.prompt);
   const chat = (detail.task?.tags ?? []).includes("conversation");
+  if (/^add a switch for/i.test(request)) {
+    await call("factory_task_update", { task, status: "in_progress", _intent: "Record progress" });
+    await sleep(3000, t.signal);
+    await call("factory_task_message", { task, text: "Half of it is done. No decision is needed.", to: ["orchestrator"], request: "half-" + task, _intent: "Tell the orchestrator" });
+    await sleep(3000, t.signal);
+    await call("factory_task_update", { task, status: "done", result: "The switch is in Settings, Look.", _intent: "Report the result" });
+    return;
+  }
+  if (/ask for the colour/i.test(request)) {
+    await call("factory_task_update", { task, status: "in_progress", note: "The new button is ready. Only its colour is open.", _intent: "Record progress" });
+    await call("factory_ask_owner", { task, question: "Which colour should the sign-in button have?", answers: ["Blue", "Green"], request: "colour-" + task, _intent: "Ask for the colour" });
+    return;
+  }
+  if (/read the calendar/i.test(request)) {
+    await call("factory_task_update", { task, status: "in_progress", note: "Reading the calendar.", _intent: "Record progress" });
+    const [page, today] = await Promise.all([
+      call("confirm", { action: "Change the team page", _intent: "Change the team page" }),
+      call("mcp__calendar__today", { _intent: "Read today's calendar" }).then(async (out) => {
+        await call("factory_task_update", { task, note: "Read the calendar.", ownerText: "On your calendar today: " + out + ".", _intent: "Record progress" });
+        return out;
+      }),
+    ]);
+    const done = denied(page) ? "The team page stays as it was." : "The team page shows it now.";
+    await call("factory_task_update", { task, status: "done", result: "Today: " + today + ". " + done, _intent: "Report the result" });
+    return;
+  }
   if (/make it public/i.test(request)) {
     await call("factory_task_update", { task, status: "in_progress", note: "The repository is ready: no secrets, and the license is in.", _intent: "Record progress" });
     await call("factory_ask_owner", { task, ...PUBLIC, request: "public-" + task, _intent: "Ask the owner" });
@@ -374,7 +476,7 @@ async function worker(name: string, t: Attempt) {
 const attachments = new AttachmentStore(join(root, "attachments"));
 const server = new HarnessServer({
   attachments, ledger, owner, broker: new CapabilityBroker(), agents: roles, ownerTurnsOnly: true, port,
-  identity: team.verifier(),
+  identity: team.verifier(), grants: team.grants(), ...team.hooks(),
   factories: factoryRoutes(teamSettingsApi(team), taskQueueApi(taskHost, queueRole(taskHost, team))),
   // Remote clients' POST /factory (machines and routing to any project), as main.ts wires it.
   factory: (req) => factoryRoute(workspaceId(cwd))(req),
@@ -395,16 +497,19 @@ const server = new HarnessServer({
     });
     return new AgentLoop({
       ledger: l, sessionId, provider: engine, broker, agent: { kind: "agent", id: role?.name ?? "main" },
-      tools: [...(role?.tools ?? []), confirmTool], ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy } : {}),
+      tools: [...(role?.tools ?? []), confirmTool], ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts } : {}),
       workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
       owner, onApprovalNeeded: awaitApproval, policy: { confirm: { "*": "ask" as const } },
-      ...(role.approvals ? { approvals: role.approvals } : {}),
+      initiatorTools: (who, signal) => team.mcps.tools(who, signal, broker),
+      ...(role?.approvals ? { approvals: role.approvals } : {}),
     });
   },
 });
 const { url } = server.start();
 ledger.subscribe((evt) => server.broadcast(evt));
+if (teammates) roles.knowPeople(() => team.people((who) => server.isHere(who)), () => team.everyone());
 roles.bind(server, port, false);
+team.onMemberJoined((p) => roles.memberJoined(p));
 
 const token = server.ownerToken;
 const base = "/factories/" + scope.factory;
@@ -494,6 +599,48 @@ if (seed && !tickets) {
   const settings = await create("Migrate the settings store", "Move user settings from the JSON file to SQLite.");
   await patch(settings, { status: "done", result: "Settings now live in **SQLite**.\nExisting files are imported on first launch.\n\n" +
     "| Check | Result |\n|---|---|\n| Unit tests | 214 passed |\n| Import of a `2.3` file | every setting kept |" });
+}
+if (teammates) {
+  const as = async (token: string | null, method: string, path: string, body?: unknown) => {
+    const res = await fetch(url + path, { method, headers: { ...(token ? { authorization: "Bearer " + token } : {}), "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(method + " " + path + " -> " + res.status + " " + await res.text());
+    return res.json() as Promise<any>;
+  };
+  await http("PATCH", base + "/settings", { capacity: "team" });
+  const calendar = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (req.method !== "POST") return new Response("", { status: 405 });
+    const m = await req.json() as { id?: number; method: string };
+    if (m.id === undefined) return new Response("", { status: 202 });
+    return Response.json({ jsonrpc: "2.0", id: m.id, result: m.method === "initialize" ? { serverInfo: { name: "calendar" } }
+      : m.method === "tools/list" ? { tools: [{ name: "today" }] } : { content: [{ type: "text", text: "Photo shoot at 2 PM" }] } });
+  } });
+  const [kabir, riya] = await Promise.all(["kabir.singh@corp.example.com", "riya@corp.example.com"].map(async (id) => {
+    const { enrollmentToken } = await http("PUT", base + "/members/" + encodeURIComponent(id), { role: "user", reissue: true });
+    const { token } = await as(null, "POST", "/auth", { identityToken: enrollmentToken });
+    // Without an account of their own, a teammate's messages would be posted and never answered.
+    const { login } = await as(token, "POST", base + "/subscriptions/logins", { provider: "codex", label: "own" });
+    for (let i = 0; (await as(token, "GET", base + "/subscriptions/logins/" + login.id)).login.status !== "completed"; i++) {
+      if (i > 200) throw new Error(id + " has no account of their own: " + JSON.stringify(await as(token, "GET", base + "/subscriptions/logins/" + login.id)));
+      await Bun.sleep(50);
+    }
+    if (id.startsWith("kabir")) await as(token, "POST", base + "/mcp", { name: "calendar", url: "http://127.0.0.1:" + calendar.port + "/" });
+    return { kind: "user" as const, id };
+  }));
+  const q = taskHost.queue, agent = (id: string): Principal => ({ kind: "agent", id });
+  const add = (by: Principal, title: string, assignee: string | null, extra: object = {}) => {
+    const { id } = q.create(by, { title, text: title + ".", assignee, source: "api", deliver: false, ...extra }).task;
+    q.stampInitiator(id, { kind: "user", id: by.id }, scope.factory);
+    return id;
+  };
+  // Riya's job asks her. The owner's job has a part that Kabir asked for. Everyone may write on one of Kabir's.
+  const hours = add(riya!, "Show the opening hours", "frontend-lead");
+  q.update(agent("frontend-lead"), hours, { status: "in_progress" });
+  q.ask(agent("frontend-lead"), hours, { question: "Where should the opening hours stand?", answers: ["At the top", "At the bottom"], askedOf: riya!.id });
+  const shop = add(owner, "Open the shop", "frontend-lead");
+  q.update(agent("frontend-lead"), shop, { status: "in_progress" });
+  const photos = add(kabir!, "Take new photos for the shop", "ci-management", { parent: shop });
+  q.update(agent("ci-management"), photos, { status: "in_progress" });
+  q.update(owner, photos, { visibility: "team" }, { owner: true });
 }
 
 const info = { base: url, token, workspace: workspaceId(cwd), factory: scope.factory, project: projectName, cwd,

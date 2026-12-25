@@ -13,6 +13,7 @@ export type MenuActions = {
   reloadProject(): void;
   showDataFolder(): void;
   showLogs(): void;
+  quit(): void;
 };
 
 export function menuTemplate(name: string, recent: { id: string; name: string; path: string }[], a: MenuActions,
@@ -29,7 +30,8 @@ export function menuTemplate(name: string, recent: { id: string; name: string; p
       { role: "hideOthers" },
       { role: "unhide" },
       { type: "separator" },
-      { role: "quit", label: "Quit " + name },
+      // Not the role: main.ts may have something to say first.
+      { label: "Quit " + name, accelerator: "CmdOrCtrl+Q", click: () => a.quit() },
     ] },
     { label: "File", submenu: [
       { label: "New Window", accelerator: "CmdOrCtrl+N", click: () => a.newWindow() },

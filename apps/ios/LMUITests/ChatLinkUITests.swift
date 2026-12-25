@@ -33,7 +33,7 @@ final class ChatLinkUITests: LMUITestCase {
             }
             if let question, let link, link.minY >= question {
                 // Twice in the same place: the chat has stopped scrolling.
-                if link == before { return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: link.midX, dy: link.midY)) }
+                if link == before { return window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: link.midX, dy: link.midY)) }
                 before = link
             }
             Thread.sleep(forTimeInterval: 0.4)
@@ -65,14 +65,14 @@ final class ChatLinkUITests: LMUITestCase {
         XCTAssertEqual((field.value as? String) ?? "", field.placeholderValue ?? "Message", "nothing is filled in")
         settle()
         shot("61-chat")
-        if isPad {
+        if columns {
             XCTAssert(selectedRow(name).waitForExistence(timeout: 5) && selectedRow(name).isHittable, "the list shows it selected, and in view")
         }
-        app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Orchestrator"])).firstMatch.tap()
+        back()
         XCTAssert(title("Orchestrator"), "Back returns to the message")
         XCTAssert(app.links[name].firstMatch.waitForExistence(timeout: 5))
         shot("62-back")
-        if isPad {
+        if columns {
             // The list's row for a chat that a link opened puts a new screen of it in place of the old one.
             try ask("Link " + name, link: name).tap()
             XCTAssert(title(name))
@@ -124,9 +124,9 @@ final class ChatLinkUITests: LMUITestCase {
         XCTAssert(title(name))
         settle()
         shot("67-from-card")
-        app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Queue"])).firstMatch.tap()
+        back()
         XCTAssert(title("Queue"), "Back returns to the Queue")
-        if isPad {
+        if columns {
             tap(button)
             XCTAssert(title(name))
             // The list has scrolled to the chat, so its first rows are further up.

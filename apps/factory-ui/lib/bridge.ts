@@ -18,6 +18,7 @@ import { teamProjects, teamRequest } from "./team/bridge";
 import { invited } from "./team/invited";
 import { join, joinOps } from "./team/join";
 import { study, studyOps } from "./study";
+import type { Waits } from "./pending";
 import { canJoin } from "./team/store";
 
 type Input = Record<string, unknown>;
@@ -83,7 +84,8 @@ function worker(w: Worker): Worker {
     activity: agentActivity(w.activity), queuedMessages: hostCount(w.queuedMessages), queuedNotices: hostCount(w.queuedNotices),
     job: agentJob(w.job), ...agentLabel(w), ...(w.general === true ? { general: true as const } : {}),
     ...(typeof w.jobTitle === "string" && w.jobTitle.trim() ? { jobTitle: w.jobTitle.slice(0, 200), ...(w.jobOpen === true ? { jobOpen: true as const } : {}) } : {}),
-    ...(w.you === true ? { you: true as const } : {}), ...(w.ended === true ? { ended: true as const } : {}) };
+    ...(w.you === true ? { you: true as const } : {}), ...(w.ended === true ? { ended: true as const } : {}),
+    ...(w.shared === true ? { shared: true as const } : {}) };
 }
 // A teammate's agent row (task 317): who the agent is and whether it is working. The host already narrows it;
 // this copies the same few fields, so nothing about settings, permissions, effort, the queue or a job's title can pass through.
@@ -450,6 +452,15 @@ async function signIn(b: Input, base: string, project: string, store: Sessions, 
   return Response.json({ mode: "member", principal: who, key: session.key }, { headers });
 }
 
+/** Task 1494: why a message of the caller's own waits for an account, as the host says it. */
+function waitsFor(value: unknown): { waits?: Waits } {
+  const w = value as Record<string, unknown> | null;
+  if (!w || typeof w !== "object" || typeof w.text !== "string" || typeof w.since !== "string") return {};
+  const times = Array.isArray(w.times) ? w.times.slice(0, 4).filter(t => typeof t?.text === "string" && Number.isFinite(t.at)).map(t => ({ text: t.text as string, at: t.at as number })) : [];
+  return { waits: { text: w.text.slice(0, 2000), since: w.since, ...(w.connect === "first" || w.connect === "another" ? { connect: w.connect } : {}),
+    ...(times.length ? { times } : {}), ...(w.received === true ? { received: true } : {}), ...(w.ready === true ? { ready: true } : {}) } };
+}
+
 // Agent chats for a Factory teammate (task 317), on the teammate's own bearer: the same ops as the owner's, with
 // exactly these fields, plus the agents' message board, read-only, and their own Sign in with Claude (task 453). resolve
 // decides only what waits on them: a call to their own MCP server. Anything else (stop, model, effort, the owner's
@@ -458,7 +469,7 @@ async function signIn(b: Input, base: string, project: string, store: Sessions, 
 export const memberSessionOps: Record<string, string[]> = {
   directory: [], detail: ["session", "stream"], events: ["session", "stream", "after"],
   send: ["session", "stream", "text", "requestKey"], queued: ["session", "stream"],
-  unsend: ["session", "stream", "requestKey"], answer: ["session", "stream", "id", "answer"],
+  unsend: ["session", "stream", "requestKey"], "send-now": ["session", "stream", "requestKey"], answer: ["session", "stream", "id", "answer"],
   resolve: ["session", "stream", "id", "resolution"],
   // Questions about their own jobs (task 874). They take this path, so that the relay needs nothing new for them.
   "task-asks": queueOps["task-asks"]!, "task-answer": queueOps["task-answer"]!,
@@ -515,12 +526,15 @@ async function dispatch(b: Input, host: Host, signal: AbortSignal, connect: Conn
   }
   // Task 702: the owner's settings for this project's agents. Read without a field, changed with one. Owner-only like the above.
   if (b.op === "agent-settings") {
-    requireThat(Object.keys(b).every(key => ["op", "project", "maxAgents", "dreaming"].includes(key)), 400, "Unexpected field.");
-    const { maxAgents, dreaming } = b, change = maxAgents !== undefined || dreaming !== undefined;
+    requireThat(Object.keys(b).every(key => ["op", "project", "maxAgents", "dreaming", "dreamingAll", "keepAwake", "keepAwakeOnBattery"].includes(key)), 400, "Unexpected field.");
+    const { maxAgents, dreaming, dreamingAll, keepAwake, keepAwakeOnBattery } = b,
+      change = [maxAgents, dreaming, dreamingAll, keepAwake, keepAwakeOnBattery].some(v => v !== undefined);
     requireThat(maxAgents === undefined || validMaxAgents(maxAgents), 400, "Enter a whole number from 1 up.");
-    requireThat(dreaming === undefined || typeof dreaming === "boolean", 400, "Dreaming is on or off.");
+    // Null: this project follows the choice for all projects.
+    requireThat((dreaming === undefined || dreaming === null || typeof dreaming === "boolean") && (dreamingAll === undefined || typeof dreamingAll === "boolean"), 400, "Dreaming is on or off.");
+    requireThat([keepAwake, keepAwakeOnBattery].every(v => v === undefined || typeof v === "boolean"), 400, "Keeping the Mac awake is on or off.");
     try {
-      const view = agentSettingsView(await (change ? api("/agents/settings", { maxAgents, dreaming }, "PATCH") : api("/agents/settings")));
+      const view = agentSettingsView(await (change ? api("/agents/settings", { maxAgents, dreaming, dreamingAll, keepAwake, keepAwakeOnBattery }, "PATCH") : api("/agents/settings")));
       requireThat(view, 502, "The host returned unexpected settings.");
       return view satisfies AgentSettingsReply;
     } catch (error) { if (unsupportedRoute(error)) return { status: "unsupported" } satisfies AgentSettingsReply; throw error; }
@@ -630,7 +644,7 @@ async function chatOps(b: Input, host: Host, signal: AbortSignal, connect: Conne
         // #1631: a send the host holds until its images come again, and when it gives up.
         const awaiting = i.state === "awaiting_attachment" ? { state: i.state, ...(typeof i.expiresAt === "string" ? { expiresAt: i.expiresAt } : {}) } : {};
         return [{ requestKey: i.requestKey, text: i.text, ...(images?.length ? { images } : {}), ...(files ? { files } : {}), ...awaiting,
-          ...(i.imagesUnknown === true ? { imagesUnknown: true } : {}),
+          ...(i.imagesUnknown === true ? { imagesUnknown: true } : {}), ...waitsFor(i.waits),
           ...(typeof i.position === "number" ? { position: i.position } : {}),
           ...(typeof i.queuedAt === "string" || typeof i.queuedAt === "number" ? { queuedAt: i.queuedAt } : {}),
           streamId: typeof i.streamId === "string" ? i.streamId : stream }];
@@ -639,6 +653,10 @@ async function chatOps(b: Input, host: Host, signal: AbortSignal, connect: Conne
     case "unsend": {
       requireThat(typeof b.requestKey === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(b.requestKey));
       return api(path + "/queue/" + b.requestKey, undefined, "DELETE");
+    }
+    case "send-now": {
+      requireThat(typeof b.requestKey === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(b.requestKey));
+      return api(path + "/queue/" + b.requestKey + "/send", {});
     }
     case "branch": return api(path + "/branch", { task: field(b.task) });
     case "merge":

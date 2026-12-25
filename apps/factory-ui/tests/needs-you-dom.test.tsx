@@ -50,6 +50,7 @@ let tasks: Raw[] = [];
 let asks: object[] = [];
 let session: object = { mode:"owner" };
 let onAnswer: (b: Record<string, unknown>) => Response = () => Response.json({ error:"Not here." }, { status:404 });
+let onUpdate = onAnswer;
 const calls: Record<string, unknown>[] = [];
 const agents = ["orchestrator", "hosting", "builder"];
 // A teammate has an Orchestrator chat of their own as well.
@@ -74,6 +75,7 @@ globalThis.fetch = (async (_url: string, init: RequestInit) => {
     case "message-board": if ("principal" in session) return Response.json({ status:"ok", items:[], posts:[], next:null }); break;
     case "task-asks": return Response.json({ status:"ok", asks });
     case "task-answer": return onAnswer(b);
+    case "task-update": return onUpdate(b);
   }
   return Response.json({ error:"Not here." }, { status:404 });
 }) as typeof fetch;
@@ -175,6 +177,64 @@ await test("an agent that is gone has no chat button", async () => {
   assert.equal(document.querySelector("[data-task-chat]"), null);
 });
 
+// Task 1574: a card offers the step that its words name.
+const buttons = (id: number) => [...card(id).parentElement!.querySelectorAll<HTMLButtonElement>("button:not([data-task-card])")];
+const named = (id: number, words: string) => buttons(id).find(b => b.textContent!.trim() === words);
+const limit = { ...forYou, headline:"This stopped and needs you", text:"The subscription has reached its limit. Retry this when it has room again.", line:"The subscription has reached its limit.", by:null, act:"retry", replyTo:HOSTING };
+const photos = (over: object = {}) => task(7, { title:"Tidy up the photo folder", revision:4, assignee:"hosting", status:"blocked", message:limit, ...over });
+const openQueue = async (list: Raw[]) => { tasks = list; calls.length = 0; await mount(<Page/>); await click(queueTab(), "Queue item"); };
+const updates = () => calls.filter(c => c.op === "task-update").map(({ id, revision, status, adopt }) => ({ id, revision, ...(status ? { status } : {}), ...(adopt ? { adopt } : {}) }));
+
+await test("a card that says retry has Retry: one press, one change, and the task isn't opened", async () => {
+  await openQueue([photos()]);
+  assert.deepEqual(buttons(7).map(b => b.textContent!.trim()), ["Retry", "Reply", "Open chat"]);
+  assert.equal(named(7, "Retry")!.getAttribute("aria-label"), "Retry: Tidy up the photo folder", "several cards can have one");
+  onUpdate = () => { tasks = [photos({ revision:5, status:"queued", message:working })]; return Response.json({ task:tasks[0] }); };
+  await act(async () => { for (let i = 0; i < 2; i++) named(7, "Retry")!.click(); });
+  await settle(80);
+  assert.deepEqual(updates(), [{ id:7, revision:4, status:"queued" }]);
+  assert.deepEqual([cards(group()), cards(document.querySelector('[aria-labelledby="task-col-working"]'))], [[], [7]]);
+  assert.deepEqual(buttons(7), [], "it asks for nothing any more");
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.ok([...document.querySelectorAll('[role="status"]')].some(e => e.textContent!.includes("Retrying “Tidy up the photo folder”.")), "read out");
+});
+
+await test("a Retry that didn't work says so on the Queue: changed by someone else, or an error", async () => {
+  await openQueue([photos()]);
+  onUpdate = () => Response.json({ conflict:true, message:"", task:null });
+  await click(named(7, "Retry"), "Retry");
+  assert.match(document.querySelector('.taskBoard [role="status"]')!.textContent!, /Someone else changed this task\./);
+  onUpdate = () => Response.json({ error:"The host is busy." }, { status:500 });
+  await click(named(7, "Retry"), "Retry");
+  assert.match(document.querySelector('.taskBoard [role="alert"]')!.textContent!, /The host is busy\./);
+  assert.ok(!named(7, "Retry")!.disabled, "it can be pressed again");
+});
+
+await test("a card's Reply opens the task with the cursor in the reply field; its title opens it without", async () => {
+  await openQueue([photos(), task(376, { title:"Publish the Mac app", needsOwner:true, message:{ ...forYou, text:"Hosting marked this for you but did not say why. Reply to ask." } })]);
+  assert.deepEqual(buttons(376).map(b => b.textContent!.trim()), ["Reply", "Open chat"], "nothing to retry");
+  await click(named(376, "Reply"), "Reply");
+  const field = () => document.querySelector<HTMLTextAreaElement>('[role="dialog"] [data-reply]')!;
+  assert.match(document.querySelector('[role="dialog"]')!.textContent!, /Publish the Mac app/);
+  assert.equal(document.activeElement, field());
+  await click(document.querySelector('[aria-label="Close task"]'), "Close");
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  await click(card(376), "card");
+  assert.ok(field() && document.activeElement !== field());
+});
+
+await test("a card offers only what the reader may do, and no second reply beside an open question", async () => {
+  const none = { canComment:false, canCancel:false, canRetry:false, canEdit:false, canShare:false, canReassign:false, canResolve:false };
+  await openQueue([photos({ caps:none }), task(8, { status:"blocked", needsOwner:true, message:{ ...limit, act:"adopt" } }), task(376, { ownerAsk:question, message:forYou })]);
+  assert.deepEqual(buttons(7).map(b => b.textContent!.trim()), ["Open chat"]);
+  assert.deepEqual(buttons(8).map(b => b.textContent!.trim()), ["Adopt", "Open chat"]);
+  assert.deepEqual(buttons(376).map(b => b.textContent!.trim()), ["Approve", "Deny", "Write an answer", "Open chat"]);
+  onUpdate = () => { tasks = [task(8, { revision:2 })]; return Response.json({ task:tasks[0] }); };
+  await click(named(8, "Adopt"), "Adopt");
+  assert.deepEqual(updates(), [{ id:8, revision:1, adopt:true }]);
+  assert.ok(document.body.textContent!.includes("Adopted “Task 8”. It runs once for you."));
+});
+
 await test("the sidebar counts what needs the owner, before the Queue is opened, and shows no number for none", async () => {
   tasks = [...waiting(), task(9, { needsOwner:true, message:forYou })];
   await mount(<Page/>);
@@ -247,6 +307,38 @@ await test("a teammate answers the question about their job on its card, and in 
       assert.deepEqual(sent.map(c => [c.id, c.ask, c.answer]), [[380, ask.id, "30"]]);
     } finally { asks = []; onAnswer = () => Response.json({ error:"Not here." }, { status:404 }); }
   });
+});
+
+// Task 1366. The shape is the host's own (packages/cli/test/teammateApproval.host.test.ts).
+await test("a call to a teammate's own MCP server: they get it whole with Approve and Deny on the card; the owner reads who it waits for", async () => {
+  const CALL = 'mcp__linear__list_issues\n{"query":"picker"}', words = (state: string, label: string, headline: string, text: string) => ({ state, label, headline, text, line:text, by:null, at });
+  const ask = { id:"01M9QASKTASK00000000000002", task:380, kind:"step", action:CALL, approval:{ tool:"mcp__linear__list_issues" }, changes:"It runs once, exactly as shown.", canUndo:false,
+    answers:["Approve", "Deny"], by:{ kind:"agent", id:"builder" }, worker:"builder", at, state:"open" };
+  await asMember(async () => {
+    tasks = theirs(forOwner).map(t => (t.id === 380 ? { ...t, status:"in_progress", ownerAsk:ask, message:words("you", "Waiting for you", "Builder needs your approval", "It happens only if you approve it.") } : t));
+    onAnswer = b => Response.json({ ask:{ ...ask, state:"answered", answer:b.answer }, task:{ id:380, revision:2 } });
+    try {
+      await mount(<Page/>);
+      assert.equal(queueTab().textContent, "Queue1 task needs you");
+      await click(queueTab(), "Queue item");
+      assert.deepEqual(cards(group()), [380]);
+      const box = card(380).parentElement!;
+      for (const said of ["Builder needs your approval", "waits for your approval to run this once", "mcp__linear__list_issues", '"query":"picker"']) assert.ok(box.textContent!.includes(said), said);
+      assert.ok(!box.textContent!.includes("undone") && ![...box.querySelectorAll("button")].some(b => b.textContent === "Write an answer"));
+      calls.length = 0;
+      await click([...box.querySelectorAll("button")].find(b => b.textContent === "Approve"), "Approve");
+      assert.deepEqual(calls.filter(c => c.op === "task-answer").map(c => [c.id, c.ask, c.answer]), [[380, ask.id, "Approve"]]);
+    } finally { onAnswer = () => Response.json({ error:"Not here." }, { status:404 }); }
+  });
+  await unmount?.(); unmount = undefined;
+  // The owner's Queue.
+  tasks = [task(380, { message:words("waiting", "Waiting for Kabir", nothing, "This goes on when Kabir has approved or denied a call by Builder.") })];
+  await mount(<Page/>);
+  assert.equal(queueTab().textContent, "Queue");
+  await click(queueTab(), "Queue item");
+  assert.deepEqual([cards(group()), cards(document.querySelector('[aria-labelledby="task-col-waiting"]'))], [[], [380]]);
+  assert.ok(card(380).textContent!.includes("Waiting for Kabir"));
+  assert.ok(![...card(380).parentElement!.querySelectorAll("button")].some(b => ["Approve", "Deny"].includes(b.textContent!)));
 });
 
 await test("a teammate with nothing to do has no number and one small line", async () => {

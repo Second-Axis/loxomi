@@ -78,6 +78,8 @@ export function contextProjection(branch: LedgerEvent[], opts: ProjectionOpts = 
     }
   }
 
+  // What a tool wrote into the chat while it ran comes after its result, so that the pair stays adjacent.
+  const open = new Set<string>(), said: ContextMessage[] = [];
   for (let i = cutIndex + 1; i < branch.length; i++) {
     const evt = branch[i]!;
     switch (evt.kind) {
@@ -105,13 +107,14 @@ export function contextProjection(branch: LedgerEvent[], opts: ProjectionOpts = 
         break;
       }
       case "message.agent":
-        out.push({ role: "assistant", text: String(evt.payload) });
+        (open.size ? said : out).push({ role: "assistant", text: String(evt.payload) });
         break;
       case "message.system":
         out.push({ role: "system", text: String(evt.payload) });
         break;
       case "tool.call": {
         const p = evt.payload as { tool: string; input: unknown; callId?: string };
+        if (p.callId) open.add(p.callId);
         out.push({
           role: "assistant",
           text: "",
@@ -126,6 +129,8 @@ export function contextProjection(branch: LedgerEvent[], opts: ProjectionOpts = 
           text: "",
           toolResult: { callId: p.callId ?? "", output: String(p.output ?? "") },
         });
+        open.delete(p.callId ?? "");
+        if (!open.size) out.push(...said.splice(0));
         break;
       }
       case "memory.injected":
@@ -170,6 +175,7 @@ export function contextProjection(branch: LedgerEvent[], opts: ProjectionOpts = 
         break; // drafts, grants etc. are timeline-only
     }
   }
+  out.push(...said);
   return out;
 }
 

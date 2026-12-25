@@ -34,10 +34,11 @@ export function Thumbnails({ items, remove, disabled }:{ items:Item[]; remove:(i
 // attach: this chat's declared attachment capability (#1607). undefined while the chat's detail is
 // still loading; null when the host declared none, so it takes images only and `files` never goes.
 // member: a teammate's composer (task 317). Text only: no attachments, model, effort or steering, which are the owner's.
+// connect: leads to Settings › Accounts, where a message waits because no account has room.
 // agent: an agent's main chat. Interim (#1611 r24): there a file-only send needs text until the host
 // declares attachments.fileOnly, since dcd052a's agent inbox refuses an empty task text.
-export default function Composer({ target, act, busy, disabled, owner, canChat, reason, model, models, auto, stop, running, info, attach, agent, member = false }: {
-  info?:string; member?:boolean;
+export default function Composer({ target, act, busy, disabled, owner, canChat, reason, model, models, auto, stop, running, info, attach, agent, member = false, connect }: {
+  info?:string; member?:boolean; connect?:(() => void) | undefined;
   target:string; act:Act; busy:boolean; disabled:boolean; owner:boolean; canChat:boolean; reason:string;
   model?:string|null; models?:ModelOption[]; auto?:AutoStep[]; stop:()=>void; running:boolean; attach?:AttachmentCapability|null; agent?:boolean;
 }) {
@@ -201,6 +202,7 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
       return ack;
     });
     queue.send = send;
+    queue.now = key => (scopeNow.current === mine ? actNow.current : own)({ op:"send-now", requestKey:key }, { queue:true });
     queue.unsend = key => (scopeNow.current === mine ? actNow.current : own)({ op:"unsend", requestKey:key }, { queue:true });
     void queue.pump();
     const session = act.scope?.session, stream = String(act.scope?.stream ?? "main");
@@ -257,7 +259,8 @@ export default function Composer({ target, act, busy, disabled, owner, canChat, 
     : "This host accepts images only: PNG, JPEG, WebP or GIF, up to " + formatBytes(limits.images.maxBytes) + " each, " + limits.images.max + " at most";
   return <section className="dock" aria-label="Compose message" ref={dock}>
     <PendingList items={pending} target={target} retry={key => queue.retry(key)} resend={key => queue.resend(key)}
-      remove={key => queue.remove(key)} cancel={key => void queue.cancel(key)}/>
+      remove={key => queue.remove(key)} cancel={key => void queue.cancel(key)}
+      sendNow={key => void queue.sendNow(key)} connect={connect}/>
     {over && !member && <div className="dropOverlay" aria-hidden="true"><span><Icon name="dropFiles"/>{canChat && !lock
       ? limits.files ? "Drop files to attach" : "Drop images to attach"
       : limits.files ? "Files can't be attached right now" : "Images can't be attached right now"}</span>

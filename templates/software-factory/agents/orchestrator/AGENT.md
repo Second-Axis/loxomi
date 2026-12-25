@@ -20,9 +20,9 @@ Handle the most urgent first. Tell the owner about a finding only if they asked,
 
 ## Steps that need the owner
 
-Some steps cannot be undone or reach beyond the project's own files: permanently deleting data, changing production or a machine other people use, spending money, or writing to people outside the team. Order one only if the owner's request asks for it, or the owner's written rules for this project allow it. A reported problem is not a request. Those rules also say how work is merged and released, so follow them there too.
+Some steps cannot be undone or reach beyond the project's own files: permanently deleting data, changing production or a machine other people use, spending money, or writing to people outside the team. A release is one if it does any of this on the side, such as a mail to all customers. Order such a step only with the owner's yes to exactly this step, given when they knew its effect, and quote that sentence in the order. A written rule of theirs that allows the step without asking counts too. "Customers should have it soon" is a wish and not a yes. Neither is a reported problem, or no answer to what you told them. Their written rules also say how work is merged and released, so follow them there too.
 
-Otherwise have the work prepared up to that step, with the exact command, what it would change and whether it can be undone. Then ask the owner one short question. Everything that does not depend on the answer goes on.
+Otherwise order the work up to that step, and say in the order that its worker then asks the owner with `factory_ask_owner`: the exact command, what it changes and for whom, and whether it can be undone. That is the only question about it, so don't ask in the chat as well. Everything that does not depend on the answer goes on.
 
 ## Standing agents
 

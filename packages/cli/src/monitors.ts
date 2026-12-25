@@ -318,7 +318,8 @@ function firstWake(s: MonitorSchedule, now: number) {
   return s.kind === "every" ? now + s.everyMs : s.at;
 }
 
-export function wakeText(m: Monitor, notes: { at: number; text: string }[] = []) {
+/** writer: the agent that hears when the instructions of the one that checks no longer fit. */
+export function wakeText(m: Monitor, notes: { at: number; text: string }[] = [], writer?: string) {
   return "Monitor " + m.id + " · " + m.scheduleText + ". Reason: " + m.reason + "\n" +
     (m.slowed ? "Your last " + m.slowed + " wake-ups did nothing, so LM waits longer between them until you do something. " : "") +
     (m.self
@@ -328,7 +329,10 @@ export function wakeText(m: Monitor, notes: { at: number; text: string }[] = [])
         (m.schedule.kind === "once" ? "It does not repeat: set the next one with the monitors tool if you want one."
           : "Use the monitors tool to change, pause or remove it.")
       : "This is your own scheduled wake. Do the check. Report a problem with factory_report if you have that tool, otherwise on the Queue. " +
-        "If nothing is wrong, say so in one line and stop. Use the monitors tool to change, pause or remove this monitor.") +
+        "If nothing is wrong, say so in one line and stop. Use the monitors tool to change, pause or remove this monitor." +
+        // A check closes no job, so nobody else would hear that its instructions are out of date (task 1202).
+        (writer ? "\nBefore you stop: do your instructions still fit what you found? If something in them is out of date or wrong, tell " + writer +
+          ", who looks after them, in one message with factory_send: what it is, and what you saw instead. If they fit, or your last checks say that you told them, say nothing about it." : "")) +
     (notes.length ? "\nHow your last checks ended:\n" + notes.map((n) => "- " + new Date(n.at).toISOString().slice(0, 16) + "Z · " + n.text).join("\n") : "");
 }
 
@@ -339,6 +343,8 @@ export interface MonitorHost {
   open?(worker: string, monitor: string): boolean;
   /** Queues one private job for the monitor's initiator. Null means this delivery key was already queued. */
   push(worker: string, sender: Principal, text: string, delivery: string, initiator: MonitorInitiator | null): number | null;
+  /** Who hears that this worker's instructions no longer fit (FactoryRuntime.writerOf). */
+  writer?(worker: string): string | undefined;
 }
 
 /** One scheduler pass. Each worker's state is read once per pass: monitors
@@ -368,7 +374,7 @@ export function runDue(store: MonitorStore, host: MonitorHost, now: number, room
     if (room <= 0) continue;
     try {
       room--;
-      host.push(m.worker, { kind: "agent", id: "monitor:" + m.worker }, wakeText(m, store.notes(m.id)), "monitor:" + m.id + ":" + m.nextWakeAt, m.initiator);
+      host.push(m.worker, { kind: "agent", id: "monitor:" + m.worker }, wakeText(m, store.notes(m.id), m.self ? undefined : host.writer?.(m.worker)), "monitor:" + m.id + ":" + m.nextWakeAt, m.initiator);
       store.settle(m, { at: now, status: "ok" }, next, m.schedule.kind === "once" ? "completed" : "active");
     } catch (error) {
       // A full inbox is not retried in a loop: the next interval tries again.

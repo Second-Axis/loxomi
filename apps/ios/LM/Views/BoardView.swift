@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The project's Queue: what needs the owner, active work by its state, and History.
+/// The project's Queue: what needs whoever is here, active work by its state, and History.
 struct BoardView: View {
     @Environment(AppModel.self) private var app
     let model: ProjectModel
@@ -51,31 +51,35 @@ struct BoardView: View {
 
     @ViewBuilder private var openColumns: some View {
         let open = model.board?.tasks ?? []
-        let owner = model.board?.canEdit ?? false
         let needs = model.needsYou
-        let columns = BoardModel.columns(open, owner: owner)
-        if owner {
+        let columns = BoardModel.columns(open)
+        if let paused = model.board?.paused, !paused.isEmpty {
             Section {
-                if needs.isEmpty { Text("Nothing needs you.").font(.footnote).foregroundStyle(.secondary) }
-                ForEach(needs) { t in
-                    NavigationLink(value: AppModel.Step.task(t.id)) {
-                        TaskRow(task: t, stalled: BoardModel.stalled(t, open), needs: true)
-                    }
-                    .accessibilityIdentifier("task-\(t.id)")
-                    if let question = model.openAsk(t) { OwnerAskView(ask: question, model: model) { problem = $0 } }
-                    if let agent = waitingAgent(t) {
-                        Button("Open Chat", systemImage: "bubble.left") { app.push(chat: agent.agentId) }
-                            .accessibilityLabel("Open Chat with \(agent.title)")
-                            .accessibilityIdentifier("task-chat-\(t.id)")
-                    }
-                    ForEach(linkedAgents(t)) { agent in
-                        Button(agent.title, systemImage: "bubble.left") { app.push(chat: agent.agentId) }
-                            .accessibilityLabel("Open Chat with \(agent.title)")
-                    }
+                ForEach(paused) { p in
+                    Label(p.text(), systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
                 }
-            } header: {
-                Label(needs.isEmpty ? "Needs you" : "Needs you · \(needs.count)", systemImage: "hand.raised.fill")
             }
+        }
+        Section {
+            if needs.isEmpty { Text("Nothing needs you.").font(.footnote).foregroundStyle(.secondary) }
+            ForEach(needs) { t in
+                NavigationLink(value: AppModel.Step.task(t.id)) {
+                    TaskRow(task: t, stalled: BoardModel.stalled(t, open), needs: true)
+                }
+                .accessibilityIdentifier("task-\(t.id)")
+                if let question = model.openAsk(t) { OwnerAskView(ask: question, model: model) { problem = $0 } }
+                if let agent = waitingAgent(t) {
+                    Button("Open Chat", systemImage: "bubble.left") { app.push(chat: agent.agentId) }
+                        .accessibilityLabel("Open Chat with \(agent.title)")
+                        .accessibilityIdentifier("task-chat-\(t.id)")
+                }
+                ForEach(linkedAgents(t)) { agent in
+                    Button(agent.title, systemImage: "bubble.left") { app.push(chat: agent.agentId) }
+                        .accessibilityLabel("Open Chat with \(agent.title)")
+                }
+            }
+        } header: {
+            Label(needs.isEmpty ? "Needs you" : "Needs you · \(needs.count)", systemImage: "hand.raised.fill")
         }
         ForEach(BoardModel.Column.allCases) { column in
             let tasks = columns[column] ?? []
@@ -83,7 +87,7 @@ struct BoardView: View {
                 if tasks.isEmpty { Text(column.empty).font(.footnote).foregroundStyle(.secondary) }
                 ForEach(tasks) { t in
                     NavigationLink(value: AppModel.Step.task(t.id)) {
-                        TaskRow(task: t, stalled: BoardModel.stalled(t, open, owner: owner), state: t.message.state == .you)
+                        TaskRow(task: t, stalled: BoardModel.stalled(t, open), state: t.message.waitsForPerson != nil)
                     }
                     .accessibilityIdentifier("task-\(t.id)")
                 }
@@ -129,7 +133,7 @@ struct TaskRow: View {
     let task: TaskSummary
     /// Parts of the job that don't move, such as "1 part is stopped".
     var stalled: String?
-    /// In the Needs you group it says whole what the owner has to do and why.
+    /// In the Needs you group it says whole what the reader has to do and why.
     var needs = false
     /// Names the state, where the group it is in doesn't.
     var state = false
@@ -426,8 +430,8 @@ struct TaskDetailView: View {
         }
         LabeledContent("Assignee", value: d.task.assignee.map { names[$0] ?? $0 } ?? "Nobody")
         LabeledContent("Urgency", value: d.task.urgency.label)
-        if let v = d.task.visibility { LabeledContent("Seen by", value: v == "team" ? "Your team" : "Only you") }
-        if let who = d.task.askedBy { LabeledContent("Asked by", value: who) }
+        if let who = d.task.whoCanReply { LabeledContent("Who can reply", value: who) }
+        if let who = d.task.askedBy { LabeledContent("Asked by", value: who.prefix(1).uppercased() + who.dropFirst()) }
         if d.task.selfStarted { LabeledContent("Started by", value: "An agent, by itself") }
         LabeledContent("Number", value: "#\(d.task.id)")
         if let c = ISO8601.parse(d.task.createdAt) {
@@ -524,6 +528,8 @@ struct NoteSheet: View {
     var title = "Reply"
     /// The question these words answer, if any.
     var about: String?
+    /// The whole height. On an iPhone with room for two columns the keyboard would cover the words in half of it.
+    var tall = false
     /// Sends the words: nil when sent, else why not.
     let save: (String) async -> String?
     @State private var problem: String?
@@ -552,7 +558,7 @@ struct NoteSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(tall && !UIDeviceIdiom.isPad ? [.large] : [.medium])
     }
 }
 
@@ -561,6 +567,7 @@ struct NewTaskView: View {
     let model: ProjectModel
     @State private var title = ""
     @State private var request = ""
+    @State private var assignee = ""
     @State private var urgency: Urgency = .normal
     @State private var saving = false
 
@@ -573,6 +580,14 @@ struct NewTaskView: View {
                         .lineLimit(4...12)
                 }
                 Section {
+                    // The host takes a teammate's task only with an agent for it.
+                    if model.member {
+                        Picker("Assign to", selection: $assignee) {
+                            Text("Choose a worker").tag("")
+                            ForEach(model.board?.workers ?? []) { Text($0.name).tag($0.id) }
+                        }
+                        .accessibilityIdentifier("newTaskAssignee")
+                    }
                     Picker("Urgency", selection: $urgency) {
                         ForEach(Urgency.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
@@ -589,11 +604,11 @@ struct NewTaskView: View {
                     Button("Queue Task") {
                         Task {
                             saving = true
-                            if await model.createTask(title: title, request: request, urgency: urgency) { dismiss() }
+                            if await model.createTask(title: title, request: request, assignee: assignee.isEmpty ? nil : assignee, urgency: urgency) { dismiss() }
                             saving = false
                         }
                     }
-                    .disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                    .disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (model.member && assignee.isEmpty) || saving)
                 }
             }
         }

@@ -147,7 +147,7 @@ enum Timeline {
     }
 }
 
-/// The task board (lib/tasks.ts boardCards): what waits for the owner, then active work by the state its cards say.
+/// The task board (lib/tasks.ts boardCards): what waits for whoever reads it, then active work by the state its cards say.
 enum BoardModel {
     enum Column: String, CaseIterable, Identifiable, Sendable {
         case working, waiting
@@ -158,15 +158,20 @@ enum BoardModel {
     }
 
     /// Agents' messages to each other are not work.
-    static func isWork(_ t: TaskSummary) -> Bool { !t.tags.contains("conversation") || t.needsOwner }
-    private static func forOwner(_ t: TaskSummary) -> Bool { t.message.state == .you }
+    static func isWork(_ t: TaskSummary) -> Bool { !t.tags.contains("conversation") || t.needsOwner || needsReader(t) }
+    private static func needsReader(_ t: TaskSummary) -> Bool { t.message.state == .you }
+    private static func otherPerson(_ t: TaskSummary, _ parent: TaskSummary) -> Bool {
+        t.askedBy != parent.askedBy && !t.selfStarted && !parent.selfStarted
+    }
 
-    /// One card per outcome. A sub-task of an open task stays in that task's detail, unless it is blocked or
-    /// waits for the owner: those always have their own card.
+    /// One card per outcome. A sub-task of an open task stays in that task's detail, unless it is blocked, waits for the
+    /// reader or was asked for by another person than that task: those always have their own card.
     private static func cards(_ open: [TaskSummary]) -> [TaskSummary] {
-        let ids = Set(open.map(\.id))
+        let byID = Dictionary(open.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return open.filter { t in
-            t.isOpen && isWork(t) && (t.parent.map { !ids.contains($0) } ?? true || forOwner(t) || t.status == "blocked")
+            guard t.isOpen, isWork(t) else { return false }
+            guard let parent = t.parent.flatMap({ byID[$0] }) else { return true }
+            return needsReader(t) || t.status == "blocked" || otherPerson(t, parent)
         }.sorted { a, b in
             if a.urgency.rank != b.urgency.rank { return a.urgency.rank < b.urgency.rank }
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
@@ -174,32 +179,39 @@ enum BoardModel {
         }
     }
 
-    /// What waits for the owner, shown before the columns. A teammate has none: such a task waits like any other.
-    static func needsYou(_ open: [TaskSummary], owner: Bool = true) -> [TaskSummary] {
-        owner ? cards(open).filter(forOwner) : []
-    }
+    /// What waits for whoever reads it, the owner or a teammate, shown before the columns.
+    static func needsYou(_ open: [TaskSummary]) -> [TaskSummary] { cards(open).filter(needsReader) }
 
-    static func columns(_ open: [TaskSummary], owner: Bool = true) -> [Column: [TaskSummary]] {
+    static func columns(_ open: [TaskSummary]) -> [Column: [TaskSummary]] {
         var by: [Column: [TaskSummary]] = [.working: [], .waiting: []]
-        for t in cards(open) where !(owner && forOwner(t)) { by[t.message.state == .working ? .working : .waiting, default: []].append(t) }
+        for t in cards(open) where !needsReader(t) { by[t.message.state == .working ? .working : .waiting, default: []].append(t) }
         return by
     }
 
-    /// The open parts of a task, at any depth, that don't move: "1 part needs you, 2 parts are stopped".
-    static func stalled(_ task: TaskSummary, _ open: [TaskSummary], owner: Bool = true) -> String? {
-        var found: Set = [task.id], next = [task.id], below: [TaskSummary] = []
-        while let id = next.popLast() {
-            for t in open where t.parent == id && t.isOpen && found.insert(t.id).inserted { next.append(t.id); below.append(t) }
+    /// The open parts of a task, at any depth, that don't move: "1 part needs you, 1 part waits for Kabir Singh, 2 parts are stopped".
+    static func stalled(_ task: TaskSummary, _ open: [TaskSummary]) -> String? {
+        var found: Set = [task.id], below = [task]
+        // Level by level, so that the people come in the page's order.
+        var at = 0
+        while at < below.count {
+            for t in open where t.parent == below[at].id && t.isOpen && found.insert(t.id).inserted { below.append(t) }
+            at += 1
+        }
+        below.removeFirst()
+        var people: [String] = [], waits: [String: Int] = [:]
+        for who in below.compactMap(\.message.waitsForPerson) {
+            if waits[who] == nil { people.append(who) }
+            waits[who, default: 0] += 1
         }
         func parts(_ n: Int, _ one: String, _ many: String) -> String? { n == 0 ? nil : n == 1 ? "1 part \(one)" : "\(n) parts \(many)" }
-        let said = [
-            parts(below.count(where: forOwner), owner ? "needs you" : "waits for the owner", owner ? "need you" : "wait for the owner"),
-            parts(below.count { !forOwner($0) && ["blocked", "paused"].contains($0.status) }, "is stopped", "are stopped"),
-        ].compactMap(\.self)
+        let stopped = below.count { !needsReader($0) && $0.message.waitsForPerson == nil && ["blocked", "paused"].contains($0.status) }
+        let said = ([parts(below.count(where: needsReader), "needs you", "need you")]
+            + people.map { parts(waits[$0]!, "waits for " + $0, "wait for " + $0) }
+            + [parts(stopped, "is stopped", "are stopped")]).compactMap(\.self)
         return said.isEmpty ? nil : said.joined(separator: ", ")
     }
 
-    /// The agent that gets the owner's words, so its chat is the one to open.
+    /// The agent that gets the reader's words, so its chat is the one to open.
     static func waitingAgent(_ t: TaskSummary) -> String? {
         t.ownerAsk?.worker ?? t.message.replyTo?.id ?? t.assignee ?? (t.requester.kind == "agent" && !t.requester.id.isEmpty ? t.requester.id : nil)
     }

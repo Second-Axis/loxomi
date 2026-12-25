@@ -3,7 +3,7 @@
 // (frontend task 11). Put its path in packages/remote/.test-ui-root (git-ignored).
 // The tree is only read. Without that file those cases are skipped, and the
 // fail-closed case still runs against this checkout's apps/factory-ui.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scratch } from "./tmp";
@@ -26,6 +26,7 @@ function build(env: Record<string, string | undefined>) {
 }
 const read = (dir: string) => readdirSync(dir).filter(f => !f.endsWith(".png")).map(f => readFileSync(join(dir, f), "utf8")).join("\n");
 
+setDefaultTimeout(60_000); // some cases build the page several times, and every build checks its page
 describe("hosted build", () => {
   test("fails closed when the UI source root has no Settings (synthetic pre-task-11 fixture)", () => {
     const fake = scratch("ui-");

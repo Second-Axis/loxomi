@@ -16,6 +16,8 @@ import { modelChoice, modelRoute, switchable } from "../src/models";
 import { useCatalog } from "../src/modelCatalog";
 import { loadDeveloperPolicy } from "../src/policyImport";
 import { Roles } from "../src/roles";
+import { opensWakes } from "./opensWakes";
+import { turnTask } from "./turnTask";
 
 const owner: Principal = { kind: "user", id: "owner" };
 const cleanup: (() => void)[] = [];
@@ -54,9 +56,9 @@ async function host(script: Script, o: { home?: string; clock?: { now: number };
         return { outcome: "end" };
       } };
       const engine = new AutoEngine({ owner: owner.id, cwd, scope: role.name, accepts: role.accepts,
-        route: { preferred: "claude" }, adapters: { claude: adapter, codex: adapter }, pool });
+        route: { preferred: "claude" }, adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) }, pool });
       return new AgentLoop({ ledger: l, sessionId, provider: engine, broker, agent: { kind: "agent", id: role.name },
-        tools: role.tools, roleInstructions: role.instructions, turnPolicy: role.turnPolicy, factoryAgent: true,
+        tools: role.tools, roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, factoryAgent: true,
         ...(role.effort ? { effortDefault: role.effort } : {}),
         // As main.ts wires it: a scheduled check of the owner's gets the coding tools too.
         nativeTools: (who) => who.kind === "user" || role.delegatedRequest(who) !== undefined || !!role.factoryPeer?.(who),
@@ -88,7 +90,7 @@ const watcher = (id: string, more: object = {}) => ({ id, name: id, instructions
 test("the first start gives setup one task and a review schedule, and a restart does not repeat it", async () => {
   const h = await host(async (agent, t, call) => {
     if (agent !== "setup") return;
-    const id = Number(/delivers shared queue task (\d+)/.exec(t.instructions)![1]);
+    const id = turnTask(t);
     await call("factory_task_update", { task: id, status: "done", result: "No standing agents needed." });
   });
   await h.idle();
@@ -111,12 +113,15 @@ test("the first start gives setup one task and a review schedule, and a restart 
 test("an agent is created with its schedule in one step, checks at once, and a repeated problem stays one task", async () => {
   let sees = "p95 is 900 ms, normal is 200 ms", urgency = "normal";
   const seen: string[] = [];
+  let outdated = "", told = "";
   const h = await host(async (agent, t, call) => {
+    if (agent === "setup" && outdated) return void (told = t.prompt);
     if (agent === "setup") {
       expect((await call("factory_spawn", watcher("latency-watch"))).monitors).toEqual(["Every day: Check latency-watch"]);
       return;
     }
     if (agent === "latency-watch") {
+      if (outdated) return void await call("factory_send", { to: "setup", kind: "message", text: outdated, request: "outdated" });
       if (!sees) return "p95 200 ms, normal";
       const r = await call("factory_report", { key: "slow-checkout", title: "Bring checkout latency back to normal", text: sees, urgency });
       seen.push(r.status);
@@ -143,6 +148,8 @@ test("an agent is created with its schedule in one step, checks at once, and a r
   expect(second.prompt).toContain("How your last checks ended:");
   expect(second.prompt).toContain("p95 900 ms");
   expect(second.prompt).not.toContain("Looked at the last day");
+  // It closes no job, so LM asks here whether its instructions still fit. The agent that wrote them hears it.
+  expect(second.prompt).toContain("do your instructions still fit what you found? If something in them is out of date or wrong, tell setup, who looks after them,");
 
   urgency = "urgent";
   await h.tick(24 * H);
@@ -160,6 +167,11 @@ test("an agent is created with its schedule in one step, checks at once, and a r
   await h.tick(24 * H);
   expect(seen.at(-1)).toBe("dismissed");
   expect(find()).toHaveLength(2);
+
+  outdated = "Your text says 200 ms is normal. Since the move it is 90 ms.";
+  await h.tick(24 * H);
+  expect(told).toContain('"from":"latency-watch"');
+  expect(h.queue().list({ scope: "all" }).some((t) => h.queue().detail(t.id).request.text.includes(outdated))).toBe(true);
   expect(h.asked).toEqual([]);
 });
 
@@ -270,7 +282,9 @@ test("a finding passed to a worker that stops, or from an agent that is gone, st
     if (heard.length === 1) {
       await call("factory_spawn", { id: "helper", name: "Helper", instructions: "Help." });
       await call("factory_task_update", { task: id, assignee: "helper" });
-      await call("factory_retire", { id: "backups", reason: "Not needed." });
+      // Its own turn, which reported this, may still be ending.
+      for (let i = 0; ; i++) try { await call("factory_retire", { id: "backups", reason: "Not needed." }); break; }
+        catch (e) { if (i > 200 || !/working right now/.test(String(e))) throw e; await Bun.sleep(5); }
     } else await call("factory_task_update", { task: id, status: "cancelled", result: "Handled." });
   }, { clock: { now: Date.now() } });
   await h.idle();
@@ -459,7 +473,7 @@ test("before any account the setup task waits and says so, then starts by itself
   let accounts: Account[] = [], checks = 0;
   const h = await host(async (agent, t, call) => {
     if (agent !== "setup") return;
-    const id = Number(/delivers shared queue task (\d+)/.exec(t.instructions)![1]);
+    const id = turnTask(t);
     await call("factory_task_update", { task: id, status: "done", result: "No standing agents needed." });
   }, { home, accounts: async () => { checks++; return accounts; } });
   const setup = () => h.queue().list({ scope: "all" })[0]!;
@@ -487,7 +501,7 @@ test("before any account the setup task waits and says so, then starts by itself
   const events = h.queue().detail(setup().id).activity.map((e) => [e.kind, e.actor.kind, e.text ?? e.to ?? null]);
   expect(events).toEqual([
     ["created", "user", "setup"],
-    ["note", "system", "Waiting for an account. Connect one in Settings › Accounts or with lm accounts, and this task starts by itself."],
+    ["note", "system", "Waiting for an account. Connect one in Settings › Accounts, and this task starts by itself."],
     ["status", "system", "blocked"],
     ["note", "system", "An account is connected. This team was made before any account, so every agent and new worker now uses GPT-6.3-Astra, the model that account runs. Starting now."],
     ["status", "system", "queued"],

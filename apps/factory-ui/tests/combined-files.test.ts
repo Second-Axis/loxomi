@@ -10,12 +10,12 @@
 // A host whose server declares attachments.fileOnly (#2091, read from its server.ts) takes an agent's file-only send;
 // elsewhere the composer's interim keeps it from being sent (note, Send disabled) and the host's answer is an XFAIL.
 //
-//   bun tests/combined-files.test.ts --backend=<host tree> --tmp=<dir>
+//   bun tests/combined-files.test.ts [--backend=<host tree>] [--tmp=<dir>]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import WebSocket from "ws";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -24,6 +24,7 @@ import Composer from "../app/composer";
 import { UIProvider } from "../app/ui";
 import { encodeAny, encodeFile, imagesOnlyText, limitsFor, plan } from "../app/composer-files";
 import { bridge } from "./as-owner";
+import { requireBackend } from "./combined-backend";
 import type { Socket } from "../lib/events";
 import { connectLedger } from "../lib/client";
 import { feedFor, setChatScope, writeDraft, type Feed } from "../lib/chat-memory";
@@ -33,9 +34,7 @@ import { agentTextLimitText, type AttachmentCapability, type Entry, type FileMet
 const LEAD_TEAM = new URL("../../../packages/core/test/fixtures/lead-team", import.meta.url).pathname;
 
 const arg = (name: string) => process.argv.find(a => a.startsWith("--" + name + "="))?.slice(name.length + 3);
-if (!arg("backend")) { console.error("FAIL: pass --backend=<runtime tree>."); process.exit(2); }
-const TREE = resolve(arg("backend")!);
-if (!existsSync(join(TREE, "packages/cli/src/roles.ts"))) { console.error("FAIL: no runtime tree at " + TREE); process.exit(2); }
+const TREE = requireBackend("packages/cli/src/roles.ts");
 const TMP = arg("tmp") || process.env.TMPDIR || tmpdir();
 
 const core = await import(join(TREE, "packages/core/src/index.ts"));
@@ -47,6 +46,8 @@ const capable = typeof core.AttachmentStore === "function" && typeof core.attach
 console.log("host capability: file attachments (#1607 AttachmentStore) " + (capable ? "present: file cases" : "absent (older host): refusal cases"));
 // #2091: the server's attachments capability declares fileOnly: true (packages/server/src/server.ts attachmentsCapability).
 const fileOnlyHost = /\bfileOnly: true\b/.test(readFileSync(join(TREE, "packages/server/src/server.ts"), "utf8"));
+// Task 532 (578c718d): the same for a message of only images.
+const imageOnlyHost = /\bimageOnly: true\b/.test(readFileSync(join(TREE, "packages/server/src/server.ts"), "utf8"));
 console.log("host capability: attachments.fileOnly (#2091) " + (fileOnlyHost ? "declared: agent file-only sends deliver" : "not declared: the interim holds"));
 
 let failures = 0;
@@ -79,10 +80,12 @@ await factoryCommand(["init", "--defaults", "--template", LEAD_TEAM], undefined,
 // What each turn read back through the host's `attachment` tool, by the manifest's ids.
 type Read = { agent: string; prompt: string; manifest: string; files: { line: string; id: string; out: Record<string, unknown> }[] };
 const reads: Read[] = [];
+const prompts: { agent: string; prompt: string }[] = [];
 let hold: Promise<void> = Promise.resolve(), release = () => {}, holding = false;
 const arm = () => { hold = new Promise(r => (release = () => { holding = false; r(); })); holding = true; };
 let streamed = 0;
 async function script(agent: string, t: Turn) {
+  prompts.push({ agent, prompt: t.prompt });
   if (t.prompt.includes("HOLD")) {
     while (holding) {
       t.text("chunk " + ++streamed + " ");
@@ -248,8 +251,8 @@ if (!capable) {
 }
 
 const declared = (await post({ op: "detail", session: S })).attachments as AttachmentCapability;
-await test("capability: declared on the plain AND the agent chat, as the fixture; fileOnly exactly where this host's server declares it (#2091)", async () => {
-  assert.deepEqual(declared, { files: true, ...(fileOnlyHost ? { fileOnly: true } : {}), maxFiles: 10, maxFileBytes: 10485760, maxTotalBytes: 26214400,
+await test("capability: declared on the plain AND the agent chat, as the fixture; fileOnly and imageOnly exactly where this host's server declares them (#2091, task 532)", async () => {
+  assert.deepEqual(declared, { files: true, ...(fileOnlyHost ? { fileOnly: true } : {}), ...(imageOnlyHost ? { imageOnly: true } : {}), maxFiles: 10, maxFileBytes: 10485760, maxTotalBytes: 26214400,
     images: { max: 4, maxBytes: 5242880 } });
   assert.equal(declared.fileOnly === true, fileOnlyHost, fileOnlyHost ? "present on a #2091 host" : "absent before #2091");
   assert.deepEqual((await post({ op: "detail", session: A })).attachments, declared);
@@ -551,8 +554,9 @@ await test("local (#2700): without the relay header the host's 25 MiB still deli
   c.close();
 });
 
-// #2794: an agent's main chat takes at most 32,000 characters, the Factory queue's cap. The composer and the bridge
-// refuse more before the host; this host's own answer, sent past both, is shown first.
+// #2794: the composer and the bridge refuse more than 32,000 characters on an agent's main chat before the host. That is
+// the Factory queue's cap, from when each such message became a task. Since ba824888 a host that says ownerIntake "chat"
+// puts it in the agent's inbox instead, which has no cap: its own answer, sent past both, is that it takes the message.
 const OVER = "o".repeat(32_001);
 const at32k = (marker: string) => marker + "m".repeat(32_000 - marker.length);
 // The real Composer as the page renders it on this agent chat, with a draft of `text` and `files`.
@@ -566,12 +570,20 @@ function draftView(session: string, attach: AttachmentCapability | undefined, te
   const send = /<button[^>]*aria-label="Send message"[^>]*>/.exec(html)?.[0] ?? "";
   return { note: html.includes(agentTextLimitText), count: /id="composeCount"[^>]*>([^<]*)</.exec(html)?.[1] ?? "", sendDisabled: /\sdisabled(=""|\s|>)/.test(send) };
 }
-await test("agent (#2794): this host's own answer to 32,001 characters on an agent's chat, sent straight to it (what the bridge now prevents)", async () => {
+await test("agent (#2794): this host's own answer to 32,001 characters on an agent's chat, sent straight to it: taken whole as chat (ba824888), refused where it becomes a task", async () => {
+  const authorization = "Bearer " + h.server.ownerToken;
+  const agents = await (await fetch(h.url + "/agents", { headers: { authorization } })).json() as { agentId: string; ownerIntake?: string }[];
+  const intake = agents.find(a => a.agentId === A)!.ownerIntake;
   const res = await fetch(h.url + "/session/" + A + "/message", { method: "POST",
-    headers: { authorization: "Bearer " + h.server.ownerToken, "content-type": "application/json" }, body: JSON.stringify({ text: OVER }) });
-  const body = await res.json().catch(() => null) as { error?: string; code?: string } | null;
+    headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ text: OVER }) });
+  const body = await res.json().catch(() => null) as { error?: string; code?: string; accepted?: boolean } | null;
+  console.log("   (host: ownerIntake " + intake + ", " + res.status + " " + JSON.stringify(body) + ")");
+  if (intake === "chat") {
+    assert.deepEqual([res.status, body?.accepted], [202, true], "a chat message isn't a task, so the queue's cap doesn't apply");
+    await until(() => prompts.some(p => p.agent === "frontend-lead" && p.prompt.includes(OVER)), "the agent's turn with all 32,001 characters, none cut");
+    return;
+  }
   const shown = failureState(Object.assign(new Error(body?.error ?? ""), { status: res.status, ...(body?.code ? { code: body.code } : {}) }), true);
-  console.log("   (host: " + res.status + " " + JSON.stringify(body) + "; as an entry: " + JSON.stringify(shown) + ")");
   if (fileOnlyHost) assert.deepEqual([res.status, body?.code, shown.state, shown.refused], [400, "invalid_message", "dropped", true], "a #2091 host refuses it, only after the send");
   else assert.deepEqual([res.status, shown], [503, { state: "failed", error: uncertainText }], "an older host: \"Delivery uncertain\" with a Retry that can't succeed");
 });

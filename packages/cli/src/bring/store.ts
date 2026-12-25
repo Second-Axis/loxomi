@@ -1,8 +1,8 @@
 // The state of "Bring your agents" on a teammate's computer (task 981). It is a file, so closing the screen, quitting LM.app or
 // restarting the Mac loses nothing. The study is a process of its own: only that process writes run.json, and only the
 // commands here write state.json. The digests of the sessions are there while a study runs and are deleted after it.
-import { readBroughtAgent, readContribution, scriptsOf, type Contribution } from "@secondaxis/core";
-import { spawn, spawnSync } from "node:child_process";
+import { answerOf, readBroughtAgent, readContribution, scriptsOf, type Contribution } from "@secondaxis/core";
+import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -46,8 +46,7 @@ const LIMIT = { instructions: 2000, request: 2000 };
 
 /** The process with this number is that study, not another one that got its number later. */
 function studyRuns(pid: number, id: string) {
-  const out = spawnSync("/bin/ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
-  return out.status === 0 && out.stdout.includes(id);
+  try { return answerOf(["/bin/ps", "-o", "command=", "-p", String(pid)]).out.includes(id); } catch { return false; }
 }
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
 

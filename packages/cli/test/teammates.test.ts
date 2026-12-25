@@ -70,10 +70,10 @@ test("an agent set to a model of an engine the teammate has no account for runs 
   const lead: Principal = { kind: "agent", id: "orchestrator" };
   expect(await turn(kabir)).toBe("auto");
   expect(await turn(lead, kabir)).toBe("auto");
-  expect(await turn(owner)).toBe("opus");
-  expect(loop.sessionModel(owner)).toBe("opus");
+  expect(await turn(owner)).toBe("claude-opus-5-6");
+  expect(loop.sessionModel(owner)).toBe("claude-opus-5-6");
   held = ["claude"];
-  expect(await turn(kabir)).toBe("opus");
+  expect(await turn(kabir)).toBe("claude-opus-5-6");
 });
 
 test("the owner's own MCP tools, search key and controls are withheld by name; the project's tools and the Queue's aren't", () => {

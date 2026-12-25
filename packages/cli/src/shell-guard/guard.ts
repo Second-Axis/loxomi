@@ -5,6 +5,7 @@ import { dlopen } from "bun:ffi";
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
+import { answerOf } from "@secondaxis/core/answer";
 
 export interface Row { pid: number; parent: number; group: number; started: number; name: string; env: string }
 export type Table = Map<number, Row>;
@@ -77,13 +78,10 @@ const say = (text: string) => console.error(text);
 function through(path: string, args: string[]): number {
   return Bun.spawnSync([path, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
 }
-function ask(path: string, args: string[]) {
-  const run = Bun.spawnSync([path, ...args], { stdin: "inherit", stdout: "pipe", stderr: "pipe" });
-  return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
-}
 /** Sends a signal to processes that a list named a moment ago. One that has ended since is no error. */
 function send(signal: string, pids: number[]) {
-  const err = ask("/bin/kill", ["-" + signal, ...pids.map(String)]).err.split("\n").filter(line => line && !/No such process/.test(line));
+  // Once: asked again, it would signal twice.
+  const err = Bun.spawnSync(["/bin/kill", "-" + signal, ...pids.map(String)], { stdin: "ignore", stdout: "ignore", stderr: "pipe" }).stderr.toString().split("\n").filter(line => line && !/No such process/.test(line));
   if (err.length) say(err.join("\n"));
 }
 const left = (name: string, n: number) => {
@@ -134,7 +132,7 @@ function pkill(args: string[], { table, own }: Own): number {
       flags.add(c);
     }
   }
-  const found = ask("/usr/bin/pgrep", [...[..."Lafivx"].filter(c => flags.has(c)).map(c => "-" + c), ...options, "--", ...rest]);
+  const found = answerOf(["/usr/bin/pgrep", ...[..."Lafivx"].filter(c => flags.has(c)).map(c => "-" + c), ...options, "--", ...rest]);
   if (found.code !== 0 && found.code !== 1) { say(found.err.trim().replaceAll("pgrep", "pkill")); return found.code ?? 3; }
   const all = found.out.split("\n").filter(Boolean).map(Number).filter(pid => pid !== process.pid && table.has(pid));
   let mine = all.filter(own);
@@ -153,7 +151,7 @@ function killall(args: string[], { own }: Own): number {
   if (args.some(word => /^-(l|help)$/.test(word))) return through("/usr/bin/killall", args);
   if (args.includes("-I")) { say("killall: -I is not available in an agent's shell."); return 1; }
   // -s names each process and the signal, and sends nothing.
-  const found = ask("/usr/bin/killall", ["-s", ...args]);
+  const found = answerOf(["/usr/bin/killall", "-s", ...args]);
   const all = found.out.split("\n").flatMap(line => { const m = /^kill -(\w+) (\d+)$/.exec(line); return m && Number(m[2]) !== process.pid ? [{ signal: m[1]!, pid: Number(m[2]) }] : []; });
   if (!all.length) { if (found.err) say(found.err.trim()); return found.code || 1; }
   const mine = all.filter(({ pid }) => own(pid));

@@ -1,6 +1,7 @@
 import Foundation
 
-/// What an agent has open for the owner (docs/factory-task-queue.md, "Asks to the owner"): a step only the owner can
+/// What an agent has open for whoever reads this (docs/factory-task-queue.md, "Asks to a person"): the owner, or a teammate
+/// about their own jobs. The host sends nobody a question that was put to someone else. It is a step only the owner can
 /// allow, with the host's own two buttons, or a question with the agent's answers, which approve nothing. The words match the desktop's (apps/factory-ui/lib/asks.ts). One that can't be shown
 /// whole can't be answered, so a malformed one is dropped.
 struct OwnerAsk: Identifiable, Hashable, Sendable {
@@ -16,7 +17,7 @@ struct OwnerAsk: Identifiable, Hashable, Sendable {
     var changes: String?
     var canUndo: Bool?
     var answers: [String]
-    /// Why the host puts it to the owner once more.
+    /// Why the host puts it to them once more.
     var again: String?
     /// The agent that goes on with the answer.
     var worker: String
@@ -61,7 +62,7 @@ struct OwnerAsk: Identifiable, Hashable, Sendable {
     }
 }
 
-/// The owner's answer: one of the question's own answers, or their own words.
+/// The answer: one of the question's own answers, or the person's own words.
 enum OwnerAnswer: Hashable, Sendable {
     case choice(String)
     case words(String)
@@ -76,9 +77,10 @@ enum OwnerAsks {
 
     static func list(_ json: JSONValue) -> [OwnerAsk] { (json["asks"]?.array ?? []).compactMap(OwnerAsk.init(json:)) }
 
-    /// The questions one chat shows: a worker's own, and every one in the orchestrator's.
-    static func shown(_ asks: [OwnerAsk], in worker: Worker?) -> [OwnerAsk] {
-        guard let worker else { return [] }
-        return asks.filter { worker.name == "orchestrator" || $0.worker == worker.name }
+    /// The questions one chat shows: a worker's own, and every one in the reader's own Orchestrator chat. Another person's
+    /// Orchestrator is a worker like any other here.
+    static func shown(_ asks: [OwnerAsk], in session: String, _ directory: Directory?) -> [OwnerAsk] {
+        guard let worker = directory?.workers.first(where: { $0.agentId == session }) else { return [] }
+        return worker.agentId == directory?.orchestrator?.agentId ? asks : asks.filter { $0.worker == worker.name }
     }
 }

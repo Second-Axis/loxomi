@@ -16,6 +16,7 @@ import { factoryCommand } from "../src/factoryInit";
 import { localPermissions } from "../src/engines";
 import { loadDeveloperPolicy } from "../src/policyImport";
 import { AgentStore } from "../src/agentStore";
+import { opensWakes } from "./opensWakes";
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 
 const owner: Principal = { kind: "user", id: "owner", name: "owner" };
@@ -73,7 +74,7 @@ async function host(script: Script, opts: { home?: string; template?: string; po
       } };
       const engine = new AutoEngine({
         owner: owner.id, cwd, scope: role.name, accepts: role.accepts,
-        route: { preferred: "claude" }, adapters: { claude: adapter, codex: adapter }, pool: ownerPool,
+        route: { preferred: "claude" }, adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) }, pool: ownerPool,
       });
       const provider = { id: engine.id, authorize: (a: Principal) => engine.authorize(a),
         run: (req: Parameters<AutoEngine["run"]>[0]) => { author = req.author.id; return engine.run(req); } };

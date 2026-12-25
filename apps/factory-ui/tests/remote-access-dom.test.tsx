@@ -328,6 +328,11 @@ await test("relay on this Mac: the first turn-on opens the form, focus on the ad
   assert.equal(part.querySelector(`label[for="${sw(part).id}"]`)?.textContent, "Run the relay on this Mac");
   await click(sw(part));
   assert.equal(sent("remote-local-set").length, 0, "nothing is sent before there are settings");
+  // Whoever tried the switch above first was told to come here. That is over once the relay runs (task 1572).
+  server.fail["remote-connector-set"] = { status: 409, error: "This LM has no relay yet." };
+  await click(sw(m.host));
+  assert.match(m.host.querySelector('[role="alert"]')?.textContent ?? "", /no relay yet/);
+  input(part, "publicUrl").focus();
   assert.equal(document.activeElement, input(part, "publicUrl"));
   await type(part, "publicUrl", "https://lm.example.test");
   await type(part, "googleClientId", "1234-x.apps.googleusercontent.com");
@@ -337,6 +342,7 @@ await test("relay on this Mac: the first turn-on opens the form, focus on the ad
   assert.deepEqual(sent("remote-local-set"), [{ op: "remote-local-set", project: "alpha", enabled: true, publicUrl: "https://lm.example.test",
     host: "127.0.0.1", port: 8787, googleClientId: "1234-x.apps.googleusercontent.com", workspaceDomain: "", ownerEmail: "owner@example.com" }]);
   assert.equal(part.querySelector("form"), null, "the form closes");
+  assert.equal(m.host.querySelector('[role="alert"]'), null, "no old refusal beside a relay that runs");
   assert.equal(sw(part).getAttribute("aria-checked"), "true");
   const text = part.querySelector("[data-remote=relay-details]")?.textContent ?? "";
   for (const shown of ["https://lm.example.test", "http://127.0.0.1:8787", "Authorized JavaScript origins", "owner@example.com and your teammates"]) assert.ok(text.includes(shown), shown);

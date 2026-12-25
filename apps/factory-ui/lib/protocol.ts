@@ -33,6 +33,8 @@ export type Worker = {
   // you: the viewer's own Orchestrator, where the page opens. ended: the chat of a teammate who left. The owner can only
   // read it, and the description says so. Absent from an older host.
   you?: true; ended?: true;
+  // The owner's rows only: teammates can read this chat (docs/factory-team.md). Absent without teammates and from an older host.
+  shared?: true;
 };
 // An agent's current Queue job: its title and, oldest first, the agent's own progress notes and short steps.
 export type AgentJob = { task: number; title: string; steps: { at: string; text: string }[] };

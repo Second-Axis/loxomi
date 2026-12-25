@@ -82,7 +82,7 @@ const server: HarnessServer = new HarnessServer({
     return new AgentLoop({ ledger: l, sessionId, broker, agent: { kind: "agent", id: role.name }, owner,
       provider: new AutoEngine({ owner: owner.id, cwd, scope: role.name, accepts: role.accepts, members: capacity.members, route: { preferred: "claude" },
         adapters: { claude: adapter, codex: adapter }, pool: capacity.pool(pool) }),
-      tools: [...role.tools, ...coreTools()], roleInstructions: role.instructions, turnPolicy: role.turnPolicy, onApprovalNeeded: awaitApproval,
+      tools: [...role.tools, ...coreTools()], roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, onApprovalNeeded: awaitApproval,
       workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)), hostDir: cwd });
   },
 });
@@ -171,7 +171,7 @@ const does: Record<string, (b: any) => unknown> = {
   network: ({ up }) => { off = !up; if (off) { cut.abort(); cut = new AbortController(); } return {}; },
   newer: ({ on }) => { newer = on; return {}; },
   async mac({ up }) { if (up) await connect(); else { connector?.stop(); connector = undefined; } return {}; },
-  state: async () => ({ turns, members: (await api("GET", "/team")).members, sessions: roles.sessions.size, workers: (roles.manage("list_agents", {}) as unknown[]).length,
+  state: async () => ({ ownersChat: roles.sessions.get("orchestrator"), turns, members: (await api("GET", "/team")).members, sessions: roles.sessions.size, workers: (roles.manage("list_agents", {}) as unknown[]).length,
     tasks: queue.list({ scope: "all" }).map(t => ({ title: t.title, by: t.requester.id })) }),
 };
 const control = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {

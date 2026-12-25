@@ -149,8 +149,8 @@ function hostLine(p: Snapshot["projects"][number]) {
   if (p.error) return status("Couldn't start", "bad");
   const host = p.host;
   if (!host) return status("Checking…", "off");
-  if (host.state === "running") return status(p.outdated ? "Runs the previous LM" : p.open ? "Open" : "Host running", p.outdated ? "busy" : "ok");
-  if (host.state === "stopped") return status("Host stopped", "off");
+  if (host.state === "running") return status(p.outdated ? "Runs the previous LM" : p.open ? "Open" : "Running", p.outdated ? "busy" : "ok");
+  if (host.state === "stopped") return status("Stopped", "off");
   return status("Unknown", "bad");
 }
 
@@ -172,7 +172,7 @@ function projectsView(s: Snapshot) {
   const home = homeDir(s);
   const toolbar = h("header", { class: "toolbar" }, h("h1", {}, "Projects"), !s.teams.length && h("span", { class: "sub" }, "This Mac"),
     h("div", { class: "grow" }),
-    h("button", { class: "link", type: "button", onclick: () => void lm.refresh(), title: "Check every host again" }, icon("retry"), "Refresh"),
+    h("button", { class: "link", type: "button", onclick: () => void lm.refresh(), title: "Check every project again" }, icon("retry"), "Refresh"),
     joinButton("secondary"),
     h("button", { class: "primary", type: "button", onclick: () => void lm.openFolder() }, "Open Folder…"));
   // A team's agents run on the owner's Mac, so someone who only works there needs none of the tools here.
@@ -184,7 +184,7 @@ function projectsView(s: Snapshot) {
     !teamOnly && setupCard(s)].filter((n): n is HTMLElement => !!n);
   if (!s.projects.length && !s.teams.length) return [...top, h("div", { class: "empty" },
     h("h2", {}, "Open a project to start"),
-    h("p", {}, "Choose a folder on this Mac. LM starts its host there, or uses the one already running, and opens it in a window."),
+    h("p", {}, "Choose a folder on this Mac. LM opens it in a window, and its agents work in that folder."),
     h("button", { class: "primary", type: "button", onclick: () => void lm.openFolder() }, "Open Folder…"),
     h("p", { class: "or" }, "Did someone send you a code for their project? Work with them in it."),
     joinButton("secondary"))];
@@ -196,17 +196,17 @@ function projectsView(s: Snapshot) {
       h("div", { class: "more" },
         h("button", { class: "link", type: "button", onclick: () => void lm.reveal(p.id), "aria-label": "Show " + p.name + " in Finder" }, "Show in Finder"),
         p.outdated && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.restartHost(p.id),
-          title: "Its agents are busy. LM updates the host by itself once they are done. Restarting now interrupts them." }, "Restart Host"),
-        p.host?.state === "running" && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.stopHost(p.id) }, "Stop Host"),
+          title: "Its agents are busy. LM updates this project by itself once they are done. Restarting now interrupts them." }, "Restart Agents"),
+        p.host?.state === "running" && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.stopHost(p.id) }, "Stop Agents"),
         !p.open && !p.busy && h("button", { class: "link", type: "button", onclick: () => void lm.removeProject(p.id), "aria-label": "Remove " + p.name + " from the list" }, "Remove")),
       h("button", { class: p.open ? "secondary" : "primary", type: "button", disabled: !!p.busy, onclick: () => void lm.openProject(p.id) },
         p.open ? "Show" : "Open")),
     p.team && h("p", { class: "note muted" }, `Your copy of ${p.team.name}, which your team works on. Open shows it on ${p.team.owner}'s Mac.`
-      + (p.host?.state === "running" ? " Your own agents still run here until you stop the host." : "")),
+      + (p.host?.state === "running" ? " Your own agents still run here until you stop them." : "")),
     p.error && h("p", { class: "note error-text", role: "alert" }, icon("warning"), p.error)));
   return [...top, h("ul", { class: "list", "aria-label": s.teams.length ? "Projects" : "Projects on This Mac" }, s.teams.map(teamRow), rows),
     rows.length > 0 && h("p", { class: "hint", style: "margin-top:10px" },
-      "Opening a project starts its LM host, or attaches to the one already running. Hosts keep running after you quit LM, so scheduled agents keep working.")].filter((n): n is HTMLElement => !!n);
+      "Agents keep working after you close a project's window or quit LM. To stop them, choose Stop Agents.")].filter((n): n is HTMLElement => !!n);
 }
 
 function homeDir(s: Snapshot) {
@@ -331,7 +331,7 @@ function remoteProjectRows(s: Snapshot, m: Machine, list: { path: string; name: 
   const linked = new Set(s.links.filter(l => l.machine === m.id).map(l => l.path));
   return list.filter(p => !linked.has(p.path)).map(p => h("li", { class: "row", "data-remote-project": p.path },
     h("div", { class: "main" }, h("div", { class: "name" }, p.name), h("div", { class: "path" }, p.path)),
-    p.online === undefined ? h("span", {}) : status(p.online ? (p.needsYou ? plural(p.needsYou, "item") + " need you" : "Host running") : "Host stopped", p.online ? "ok" : "off"),
+    p.online === undefined ? h("span", {}) : status(p.online ? (p.needsYou ? plural(p.needsYou, "item") + " need you" : "Running") : "Stopped", p.online ? "ok" : "off"),
     h("div", { class: "actions" },
       h("button", { class: "secondary", type: "button", disabled: !!liveOp(s, m.id), onclick: () => connect(m, p.path) }, "Open"))));
 }
@@ -367,7 +367,7 @@ function machinesView(s: Snapshot) {
       h("div", { class: "row-icon icon" }, icon("thisComputer")),
       h("div", {}, h("div", { class: "name" }, "This Mac"),
         h("div", { class: "path" }, plural(s.projects.length, "project") + " · "
-          + plural(s.projects.filter(p => p.host?.state === "running").length, "host") + " running")),
+          + s.projects.filter(p => p.host?.state === "running").length + " running")),
       status("Local", "ok"),
       h("div", { class: "actions" },
         h("button", { class: "link", type: "button", onclick: () => void lm.setView("projects") }, "Projects"),
@@ -703,6 +703,10 @@ function sheet(id: string, setup: (d: HTMLDialogElement) => void, done: (d: HTML
   form.reset();
   if (error) { error.hidden = true; error.textContent = ""; }
   setup(d);
+  // Enter in a text field presses the form's first submit button. Where there is something to type, Cancel isn't one.
+  // The forms that remove or trust something keep it first, so that Enter there does nothing.
+  const cancel = d.querySelector<HTMLButtonElement>('[data-action="cancel"]');
+  if (cancel) cancel.onclick = () => d.close();
   form.onsubmit = async ev => {
     const submitter = (ev as SubmitEvent).submitter as HTMLButtonElement | null;
     if (submitter?.value !== "ok") return;
@@ -1030,12 +1034,12 @@ function lmCard(s: Snapshot) {
   const badge = { build: "from this build", settings: "your choice", adopted: "kept from your earlier install", environment: "set by LM_DESKTOP_LM_ROOT", builtin: "built in" }[st.lmSource];
   const head = h("h2", {}, "LM checkout", h("span", { class: "badge" }, badge));
   if (!st.checkout) return h("section", { class: "card", "data-card": "lm" }, head,
-    h("p", {}, "Hosts on this Mac and SSH machines run the LM built into this app. Updating the app updates it. To run LM's code from a folder instead, choose a checkout."),
+    h("p", {}, "Agents on this Mac and SSH machines run with the LM built into this app. Updating the app updates it. To run LM's code from a folder instead, choose a checkout."),
     h("div", { class: "value" }, st.builtin ? `Built-in LM ${st.builtin.commit.slice(0, 12)} · Bun ${st.builtin.bun}` : "This copy of the app has no built-in LM."),
     h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => void lm.chooseLmRoot() }, "Choose a Checkout…"),
       st.build.lmRoot && h("button", { class: "link", type: "button", onclick: () => void lm.resetLmRoot() }, "Use the Build's Checkout")));
   return h("section", { class: "card", "data-card": "lm" }, head,
-    h("p", {}, "Hosts on this Mac and SSH machines run the LM code in this folder, the same code `lm` runs in Terminal."),
+    h("p", {}, "Agents on this Mac and SSH machines run with the LM code in this folder, the same code `lm` runs in Terminal."),
     h("div", { class: "value" }, st.checkout),
     h("div", { class: "buttons" },
       h("button", { class: "secondary", type: "button", onclick: () => void lm.chooseLmRoot() }, "Change…"),
@@ -1057,7 +1061,7 @@ function settingsView(s: Snapshot) {
         h("div", { class: "value" }, server.port ? `http://127.0.0.1:${server.port}` : "Not running", server.detail ? " — " + server.detail : ""),
         h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => void lm.restartWeb() }, "Restart Web App"))),
       h("section", { class: "card" }, h("h2", {}, "When you quit"),
-        h("p", {}, "LM closes its windows, its web app and its SSH connections. LM hosts keep running on this Mac and on your machines, so agents keep working. Stop a host from Projects, or remove a machine with “Also stop LM” ticked.")),
+        h("p", {}, "LM closes its windows, its web app and its SSH connections. Your agents keep working, on this Mac and on your machines. To stop a project's agents on this Mac, choose Stop Agents in Projects. On a machine, open an agent's chat and click Stop, or remove the machine with “Also stop LM's agents” ticked.")),
       h("section", { class: "card" }, h("h2", {}, "App data"),
         h("div", { class: "value" }, st.dataDir),
         h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => void lm.showData() }, "Show in Finder"))),

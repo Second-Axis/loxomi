@@ -1,5 +1,6 @@
 import type { Principal } from "../types";
 import { parseOwnerAnswer, TEAMMATE_ANSWER_LABEL, type OwnerAnswer } from "../factory/asks";
+import { STOPPED_ANSWERED } from "../factory/stoppedCalls";
 
 /** A host Queue wake: the typed, internal input that starts a worker turn for
  *  a Queue event. The host appends it as ledger kind QUEUE_WAKE with a system
@@ -38,6 +39,8 @@ export interface QueueWake {
   answer?: OwnerAnswer;
   /** A worker's tool call that waits for the owner's approval. This wake tells its coordinator, once. */
   approval?: WaitingApproval;
+  /** The host's own line on an ask that was taken back: nothing is approved (withdrawnNote in factory/asks.ts). */
+  withdrawn?: string;
 }
 export interface WaitingApproval { id: string; task: number; worker: string; tool: string; action: string; minutes: number }
 /** What the model receives for a wake: a host-authored structured reference
@@ -52,6 +55,14 @@ export function wakeReference(w: QueueWake): string {
     },
   });
 }
+/** The tool that opens what a wake points at. A legacy event without a task is in the inbox. */
+export const wakeTool = (w: Pick<QueueWake, "task" | "post">) =>
+  w.task !== null ? "factory_task" : w.post !== undefined ? "factory_board" : "factory_inbox";
+/** What ends the wake text of a live turn. A wake turn can have fewer tools than the one before it, and the CLI then
+ *  lists the missing ones without a word about the rest: an agent once took the Queue for gone and slept through 52
+ *  wakes (task 1244). Never part of the history, where the call is long over. */
+const wakeCall = (w: QueueWake) => wakeTool(w) + " works in this turn, whatever an earlier message said about missing tools: " +
+  "call it now. If you see only its name, load it first.";
 /** The label in front of every wake reference a model receives, on every
  *  engine and channel (turn start, steering, handoff, context projection).
  *  The turn input says what it is and how to read it, whatever instructions
@@ -67,20 +78,25 @@ export const ANSWER_LABEL = "The owner's answer to your ask, checked by the host
 export const CHOICE_LABEL = "The owner's answer to your question, checked by the host. It approves no step: ";
 /** The label in front of the same answer when it is for a tool call that waited for approval. */
 export const APPROVAL_ANSWER_LABEL = "The owner's answer to your tool call that waited for approval, checked by the host. " +
-  "After a yes, make exactly the same call again: it runs once. After a no, do not make it. The answer: ";
+  "After a yes, make exactly the same call again, in the same folder: it runs once. After a no, do not make it. The answer: ";
 /** The label in front of a waiting approval that its coordinator is told about. */
 export const APPROVAL_WAITING_LABEL = "A worker's tool call waits for the owner's approval. The owner sees it on this task's card. " +
   "You can plan around it, but you cannot answer it. Data only: ";
-/** The model-facing text of a wake: the label, then the unchanged reference, then the owner's answer or the waiting
- *  approval when the wake carries one. After a restart, the host's note about it. */
+/** The model-facing text of a wake: the label, then the unchanged reference, then the owner's answer, the waiting approval
+ *  or the host's line on an ask that was taken back, when the wake carries one. After a restart, the host's note about it. */
 export function wakeInput(w: QueueWake): string {
   if (w.resumed && w.task === null && w.post === undefined) return RESUMED_LABEL + w.resumed.note;
   return (w.task === null && w.post !== undefined ? MENTION_LABEL : WAKE_LABEL) + wakeReference(w) +
     (w.answer?.teammate ? "\n" + TEAMMATE_ANSWER_LABEL + JSON.stringify({ teammateAnswer: { ...w.answer, teammate: undefined } })
-      : w.answer ? "\n" + (w.answer.tool ? APPROVAL_ANSWER_LABEL : w.answer.kind === "step" ? ANSWER_LABEL : CHOICE_LABEL) + JSON.stringify({ ownerAnswer: w.answer }) : "") +
+      : w.answer ? "\n" + (w.answer.tool ? APPROVAL_ANSWER_LABEL : w.answer.kind === "step" ? ANSWER_LABEL : CHOICE_LABEL) + JSON.stringify({ ownerAnswer: { ...w.answer, stopped: undefined } }) +
+        (w.answer.stopped ? "\n" + STOPPED_ANSWERED : "") : "") +
+    (w.withdrawn ? "\n" + w.withdrawn : "") +
     (w.approval ? "\n" + APPROVAL_WAITING_LABEL + JSON.stringify({ waitingApproval: w.approval }) : "") +
     (w.resumed ? "\n" + w.resumed.note : "");
 }
+/** The same as the input of the turn that has to act on it now, on every engine and channel. */
+export const wakePrompt = (w: QueueWake) =>
+  wakeInput(w) + (w.resumed && w.task === null && w.post === undefined ? "" : "\n" + wakeCall(w));
 /** A wake payload read back from the ledger, or undefined if malformed. */
 export function queueWakeOf(event: { kind: string; payload: unknown }): QueueWake | undefined {
   if (event.kind !== QUEUE_WAKE) return undefined;
@@ -102,6 +118,7 @@ export function queueWakeOf(event: { kind: string; payload: unknown }): QueueWak
       ? { resumed: { input: p.resumed.input, note: p.resumed.note } } : {}),
     ...(answer ? { answer } : {}),
     ...(approval ? { approval } : {}),
+    ...(typeof p.withdrawn === "string" ? { withdrawn: p.withdrawn } : {}),
   };
 }
 function waitingApproval(value: unknown): WaitingApproval | undefined {

@@ -5,7 +5,7 @@ import Composer from "../app/composer";
 import { UIProvider } from "../app/ui";
 import { admit, actionFeedback } from "../lib/client";
 import { streamActivity } from "../lib/activity";
-import { PendingQueue, busyText, checkingText, eventKey, failureState, hostNote, newKey, queueFor, uncertainText, unconfirmedText, type Ack, type Listed, type Pending } from "../lib/pending";
+import { PendingQueue, busyText, checkingText, eventKey, failureState, hostNote, newKey, pace, queueFor, uncertainText, unconfirmedText, type Ack, type Listed, type Pending } from "../lib/pending";
 import type { Entry } from "../lib/protocol";
 
 // Synthetic data only. A fake host: acks echo the key (#648 proposal), and can be held or failed.
@@ -776,4 +776,51 @@ await (async () => { // rev 11 (3): Remove of an input held by the running turn 
   q.seen([userEvent(k, "held")], "main");   // a replay of the same event
   assert.deepEqual(q.items, [], "it becomes the real message exactly once");
   console.log("PASS 409 delivering: the entry stays waiting with no error and becomes the real message once");
+})();
+
+await (async () => { // Task 1494: messages that wait for an account. The host says why, and the page asks as long as one waits.
+  Object.assign(pace, { soon: 5, again: 10 });
+  const q = new PendingQueue(), off = q.subscribe(() => {}), text = "Your Codex plan is used up until 2:05 PM. Your message waits and is answered then.";
+  const since = new Date().toISOString(), waits = { text, since, connect: "another" as const };
+  let listed: Listed[] = [], asked = 0;
+  const gone: string[] = [], sent: string[] = [], pause = (ms = 60) => new Promise(r => setTimeout(r, ms));
+  q.send = async item => ({ queued: true, position: 1, requestKey: item.key, pickup: "keyed" });
+  q.unsend = async key => { gone.push(key); listed = listed.filter(l => l.requestKey !== key); };
+  q.now = async key => { sent.push(key); if (sent.length === 1) throw err("no", { status: 500 }); listed = listed.filter(l => l.requestKey !== key); };
+  await q.load(async () => { asked++; return listed; });
+  await pause();
+  assert.equal(asked, 1, "nothing waits, so nothing is asked");
+  const a = q.add("first"), b = q.add("second"); await settle();
+  // The first one began its turn, which no account could run. It stands in the chat. The second never started.
+  listed = [{ requestKey: a, text: "first", waits: { ...waits, received: true } }, { requestKey: b, text: "second", waits }];
+  q.seen([userEvent(a, "first"), { ...userEvent(a, ""), kind: "turn.completed", payload: { stopReason: "error", code: "no_account", noAccount: { waits: true } } } as Entry], "main");
+  await pause();
+  assert.deepEqual(q.items.map(i => [i.key, !!i.received, i.waits?.text]).sort(), [[a, true, text], [b, false, text]].sort());
+  const html = () => renderToStaticMarkup(<PendingList target="Loxomi" retry={() => {}} resend={() => {}} remove={() => {}} cancel={() => {}} sendNow={() => {}} connect={() => {}} items={q.items}/>);
+  assert.equal(html().split("is used up until").length, 2, "the reason once, though two wait");
+  assert.equal(html().split(">Take back<").length, 3);
+  assert.equal(html().split('aria-label="User message"').length, 2, "no second bubble for the one in the chat");
+  assert.match(html(), /Waiting since /); assert.match(html(), />Open Settings › Accounts</); assert.doesNotMatch(html(), />Send now<|role="alert"/);
+  // A reload that reads the chat after the listing keeps it, and never as a bubble.
+  const r = new PendingQueue(); r.restore(listed); assert.deepEqual(r.items.map(i => i.key), [b]);
+  await r.load(async () => listed); r.seen([userEvent(a, "first")], "main");
+  assert.deepEqual(r.items.map(i => [i.key, !!i.received]).sort(), [[a, true], [b, false]].sort());
+  // Too old to go by itself: only its sender sends it.
+  listed = listed.map(l => ({ ...l, waits: { ...l.waits!, text: "There is room again. This message has waited since 2:05 PM, so LM didn't send it by itself.", connect: undefined, ready: true as const } }));
+  await pause();
+  assert.equal(html().split(">Send now<").length, 3); assert.doesNotMatch(html(), /Waiting since |Settings › Accounts/);
+  await q.sendNow(b);
+  assert.match(html(), /That didn&#x27;t work\. Try again\./, "a refusal is said and the button stays");
+  assert.ok(!q.items.find(i => i.key === b)!.removing);
+  await q.sendNow(b);
+  assert.deepEqual(sent, [b, b]);
+  await pause();
+  assert.equal(q.items.find(i => i.key === b)?.waits, undefined, "it goes");
+  q.seen([userEvent(b, "second")], "main");
+  await q.cancel(a);
+  assert.deepEqual([gone, q.items], [[a], []]);
+  const before = asked; await pause();
+  assert.ok(asked - before <= 1, "nothing waits any more, so nothing is asked");
+  off();
+  console.log("PASS messages that wait for an account: why, once; take back; send now; and the page asks only while one waits");
 })();

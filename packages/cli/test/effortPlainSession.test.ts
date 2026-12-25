@@ -4,7 +4,7 @@
 // --effort. Factory agents keep the four-choice rules and their Factory
 // default. The real Claude and Codex adapters run fake binaries, so every
 // assertion is on the actual Claude argv and Codex turn/start params.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,8 @@ import { Claude } from "../src/claude";
 import { Codex } from "../src/codex";
 import { Roles } from "../src/roles";
 
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 const owner = { kind: "user", id: "owner" } as const;
 const all = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const agentSpec = (name: string) => ({ name, description: "Effort fixture.", instructions: "Reply.", mode: "on-demand" });

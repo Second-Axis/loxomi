@@ -2,7 +2,7 @@
 // store, pool and Claude adapter, against FakeClaudeOAuth and a fake `claude`. What must hold: only the teammate starts
 // it, after confirming the notice; it runs only turns they started; nobody can read the token or the account's email;
 // removing the account or the teammate deletes the login. No real sign-in, credential, Keychain item or endpoint is used.
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,8 @@ import { ClaudeSignins } from "../src/claudeSignin/store";
 import { TeamStore, teamSettingsApi, type AccountView, type LoginClient } from "../src/teamCredentials";
 import { FakeClaudeOAuth, fakeClaudeAgent, fileKeys, memoryKeys } from "./fakeClaudeOAuth";
 
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 const owner: Principal = { kind: "user", id: "aakash", name: "aakash" };
 const kabir: Principal = { kind: "user", id: "kabir" }, riya: Principal = { kind: "user", id: "riya" };
 const agent: Principal = { kind: "agent", id: "backend-lead" };
@@ -160,7 +162,7 @@ test("it runs only turns its holder started: never the owner's, another teammate
   expect(await w.names(owner)).toEqual(["signin-owner"]);
   expect(await w.names()).toEqual(["signin-owner"]); // a scheduled turn is the owner's
   expect(await w.names(agent, owner)).toEqual(["signin-owner"]);
-  await expect(w.names(riya)).rejects.toThrow(/riya has no connected subscription/);
+  await expect(w.names(riya)).rejects.toThrow(/You have no account connected here/);
   await expect(w.names(agent)).rejects.toThrow(/no verified initiator/);
 
   // At launch too, whatever chose the account.
@@ -213,7 +215,7 @@ test("turned off it runs nothing; turned on it runs again; a usage refresh asks 
   expect((await w.call(kabir, "PATCH", "/subscriptions/" + id, { enabled: false })).json.subscription).toMatchObject({ provider: "claude", enabled: false });
   expect(await w.row(kabir, id)).toMatchObject({ state: "unavailable", reason: "disabled", pool: { eligible: false } });
   expect(await w.credential(id, kabir)).toBeUndefined();
-  await expect(w.names(kabir)).rejects.toThrow(/no connected subscription/);
+  await expect(w.names(kabir)).rejects.toThrow(/None of your accounts here can be used right now/);
   await w.call(kabir, "PATCH", "/subscriptions/" + id, { enabled: true });
   expect(await w.names(kabir)).toEqual([w.account(id).name]);
   expect((await w.call(kabir, "POST", "/subscriptions/" + id + "/refresh", {})).status).toBeGreaterThanOrEqual(400);
@@ -240,7 +242,7 @@ test("an ended login says so and runs nothing until its holder signs in again, a
   await w.team.memberClaude!.refreshDue();
   expect(await w.row(owner, id)).toMatchObject({ state: "unavailable", reason: "sign_in_again", pool: { eligible: false, reason: "sign_in_again" } });
   expect(await w.credential(id, kabir)).toBeUndefined();
-  await expect(w.names(kabir)).rejects.toThrow(/Claude sign-in has ended.*sign in again in Settings/);
+  await expect(w.names(kabir)).rejects.toThrow(/Claude sign-in has ended\. Sign in again in Settings/);
 
   expect(await w.call(kabir, "POST", "/usage-signins", { label: "Personal Max", replace: id })).toMatchObject({ status: 400, json: { code: "notice_required" } });
   const other = (await w.start(kabir, "Personal Max", { replace: id })).json.signin;
@@ -267,7 +269,7 @@ test("removing the account deletes the login, its key and its config directory; 
   expect(w.stored(id)).toEqual([]);
   expect(await w.credential(id, kabir)).toBeUndefined();
   expect(await w.row(kabir, id)).toBeUndefined();
-  await expect(w.names(kabir)).rejects.toThrow(/no connected subscription/);
+  await expect(w.names(kabir)).rejects.toThrow(/You have no account connected here/);
   expect((await w.credential(kept, riya))!.secret).toMatch(/^fake-at-/);
   // The account can be connected again, as a new sign-in.
   expect(await w.signIn(kabir, "Personal Max", EMAIL)).not.toBe(id);
@@ -297,7 +299,7 @@ test("the owner removing the teammate deletes their login for good, and one they
   expect(await w.credential(id, kabir)).toBeUndefined();
   // Added again, they start with nothing.
   w.team.setMember(owner, FACTORY, "kabir", "user");
-  await expect(w.names(kabir)).rejects.toThrow(/no connected subscription/);
+  await expect(w.names(kabir)).rejects.toThrow(/You have no account connected here/);
   expect(await w.row(owner, id)).toBeUndefined();
 });
 

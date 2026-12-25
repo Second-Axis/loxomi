@@ -21,7 +21,7 @@ export type AgentName = { id:string; name:string };
 export type Exchange = { text:string; at:string; to:AgentName | null; state:"sent" | "read" | "answered"; answer?:{ text:string; by:AgentName; at:string } };
 export type Message = {
   state:State; label:string; headline:string; text:string; line:string; about?:string; progress?:string; by:AgentName | null; at:string;
-  act?:"retry" | "adopt"; replyTo?:AgentName; reply?:Exchange;
+  act?:"retry" | "adopt"; connect?:"first" | "another"; times?:unknown[]; replyTo?:AgentName; reply?:Exchange;
 };
 
 export type TaskSummary = {
@@ -77,9 +77,18 @@ export type QueueWorker = { id:string; name:string; running?:boolean; paused?:bo
 // names: what retired agents were called, by id. An older host sends none.
 // principal: the member sign-in's own principal, added by the local bridge (never a host field).
 // agents (task 702): how many work now, the coordinator not counted. problem: the host's sentence when it can't measure
-// its computer (owner only). Absent on older hosts.
+// its computer (owner only). paused (task 1242): when the Mac slept in the last day while jobs were open, in ms, the newest
+// last (owner only). Absent on older hosts.
+export type Pause = { from:number; to:number };
+/** One line for one pause, in the reader's own time. The day is named unless it is today. */
+export function pauseText({ from, to }:Pause, now = Date.now()) {
+  const day = (at:number) => new Date(at).toDateString(), time = (at:number, date:boolean) => new Date(at).toLocaleString([],
+    { ...(date ? { weekday:"short", month:"short", day:"numeric" } : {}), hour:"numeric", minute:"2-digit" });
+  const today = day(from) === day(now);
+  return "The Mac was asleep from " + time(from, !today) + " to " + time(to, day(to) !== day(from)) + ". Agents were paused in that time.";
+}
 export type Board =
-  | { access:"ready"; agents?:{ working:number; problem?:string }; canCreate:boolean; canEdit:boolean; reason?:string; role?:string; workers:QueueWorker[]; tasks:TaskSummary[];
+  | { access:"ready"; agents?:{ working:number; problem?:string; paused?:Pause[] }; canCreate:boolean; canEdit:boolean; reason?:string; role?:string; workers:QueueWorker[]; tasks:TaskSummary[];
     next?:string | null; principal?:string; names?:Record<string, string> }
   | { access:"unsupported" | "forbidden"; message:string };
 
@@ -120,7 +129,7 @@ function decodeMessage(v:unknown):Message | null {
   return { state, label:str(r.label, 80), headline:str(r.headline, 300), text:str(r.text, 4000), line:str(r.line, 400) || str(r.text, 400),
     by:agentName(r.by), at:str(r.at, 40), ...(typeof r.about === "string" && r.about ? { about:str(r.about, 1000) } : {}),
     ...(typeof r.progress === "string" && r.progress ? { progress:str(r.progress, 80) } : {}),
-    ...(r.act === "retry" || r.act === "adopt" ? { act:r.act } : {}), ...(replyTo ? { replyTo } : {}), ...(reply ? { reply } : {}) };
+    ...(r.act === "retry" || r.act === "adopt" ? { act:r.act } : {}), ...(r.connect === "first" || r.connect === "another" ? { connect:r.connect } : {}), ...(Array.isArray(r.times) ? { times:r.times.slice(0, 4) } : {}), ...(replyTo ? { replyTo } : {}), ...(reply ? { reply } : {}) };
 }
 // A host from before task 714 sends no message. This says only what the status says. An old note is never shown as
 // the present reason.
@@ -190,10 +199,13 @@ function decodeActivity(value:unknown):Activity | null {
   return a;
 }
 
+const pauses = (v:unknown):Pause[] => (Array.isArray(v) ? v.map(obj) : [])
+  .filter(p => int(p.from) !== null && int(p.to) !== null && (p.from as number) < (p.to as number)).map(p => ({ from:p.from as number, to:p.to as number })).slice(-5);
+
 export function decodeBoard(value:unknown):Board {
   const r = obj(value);
   if (r.access === "unsupported" || r.access === "forbidden") return { access:r.access, message:str(r.message, 400) };
-  const agents = obj(r.agents), working = int(agents.working);
+  const agents = obj(r.agents), working = int(agents.working), paused = pauses(agents.paused);
   // The host nests the viewer's rights under viewer; the bridge sends this board already decoded
   // (flat). Both shapes decode the same, so decoding again never drops canCreate, canEdit or role.
   const viewer = r.access === "ready" ? r : obj(r.viewer);
@@ -205,7 +217,8 @@ export function decodeBoard(value:unknown):Board {
   return { access:"ready", canCreate:viewer.canCreate === true, canEdit:viewer.canEdit === true,
     ...(typeof viewer.reason === "string" && viewer.reason ? { reason:str(viewer.reason, 400) } : {}),
     ...(typeof viewer.role === "string" && viewer.role ? { role:str(viewer.role, 20) } : {}), workers, tasks,
-    ...(working !== null ? { agents:{ working, ...(typeof agents.problem === "string" && agents.problem ? { problem:str(agents.problem, 300) } : {}) } } : {}),
+    ...(working !== null ? { agents:{ working, ...(typeof agents.problem === "string" && agents.problem ? { problem:str(agents.problem, 300) } : {}),
+      ...(paused.length ? { paused } : {}) } } : {}),
     ...(names.length ? { names:Object.fromEntries(names.map(([id, name]) => [id, name.slice(0, 80)])) } : {}),
     // A malformed cursor ends paging rather than looping.
     ...("next" in r ? { next:cursor(r.next) } : {}),
@@ -336,6 +349,11 @@ export function effectiveCaps(task:TaskSummary, board:{ canEdit:boolean }):Caps 
 }
 
 export const retryable = (status:string) => status === "cancelled" || status === "blocked";
+/** Whether this viewer gets the Retry that the message names, in the ticket and on its card. */
+export const offersRetry = (t:TaskSummary, caps:Caps) => t.message.act === "retry" && caps.canRetry && retryable(t.status);
+/** The steps that a card in "Needs you" offers, because its words name them. An open question has its own answers and field there. */
+export const cardSteps = (t:TaskSummary, caps:Caps, owner:boolean) => ({ retry:offersRetry(t, caps), adopt:owner && t.message.act === "adopt",
+  reply:caps.canComment && !t.ownerAsk && t.message.act !== "adopt" });
 // Status changes under canResolve: everything except cancelling and retrying.
 export const resolveStatuses = ["queued", "in_progress", "blocked", "in_review", "paused", "done"] as const;
 

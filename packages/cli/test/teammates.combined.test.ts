@@ -16,7 +16,7 @@ test("teammates join, chat on their own or a shared account, never reach the own
     const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
     expect(out.split("\n").filter((l) => l.startsWith("FAIL")).join("\n") + (code ? "\n" + out.slice(-3000) + err.slice(-3000) : "")).toBe("");
     // Six steps need the macOS sandbox.
-    expect(out.match(/^PASS /gm)?.length).toBe(hasLocalSandbox ? 37 : 31);
+    expect(out.match(/^PASS /gm)?.length).toBe(hasLocalSandbox ? 38 : 32);
     expect(out).toContain("ALL PASS");
   } finally { rmSync(home, { recursive: true, force: true }); }
-}, 90_000);
+}, 300_000); // 6 seconds alone, and up to 217 on a very busy Mac (task 1472).

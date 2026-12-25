@@ -139,7 +139,10 @@ run("a stranger is refused everywhere; an invited teammate signs in, pairs and w
   const seen = await call(MATE, { op: "directory" });
   expect(seen.status).toBe(200);
   const agents = seen.json.workers as Record<string, unknown>[];
-  expect(agents.map(w => w.name)).toContain("orchestrator");
+  // Everyone but the owner's own Orchestrator, whose chat nobody else opens (task 1336).
+  const owners = ((await call(OWNER, { op: "directory" })).json.workers as Record<string, unknown>[]).find(w => w.name === "orchestrator")!;
+  expect([agents.some(w => String(w.name).startsWith("orchestrator-")), agents.some(w => w.name === "orchestrator")]).toEqual([true, false]);
+  expect(await call(MATE, { op: "detail", session: owners.agentId })).toMatchObject({ status: 403, json: { code: "owner_chat" } });
   for (const w of agents) for (const k of ["model", "effort", "permissions", "job", "waitingApproval"]) expect(w).not.toHaveProperty(k);
   expect(await call(MATE, { op: "detail", session: agents[0]!.agentId })).toMatchObject({ status: 200, json: { role: "driver", you: "user:" + MATE, approvals: [] } });
   for (const op of ["stop", "approvals", "monitors", "host-stats", "machines", "model", "new", "create"])

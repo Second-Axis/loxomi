@@ -19,6 +19,8 @@ final class ChatModel {
     var running = false
     var pending: [Pending] = []
     var notice: String?
+    /// The host doesn't open this chat to this person, in its words. Nothing more is asked for.
+    private(set) var closed: String?
     var stopping = false
     var acting = Set<String>()
     /// The images in the composer. They stay when the chat is left and opened again.
@@ -65,6 +67,7 @@ final class ChatModel {
     }
 
     private func start() {
+        guard closed == nil else { return }
         if stream == nil { stream = Task { [weak self] in await self?.run() } }
         if poller == nil {
             poller = Task { [weak self] in
@@ -108,6 +111,7 @@ final class ChatModel {
                     }
                 }
             } catch is CancellationError { return }
+            catch let e as LMError where e.isOwnersChat { return close(e.message) }
             catch {
                 notice = live ? nil : message(error)
             }
@@ -143,7 +147,19 @@ final class ChatModel {
     func refreshDetail() async {
         do { detail = try await client.detail(ref, session: session) }
         catch is CancellationError {}
+        catch let e as LMError where e.isOwnersChat { close(e.message) }
         catch { if detail == nil { notice = message(error) } }
+    }
+
+    private func close(_ reason: String) {
+        closed = reason
+        notice = nil
+        entries = []
+        rows = []
+        activityLine = nil
+        pending = []
+        status = "Closed"
+        stop()
     }
 
     /// Whether a turn is under way: the directory's running flag, or one this chat can see.

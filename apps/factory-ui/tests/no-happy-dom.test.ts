@@ -1,6 +1,6 @@
 // #1321: happy-dom is a test-only DOM. No app code (app/, lib/, components/) may import it, so it can't
 // reach the Next or hosted bundles. A test that uses it must register the globals and remove them again;
-// npm test runs each such file as its own `bun` step.
+// npm test (scripts/test.ts) runs each file as its own `bun` step.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -55,6 +55,6 @@ function tree(root: string) {
   assert.deepEqual(unbalanced, [], "register and unregister happy-dom's globals in: " + unbalanced.join(", "));
   const users = [...files].filter(([path, text]) => path.startsWith("tests/") && domImport.test(text)).map(([path]) => path).sort();
   const script = JSON.parse(readFileSync(join(import.meta.dir, "../package.json"), "utf8")).scripts.test as string;
-  for (const path of users) assert.ok(script.split(" && ").includes("bun " + path), path + " runs as its own npm test step");
+  for (const path of users) assert.ok(script.split(" ").includes(path), path + " runs as its own npm test step");
   console.log(`PASS happy-dom stays test-only: no import under app/, lib/ or components/; ${users.length} DOM test file(s), each its own step`);
 }

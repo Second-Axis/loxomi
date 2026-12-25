@@ -139,14 +139,14 @@ test("schedule: a benchmark host or an opted-out owner starts nothing", async ()
   expect(calls).toBe(0);
 });
 
-test("claudeCodeVersion follows the launcher's target, so a host sees an update without a restart", () => {
+test("claudeCodeVersion follows the launcher's target, so a host sees an update without a restart", async () => {
   const { versions, launcher } = nativeHome(`echo "2.1.346 (Claude Code)"`);
-  expect(claudeCodeVersion(launcher)).toEqual([2, 1, 346]);
+  expect(await claudeCodeVersion(launcher)).toEqual([2, 1, 346]);
   writeFileSync(join(versions, "2.1.357"), `#!/bin/sh\necho "2.1.357 (Claude Code)"\n`);
   chmodSync(join(versions, "2.1.357"), 0o755);
   unlinkSync(launcher);
   symlinkSync(join(versions, "2.1.357"), launcher);
-  expect(claudeCodeVersion(launcher)).toEqual([2, 1, 357]);
+  expect(await claudeCodeVersion(launcher)).toEqual([2, 1, 357]);
 });
 
 test("schedule: an opt-out the owner adds to settings later stops further updates without a restart", async () => {

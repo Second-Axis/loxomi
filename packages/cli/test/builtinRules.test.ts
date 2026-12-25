@@ -28,8 +28,21 @@ const init = async (...args: string[]) => {
   return dir;
 };
 const shipped = loadFactory(TEMPLATE);
-const instructions = (r: FactoryRuntime, id: string) => r.instructions(id).split("\nOpen tasks ")[0]!;
+const instructions = (r: FactoryRuntime, id: string) => r.instructions(id);
 const skills = (team: typeof shipped, role: string) => [...team.roles.get(role)!.skills.values()].map((s) => [s.name, s.body]);
+
+test("\"opus\" written by hand in a team's files is the newest Opus for every agent, and the files stay as they are", async () => {
+  const folder = await init();
+  edit(folder, "factory.json", json((c) => { c.defaultModel = "opus"; }));
+  edit(folder, "agents/setup/agent.json", json((c) => { c.model = "opus"; }));
+  edit(folder, "agents/orchestrator/agent.json", json((c) => { c.model = "claude-opus-5-5"; }));
+  const before = files(folder), { team } = start(folder);
+  expect([team.defaultModel, team.agents.get("setup")!.model, team.agents.get("orchestrator")!.model])
+    .toEqual(["claude-opus-5-6", "claude-opus-5-6", "claude-opus-5-5"]);
+  const r = new FactoryRuntime(team, ":memory:");
+  try { expect(r.spawn("orchestrator", "general", "A job", "Read your assigned Queue task.").model).toBe("claude-opus-5-6"); } finally { r.close(); }
+  expect(files(folder)).toEqual(before);
+});
 
 test("a project from 2026-12-19 that nobody changed follows the installed rules and keeps its folder", () => {
   const folder = copy(EARLIER), before = files(folder);

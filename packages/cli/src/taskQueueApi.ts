@@ -1,4 +1,5 @@
-import { APPROVE, approvalAsk, DENY, sameAnswer, QueueError, type Change, type ContributionCard, type MessageBoard, type OwnerAsk, type OwnerMessage, type Principal, type TaskQueue, type TaskSummary, type TaskViewer } from "@secondaxis/core";
+import { APPROVE, approvalAsk, DENY, sameAnswer, QueueError, type Change, type ContributionCard, type MessageBoard, type OwnerAsk, type OwnerMessage, type Principal, type TaskQueue, type TaskSummary, type TaskViewer, type Wait } from "@secondaxis/core";
+import { OWNERS_CHAT } from "@secondaxis/server";
 
 // Human controls for the shared Factory task queue, mounted under the
 // existing header-bearer /factories route. Authority comes only from the
@@ -16,9 +17,11 @@ export type TaskHost = {
   workers(): { id: string; name: string; running: boolean; paused: boolean; queuedJobs: number }[];
   /** What retired agents were called, by id. Their finished tasks keep them as the assignee. */
   names(): Record<string, string>;
+  /** The agent that a person's order for this one goes to: for the owner's Orchestrator, a teammate's own. Undefined: nobody. */
+  orderedFrom?(agent: string, person: string): string | undefined;
   active(task: number): boolean;
   /** The message on a task's ticket, as this reader may see it. */
-  message(task: number, viewer?: Extract<TaskViewer, { owner: false }>, held?: string | null): OwnerMessage;
+  message(task: number, viewer?: Extract<TaskViewer, { owner: false }>, held?: Wait | null): OwnerMessage;
   /** Who asked for a task, by name. Undefined when that is the reader, or nobody did. */
   askedBy?(task: number, reader: string): string | undefined;
   /** What people call a person here, never their address. */
@@ -40,9 +43,9 @@ export type TaskHost = {
   /** Owner adopts an `initiator_unattributed` task: it runs once for them. */
   adopt?(author: Principal, task: number): Change;
   /** How many agents work now and the most that may. problem: what can't be measured, for the owner only. */
-  agents?(): { working: number; max: number; problem?: string };
+  agents?(): { working: number; max: number; problem?: string; paused?: { from: number; to: number }[] };
   /** Why tasks wait for a start, by task. Without `numbers`, nothing about the machine's load, which is the owner's to see. */
-  waiting?(numbers: boolean): Map<number, string>;
+  waiting?(numbers: boolean, reader: string): Map<number, Wait>;
   /** Owner only: the full text of what a teammate brings with this task. */
   brought?(task: number): ContributionCard | undefined;
   /** Owner only: how much work is kept for adoption. Counts, never content. */
@@ -128,21 +131,21 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           limit: limit === undefined ? undefined : Number(limit) });
         return reply(200, { version: 1, posts: posts.map(by), ...rest });
       }
-      let waits: Map<number, string> | undefined;
-      const waiting = (id: number) => (waits ??= host.waiting?.(owner) ?? new Map()).get(id);
+      let waits: Map<number, Wait> | undefined;
+      const waiting = (id: number) => (waits ??= host.waiting?.(owner, principal.id) ?? new Map<number, Wait>()).get(id);
       // The owner reads who a question was put to. Whoever it was put to knows.
       const shown = ({ askedOf, ...ask }: OwnerAsk) => ({ ...withStarter(queue, host.owner, askedOf ? { ...ask, askedOf } : ask),
         askedOf: owner && askedOf ? host.person(askedOf) : undefined });
       /** Who a question in the history was put to, when that is a teammate. */
       const asker = (a: { kind: string; ask?: string }) => {
-        const of = a.kind === "owner_ask" && a.ask ? queue.findAsk(a.ask)?.askedOf : undefined;
+        const of = a.kind === "owner_ask" ? queue.askedOf(a.ask) : undefined;
         return of === undefined ? {} : { asked: of === principal.id ? "you" : host.person(of) };
       };
       const mine = (ask: OwnerAsk | undefined) => ask?.askedOf === principal.id ? ask : undefined;
       // An ask is between an agent and the person it is put to. The state of the owner's reply is the owner's.
       const asked = (id: number) => {
         if (!owner) {
-          const ask = mine(queue.openAsk(id));
+          const ask = queue.putTo(id, principal.id);
           return ask ? { ownerAsk: shown(ask) } : {};
         }
         const { ownerAsk, ownerReply } = queue.forOwner(id);
@@ -153,7 +156,7 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
       const summary = ({ needsPerson: _, ...t }: TaskSummary) => ({
         ...t,
         requester: named(t.requester),
-        ...(waiting(t.id) ? { waiting: waiting(t.id) } : {}),
+        ...(waiting(t.id) ? { waiting: waiting(t.id)!.text } : {}),
         ...asked(t.id),
         active: host.active(t.id),
         ...((askedBy) => askedBy && { askedBy })(host.askedBy?.(t.id, principal.id)),
@@ -210,12 +213,14 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           limit: 500,
         });
         const capacity = owner || host.memberCapacity();
+        // A teammate can't order from the owner's Orchestrator, so it is only a name on its tasks.
+        const all = host.workers(), open = all.filter((w) => owner || !host.orderedFrom || host.orderedFrom(w.id, principal.id) === w.id);
         return reply(200, {
           version: 1,
           viewer: { role: level, canCreate: capacity, canEdit: owner, ...(capacity ? {} : { reason: "capacity_not_team" }) },
-          workers: owner ? host.workers() : host.workers().map(({ id, name, running, paused }) => ({ id, name, running, paused })),
+          workers: owner ? all : open.map(({ id, name, running, paused }) => ({ id, name, running, paused })),
           ...(host.agents ? { agents: owner ? host.agents() : { working: host.agents().working } } : {}),
-          names: host.names(),
+          names: { ...host.names(), ...Object.fromEntries(all.filter((w) => !open.includes(w)).map((w) => [w.id, w.name])) },
           ...(owner && host.unattributed ? { unattributed: host.unattributed() } : {}),
           tasks: tasks.map(summary),
         });
@@ -226,9 +231,13 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
           only(b, ["request", "title", "assignee", "urgency", "tags", "requestKey"]);
           if (typeof b.assignee !== "string" || !host.workers().some((w) => w.id === b.assignee))
             throw new HttpError(400, "invalid", "assignee must be a Factory agent");
+          // An app from before the owner's chat was closed still offers that Orchestrator.
+          const own = host.orderedFrom ? host.orderedFrom(b.assignee, principal.id) : b.assignee;
+          if (own === undefined) throw new HttpError(403, "owner_chat", OWNERS_CHAT);
+          b.assignee = own;
           key(b);
           if (!host.memberCapacity()) throw capacityError();
-          if (!host.inboxRoom(b.assignee)) throw new HttpError(503, "provider_unavailable", "Agent inbox unavailable");
+          if (!host.inboxRoom(own)) throw new HttpError(503, "provider_unavailable", "Agent inbox unavailable");
         }
         const change = queue.create(author, {
           text: b.request, title: b.title, assignee: b.assignee, urgency: b.urgency, tags: b.tags,
@@ -285,12 +294,12 @@ export function taskQueueApi(host: TaskHost, role: (p: Principal, factory: strin
       if (id !== undefined && sub === "asks" && ask !== undefined && act === "answer" && method === "POST") {
         // Only the person it is put to answers: the owner, or the teammate whose job it is. No other text on the task counts.
         visible(id);
-        const put = queue.findAsk(ask);
-        if (owner ? put?.askedOf : !mine(put)) throw owner ? new HttpError(403, "forbidden", "This question is for " + host.person(put!.askedOf!)) : forbidden();
-        if (!owner && !host.memberCapacity()) throw capacityError();
+        const waiting = queue.approvals.get(ask), put = waiting ? approvalAsk(waiting) : queue.findAsk(ask);
+        if (owner ? put?.askedOf : !mine(put)) throw owner ? new HttpError(403, "forbidden", (waiting ? "This approval is for " : "This question is for ") + host.person(put!.askedOf!)) : forbidden();
+        // An answer starts a turn on the teammate's account. A call that waits already has its turn.
+        if (!owner && !waiting && !host.memberCapacity()) throw capacityError();
         const b = await body();
         only(b, ["answer", "text"]);
-        const waiting = queue.approvals.get(ask);
         if (waiting) {
           // A tool call that waits for approval, not a question. The broker decides who may answer, as in every other place.
           if (waiting.task !== id) throw notFound();

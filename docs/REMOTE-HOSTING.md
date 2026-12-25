@@ -8,7 +8,7 @@ It has three parts, and you choose where the first two run:
 |---|---|---|---|---|
 | Page | static files: the factory UI, built with your relay's address | served by the relay itself, or by any static host with HTTPS | the relay address, OAuth client id and domain, all public | `packages/remote/{hosted,web,scripts}` |
 | Relay | one small Bun process that passes requests to the home machine | your own machine, or any machine or container service that keeps one instance running, behind TLS | SHA-256 of each connector secret, and workspace names | `packages/remote/src/relay.ts` |
-| Connector | the child process LM runs beside the Factory host | the home machine | the connector secret (0600 file); Google's public keys; member bearers and their Google `sub` pins, in memory only | `packages/remote/src/connector.ts` |
+| Connector | the child process LM runs beside the Factory host | the home machine | the connector secret (0600 file); Google's public keys; member bearers and their Google `sub` pins, sealed in `members.json` ([what ends them](factory-team.md#restarts-and-removal)) | `packages/remote/src/connector.ts` |
 
 ```
 phone / laptop ──HTTPS──▶ page (static files, public config only)
@@ -208,6 +208,8 @@ Its log has one line per request with the first 16 characters of the project's i
 
 The Settings operations: enroll (one-time pairing), factories, team, capacity, member-set, member-remove, credential-add/toggle/remove, login-start/status/cancel, subscription-toggle/remove/refresh and job. The host applies its own rules to each. Only the owner changes capacity. Admins manage members. Users manage their own keys and subscriptions.
 
+Members also read and write in the agents' chats and answer the questions that are theirs ([rules](factory-team.md#teammates-in-agent-chats)). The owner's Orchestrator chat stays closed to them. The operations are `MEMBER_CHAT_OPS` in [policy.ts](../packages/remote/src/policy.ts).
+
 The member Queue has five more operations (host contract in [`factory-task-queue.md`](factory-task-queue.md)). Each maps to exactly one host route:
 
 | Op | Host route | Fields |
@@ -220,7 +222,7 @@ The member Queue has five more operations (host contract in [`factory-task-queue
 
 The connector checks shapes and the host's own text limits: 32000 characters for request, result, note and text; 200 for title and requestKey; up to 20 tags. Any other field is rejected with 400 before the host sees the request. Visibility, edit rights and caps are decided by the host alone, and its 403 `forbidden`, 404 `task_not_found`, 409 `conflict` (with the current task) and 201/200 pass through. Task text, results and discussion travel only in the response to the paired member. Logs record only the op and status, plus the member id.
 
-Sessions, conversation events, approvals and agent configuration belong to the owner. The host refuses them for members.
+The owner's own sessions, the owner's approvals and agent configuration belong to the owner. The host refuses them for members.
 
 ## Security properties (covered by `bun test packages/remote`)
 
@@ -230,7 +232,7 @@ Sessions, conversation events, approvals and agent configuration belong to the o
 - **Membership and role come from the host only.** The member's own bearer calls `/factories/*`, and the host applies its roles. A non-member of a particular Factory gets the host's 404 `factory_not_found`, and the pairing stays. The relay keeps no roster and asserts no role, so the UI renders from the host's `viewer` and `canManage`.
 - **Relay compromise.** Since the connector re-verifies the Google token and pins the `sub`, a compromised relay can't make up an identity. It could replay a live token it saw, for up to that token's lifetime of about an hour, but only as that member and within the member's host role. It holds no bearer, code or owner credential.
 - **Every request needs a live Google session.** Signing out or letting the token expire stops access immediately. The pairing isn't tied to a short host TTL, so the admin doesn't need to step in again.
-- **Revocation.** An admin removes the member in Teammates (host `DELETE /factories/:id/members/:id`). The member's next request gets 404. The connector confirms with `GET /factories`, which returns `[]`, and then drops the bearer. Later requests get `enrollment_required`, and any outstanding code is revoked. If the host answers 401 to a bearer, that bearer is dropped too. A same email with a different Google `sub` (a recreated account) drops the binding. A host restart or connector restart forgets every bearer, so members pair again with a re-issued code.
+- **Revocation.** An admin removes the member in Teammates (host `DELETE /factories/:id/members/:id`). The member's next request gets 404. The connector confirms with `GET /factories`, which returns `[]`, and then drops the bearer. Later requests get `enrollment_required`, and any outstanding code is revoked. If the host answers 401 to a bearer, that bearer is dropped too. A same email with a different Google `sub` (a recreated account) drops the binding. The host ends a removed member's bearers for good, also when the same person is added again. A restart of the host or the connector ends no pairing ([what is kept where](factory-team.md#restarts-and-removal)).
 - **The owner bearer stays home.** For members, the connector reads only the loopback `base` from `~/.loxomi/servers/<id>.json`, never its token, and the fake host in the tests fails the run if a member's request carries the owner bearer. For an approved owner, the connector's process reads the bearer for each request to the host and removes it from every reply.
 - **No credentials cross the relay.** Credential-named fields (token, secret, keyHash, path, identityToken, enrollmentToken and similar) are dropped from host responses. A contributed API key echoed by the host is replaced by `[redacted]`. Member responses never contain a bearer. The only code a response carries is the one `member-set` returns to the admin who created it. Pairing replies echo nothing back.
 - **Nothing secret in the bundle.** The build reads three public variables. It fails if the output contains a loopback address or route (`/api/factory`, `X-Factory`, `127.0.0.1`), a token marker (`sau_`, `sah_`, `ownerToken`, `lxf_member`), a private key, or the value of any secret-named build variable. The ID token is held in page memory only, never in storage or cookies.
@@ -300,6 +302,8 @@ Page build (public values):
 
 Optional build inputs: `REMOTE_UI_ROOT` (defaults to `apps/factory-ui`; read only) and `BUN_BIN`. To build only the page, run `node packages/remote/scripts/build-web.mjs`; it writes `packages/remote/dist`, or `REMOTE_WEB_OUT`.
 
+Every build checks its page before it reports success (`packages/remote/scripts/hosted-load.ts`): no name in `app.js` is missing, and the page starts. LM.app and the npm package build their page the same way. Bun before 1.4.1 can drop code by chance on a busy computer and still report success ([oven-sh/bun#40606](https://github.com/oven-sh/bun/issues/40606)). If the build fails with "is used and never defined", run it again. The broken file is kept in `packages/remote/.broken-pages`.
+
 Without any of these variables, the build reads a public values file with the connector's fields: `relayUrl` (`wss://lm.example.com/v1/connect`), `connectorId`, `googleClientId`, and `workspaceDomain` or `ownerEmail`. It uses `REMOTE_PUBLIC_CONFIG=<path>` when set, else `packages/remote/remote.local.json` when present. That file is git-ignored and holds your deployment's values. LM's **Settings › Remote access** switch reads the same file when it turns remote access on. The committed `packages/remote/remote.public.json` has empty values, so a copy of the repository targets no relay or OAuth client until you add yours.
 
 Unconfigured page: `REMOTE_UNCONFIGURED=1` with none of the three variables set (a partial config is refused), or a build that finds no values anywhere (it says so on stderr). It has the same `app.js`, an empty `config.js`, no Google script, and a CSP of `connect-src 'none'`. It shows "This deployment is not configured." and contacts nothing. Use it to check a static host before the OAuth client and relay exist. `build-relay.ts` refuses to build without values.
@@ -334,13 +338,10 @@ Connector (home machine). LM sets these from its own settings; you need them onl
 
 1. An owner or admin adds the member's Google account email in Settings → Teammates, as admin or user. The member id is `user:<lowercase email>`.
 2. The host shows a single-use enrollment code. The admin passes it to the member privately. With a [Google client for LM.app](#joining-from-lmapp), it is one message with the download link, the steps and the code.
-3. In LM.app the member chooses **Join a Team…** and pastes the message ([how it works](factory-team.md#joining-from-lmapp)). Without LM.app the member opens the page, signs in with Google and enters the code once. If the code is lost, used by the wrong person, or the home host restarts, the admin re-issues one.
+3. In LM.app the member chooses **Join a Team…** and pastes the message ([how it works](factory-team.md#joining-from-lmapp)). Without LM.app the member opens the page, signs in with Google and enters the code once. If the code is lost or used by the wrong person, the admin re-issues one. A restart of LM needs no new code.
 
 ## Known gaps and dependencies
 
-- **Host gap: removal doesn't kill the bearer.** The host answers a removed member's bearer with 404 and `[]`, but it doesn't revoke the `sah_` bearer. The connector drops its copy. However, if an admin re-adds the member before the connector sees the removal, the old bearer works again. The host should revoke bearers on removal.
-- **Re-pairing after restarts.** Bearers are deliberately held in memory only, so a home host or connector restart requires a re-issued code per member.
-- **No conversations for members.** The host gives members no session access, so sessions, events, approvals and agents are the owner's alone.
 - **Single relay instance.** Pending requests live in memory. A restart drops in-flight calls, and the connector reconnects with backoff.
 - **Mutual authentication.** The connector authenticates with a bearer secret over TLS, and the relay through its TLS certificate. mTLS would be a hardening step.
 - **Bun client quirk (test-only).** After the relay stops reading an oversized upload, Bun's fetch client can reuse that socket even though the response says `Connection: close`. The test therefore sends that upload without pooling. Browsers and TLS terminators don't reuse a connection the server closed.

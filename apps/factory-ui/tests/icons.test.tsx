@@ -17,8 +17,9 @@ const entry = (n:IconName) => icons[n] as { ios:string; icon:unknown; tone?:stri
 
 // ---- the iPhone
 // Symbols that aren't an icon for a thing: Markdown's checkboxes (the page has real ones), the dot of an activity without
-// a kind of its own, and the iPad's empty column.
-const phoneOnly = new Set(["checkmark.square.fill", "square", "circle.fill", "rectangle.on.rectangle"]);
+// a kind of its own, and the iPad's empty column. The page has no share sheet, and no page of its own for one teammate, which
+// says so once they are gone.
+const phoneOnly = new Set(["checkmark.square.fill", "square", "circle.fill", "rectangle.on.rectangle", "square.and.arrow.up", "person.crop.circle.badge.xmark"]);
 export function symbols(swift:string) {
   const found = new Set([...swift.matchAll(/system(?:Image|Name): "([a-z0-9.]+)"/g)].map(m => m[1]!));
   // A choice in place, systemName: ok ? "a" : "b", and every value a `symbol` property or function can have.

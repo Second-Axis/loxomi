@@ -62,11 +62,12 @@ struct ClaudeSignin: Equatable, Sendable {
     }
 }
 
-/// What a team read says about this project's Factory, for Settings › Accounts.
+/// What a team read says about this project's Factory, for Settings › Accounts and Teammates.
 enum TeamAnswer: Equatable, Sendable {
     /// canSignIn: the team answer has canAdd.usageSignin, so the owner can Sign in with Claude here.
     /// accounts: the agent accounts the Mac lists; nil when this host version doesn't report accounts.
-    case ok(canSignIn: Bool, accounts: [ConnectedAccount]?)
+    /// people: who is in the Factory; nil when this host version doesn't list them.
+    case ok(canSignIn: Bool, accounts: [ConnectedAccount]?, people: TeamPeople? = nil)
     case unauthorized(String)
     case unsupported(String)
 
@@ -81,7 +82,8 @@ enum TeamAnswer: Equatable, Sendable {
             // Presence only (#2442 r11): the bridge passes `true`, the host `{method: "signin"}`.
             let offer = json["canAdd"]?["usageSignin"]
             self = .ok(canSignIn: offer?.bool == true || offer?.object != nil,
-                       accounts: json["accounts"]?.array.map { $0.compactMap(ConnectedAccount.init(json:)).filter(\.isListed) })
+                       accounts: json["accounts"]?.array.map { $0.compactMap(ConnectedAccount.init(json:)).filter(\.isListed) },
+                       people: TeamPeople(json: json))
         }
     }
 }

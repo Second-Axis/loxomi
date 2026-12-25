@@ -66,17 +66,22 @@ describe("google workspace verification", async () => {
 
 describe("remote surface and routes", () => {
   test("a member's remote ops are Settings, team jobs, the Queue, the questions put to them, agent chats, their own MCP servers, sharing their own accounts, the message board, their own Claude sign-in, the agents they bring, a program's sign-in and their own connections from outside; owner operations are not", () => {
-    for (const op of ["directory", "detail", "events", "send", "queued", "unsend", "answer", "resolve", "message-board", "mcp-list", "mcp-add", "mcp-remove", "account-share", "account-uses", "task-asks", "task-answer",
+    for (const op of ["directory", "detail", "events", "send", "queued", "unsend", "send-now", "answer", "resolve", "message-board", "mcp-list", "mcp-add", "mcp-remove", "account-share", "account-uses", "task-asks", "task-answer",
       "usage-signin-start", "usage-signin-status", "usage-signin-code", "usage-signin-cancel", "bring-agents", "connect-choices", "connect-approve",
       "connections", "connection-add", "connection-change", "connection-remove"]) expect(remoteOp(op)).toBe(true);
     for (const op of ["steer", "new", "branch", "approvals", "approval-decide", "host-stats", "stop", "model", "effort", "create", "configure", "merge", "sign-in", "projects", "session", "usage-signin-remove"])
       expect(remoteOp(op)).toBe(false);
     expect(remoteOp("enroll")).toBe(true);
-    expect(REMOTE_OPS.size).toBe(48);
+    expect(REMOTE_OPS.size).toBe(49);
   });
   test("each Settings op maps to exactly one backend v2 route; unknown fields rejected", () => {
     expect(settingsRoute({ op: "team", factory: "fac1" })).toEqual({ method: "GET", path: "/factories/fac1/team" });
     expect(settingsRoute({ op: "member-set", factory: "fac1", member: "user:b@" + DOMAIN, role: "user" }).path).toBe("/factories/fac1/members/b%40corp.example.com");
+    // Task 1338: an admin's "New sign-in code". Without the field the host makes no new code.
+    const set = { op: "member-set", factory: "fac1", member: "b", role: "user" };
+    expect(settingsRoute(set).send).toEqual({ role: "user" });
+    expect(settingsRoute({ ...set, reissue: true }).send).toEqual({ role: "user", reissue: true });
+    for (const reissue of [false, "true", 1]) expect(() => settingsRoute({ ...set, reissue })).toThrow();
     expect(settingsRoute({ op: "job", factory: "fac1", agent: "builder", text: "hi" })).toEqual({ method: "POST", path: "/factories/fac1/jobs", send: { agent: "builder", text: "hi" } });
     // A teammate's agents (task 981). The host reads the contribution itself.
     const contribution = { version: 1, agents: [] };

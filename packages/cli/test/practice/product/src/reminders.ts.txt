@@ -1,0 +1,13 @@
+import { addDays, today } from "./dates";
+import { LOAN_DAYS } from "./loans";
+import { find, type Data } from "./store";
+
+/** The mails that go out today: one for each loan that is due tomorrow. */
+export function reminders(data: Data) {
+  return data.loans
+    .filter((loan) => !loan.returned && addDays(loan.start, LOAN_DAYS - 1) === today())
+    .map((loan) => ({
+      to: loan.member,
+      text: `Hello ${find(data.members, loan.member, "member").name}, please bring back ${find(data.tools, loan.tool, "tool").name} by tomorrow.`,
+    }));
+}

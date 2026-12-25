@@ -88,7 +88,9 @@ describe("mcp connector", () => {
 
   test("http transport: mounts a remote server, echoes the session id, expands ${ENV} in headers", async () => {
     const seen = { auth: "", sessionIds: [] as Array<string | null> };
+    // 127.0.0.1 by name, here and in the address: otherwise the closing request can reach another program on this port.
     const httpServer = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (req) => {
         if (req.method !== "POST") return new Response(null, { status: 405 });
@@ -120,7 +122,7 @@ describe("mcp connector", () => {
       const m = await mount({
         fireflies: {
           type: "http",
-          url: `http://localhost:${httpServer.port}/mcp`,
+          url: `http://127.0.0.1:${httpServer.port}/mcp`,
           headers: { Authorization: "Bearer ${TEST_MCP_TOKEN}" },
         },
       });

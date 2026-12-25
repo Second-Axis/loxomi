@@ -1,0 +1,16 @@
+import { readFileSync, writeFileSync } from "node:fs";
+
+export interface Tool { id: string; name: string; about: string; waiting: string[] }
+export interface Member { id: string; name: string; owes: number }
+export interface Loan { id: number; tool: string; member: string; start: string; due: string; returned?: string }
+export interface Data { tools: Tool[]; members: Member[]; loans: Loan[] }
+
+const file = () => process.env.LEND_DATA ?? new URL("../data/lend.json", import.meta.url).pathname;
+export const load = (): Data => JSON.parse(readFileSync(file(), "utf8"));
+export const save = (data: Data) => writeFileSync(file(), JSON.stringify(data, null, 2) + "\n");
+
+export function find<T extends { id: string | number }>(list: T[], id: string | number, what: string): T {
+  const found = list.find((x) => String(x.id) === String(id));
+  if (!found) throw new Error(`There is no ${what} ${id}.`);
+  return found;
+}

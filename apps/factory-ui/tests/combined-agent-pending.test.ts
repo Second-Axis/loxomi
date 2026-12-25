@@ -249,7 +249,8 @@ const agentText = (f: Feed) => f.entries.filter(e => e.kind === "message.agent")
 async function busy(c: Chat, text: string) {
   arm();
   const k = c.queue.add("HOLD " + text);
-  await until(() => byKey(c.feed, k).length === 1 && streamed > 0, "the agent's long turn to start");
+  // The message can be in the feed before the send is answered, and holdTask reads the answer.
+  await until(() => byKey(c.feed, k).length === 1 && streamed > 0 && c.acks.some(a => a.requestKey === k), "the agent's long turn to start");
   return k;
 }
 // #986's keyed agent inbox is agents.keyedInputs, read from the host before any request (#1261 rev 19). Without it

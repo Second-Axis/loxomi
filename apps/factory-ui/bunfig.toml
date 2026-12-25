@@ -1,0 +1,2 @@
+# The page's tests are scripts (bun tests/<file>), so this is not under [test].
+preload = ["../../scripts/test-tmp.ts"]

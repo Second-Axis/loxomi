@@ -25,8 +25,11 @@ Every two weeks, call `factory_team` and look at what each agent did since the l
 - It found nothing: keep it if the problem is still possible and would matter. Have it check less often if that is enough.
 - Its checks fail or are always skipped: find out why and repair it.
 - The owner's recent sessions and the Queue show a new need that keeps coming back: add an agent, with the same standard of evidence as in the first setup.
+- No task has touched one of the owner's main goals since the last review: give the coordinator one task that names the goal in the owner's words and says how you know that nothing happened.
 
 Change nothing when nothing needs it.
+
+Between reviews, an agent may tell you that its instructions no longer fit what it finds. Check it, and correct them the same day.
 
 ## When a teammate brings agents
 

@@ -1,5 +1,5 @@
-import type { Engine, LedgerLike, ModelOptions, ModelPlanStep, Principal, Routing, SessionEngine } from "@secondaxis/core";
-import { claudeName, discovered } from "./modelCatalog";
+import type { Engine, LedgerLike, ModelOptions, ModelPlanStep, Principal, Routing, SessionEngine, TurnFor } from "@secondaxis/core";
+import { claudeName, claudeVersion, discovered } from "./modelCatalog";
 
 // Keep the picker and the server's accepted names in sync. Never pass
 // arbitrary slash-command text to a child process or a shared ledger.
@@ -11,14 +11,14 @@ const entry = (provider: Engine, id: string, name: string, arg = id): ModelChoic
 
 const AUTO: ModelChoice = { arg: "auto", name: "Auto", summary: "Auto · use this host's routing and fallbacks" };
 // Chats, team definitions and the team template save these values, so they are always offered and always mean
-// the same model. "opus" is Claude Opus 5.5, whatever Claude Code's own `opus` alias points to now. Claude Opus 5.6
-// is the template's default (task 205), so a host whose Claude Code doesn't list it yet still accepts it.
+// the same model. Claude Opus 5.6 is the template's default (task 205), so a host whose Claude Code doesn't list it
+// yet still accepts it. A name without a version is never saved: see newest().
 export const savedChoices: ModelChoice[] = [
   AUTO,
   entry("codex", "gpt-6.3-astra", "GPT-6.3-Astra", "astra-6.3"),
   entry("codex", "gpt-6.2-astra", "GPT-6.2-Astra", "astra-6.2"),
   entry("codex", "gpt-6.2-sol", "GPT-6.2-Sol", "sol-6.2"),
-  entry("claude", "claude-opus-5-5", "Claude Opus 5.5", "opus"),
+  entry("claude", "claude-opus-5-5", "Claude Opus 5.5"),
   entry("claude", "claude-opus-5-6", "Claude Opus 5.6"),
 ];
 // Offered for an engine that has not reported its own list on this host (modelCatalog.ts).
@@ -45,9 +45,20 @@ export function modelChoices(): ModelChoice[] {
   return out;
 }
 
+/** What a Claude name without a version means, such as "opus": the newest model of that family this host knows. Only
+ *  this decides it, for a chat, a team, a file written by hand and the model that Auto uses. */
+function newest(family: string) {
+  const version = (c: ModelChoice) => c.provider === "claude" && c.id ? claudeVersion(c.id) : undefined;
+  return modelChoices().filter((c) => version(c)?.family === family)
+    .sort((a, b) => version(b)!.major - version(a)!.major || version(b)!.minor - version(a)!.minor)[0];
+}
+
+/** The model ID for a configured Claude model. A name this host can't place goes to Claude Code as it is. */
+export const claudeModelId = (name: string) => newest(name.trim().toLowerCase())?.id ?? name;
+
 export function modelChoice(name: string): ModelChoice {
   const key = name.trim().toLowerCase();
-  const choice = modelChoices().find((m) => m.arg === key || m.id === key);
+  const choice = modelChoices().find((m) => m.arg === key || m.id === key) ?? newest(key);
   if (!choice) throw new Error("Unknown model. Use /model to see the available choices.");
   return choice;
 }
@@ -63,6 +74,18 @@ export function savedChoice(name: string): ModelChoice {
     if (!SAVED_ID.test(id)) throw error;
     return id.startsWith("claude-") ? entry("claude", id, claudeName(id)) : entry("codex", id, id);
   }
+}
+
+/** A choice read back from a chat. Until task 1427 the menu saved its entry "Claude Opus 5.5" as "opus", so a chat
+ *  with that value keeps the model that was picked by its full name. New choices are saved with their version. */
+export const chatChoice = (value: string) => savedChoice(value === "opus" ? "claude-opus-5-5" : value);
+
+/** The exact model of such a choice, for a status line. */
+export function chatModel(value: string) {
+  try {
+    const choice = chatChoice(value);
+    return choice.id ?? choice.arg;
+  } catch { return value; }
 }
 
 export function modelRoute(route: Routing, choice: ModelChoice): Routing {
@@ -94,8 +117,15 @@ export function switchable(owner: string, build: (choice: ModelChoice) => Sessio
       .branch(sessionId)
       .reverse()
       .find((e) => e.kind === "ext.engine.preference" && e.author.kind === "user" && e.author.id === owner);
-    return event ? savedChoice((event.payload as { choice: string }).choice) : fallback();
+    return event ? chatChoice((event.payload as { choice: string }).choice) : fallback();
   };
+  /** The model a turn for this person runs on. Undefined: Auto, also when they have no account for the one chosen here. */
+  const modelFor = ({ ledger, sessionId, author, initiator }: TurnFor) => {
+    const choice = read(ledger, sessionId), who = author.kind === "user" ? author : initiator;
+    const engines = choice.provider && who && who.id !== owner ? held?.(who) : undefined;
+    return choice.provider && (!engines?.length || engines.includes(choice.provider)) ? choice : undefined;
+  };
+  const engineFor = (at: TurnFor) => { const choice = modelFor(at); return choice ? build(choice) : automatic; };
   return {
     id: automatic.id,
     authorize: (author) => automatic.authorize?.(author) ?? false,
@@ -121,12 +151,8 @@ export function switchable(owner: string, build: (choice: ModelChoice) => Sessio
         ...(plan ? { auto: plan() } : {}),
       };
     },
-    run(request) {
-      const choice = read(request.ledger, request.sessionId);
-      const who = request.author.kind === "user" ? request.author : request.initiator;
-      const engines = choice.provider && who && who.id !== owner ? held?.(who) : undefined;
-      const usable = !engines?.length || engines.includes(choice.provider!);
-      return (choice.provider && usable ? build(choice) : automatic).run(request);
-    },
+    room: (at) => engineFor(at).room?.(at),
+    roomKey: (at) => (modelFor(at)?.arg ?? "") + (automatic.roomKey?.(at) ?? ""),
+    run: (request) => engineFor(request).run(request),
   };
 }

@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AutoEngine, CapabilityBroker, Ledger, type Pool } from "@secondaxis/core";
 import { HarnessServer } from "@secondaxis/server";
-import { Accounts } from "../src/accounts";
+import { Accounts, accountsCommand } from "../src/accounts";
 import { Claude } from "../src/claude";
-import { autoPlan } from "../src/engines";
+import { autoPlan, selection } from "../src/engines";
 import { claudeModels, claudeName, codexModels, discovered, loadCatalog, probeClaude, probeCodex, refreshCatalog, useCatalog } from "../src/modelCatalog";
-import { modelChoice, modelChoices, modelRoute, savedChoice, switchable } from "../src/models";
+import { chatModel, claudeModelId, modelChoice, modelChoices, modelRoute, savedChoice, switchable } from "../src/models";
 
 afterEach(() => useCatalog(undefined));
 
@@ -103,13 +103,13 @@ test("without an engine list the picker offers the saved choices plus Claude Opu
     ["auto", "Auto", null],
     ["claude-opus-5-6", "Claude Opus 5.6", "claude-opus-5-6"],
     ["claude-fable-5-2", "Claude Fable 5.2", "claude-fable-5-2"],
-    ["opus", "Claude Opus 5.5", "claude-opus-5-5"],
+    ["claude-opus-5-5", "Claude Opus 5.5", "claude-opus-5-5"],
     ["astra-6.3", "GPT-6.3-Astra", "gpt-6.3-astra"],
     ["astra-6.2", "GPT-6.2-Astra", "gpt-6.2-astra"],
     ["sol-6.2", "GPT-6.2-Sol", "gpt-6.2-sol"],
   ]);
   // Every saved value keeps its model.
-  expect(["astra-6.3", "astra-6.2", "sol-6.2", "opus"].map((v) => modelChoice(v).id))
+  expect(["astra-6.3", "astra-6.2", "sol-6.2", "claude-opus-5-5"].map((v) => modelChoice(v).id))
     .toEqual(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-opus-5-5"]);
 });
 
@@ -172,11 +172,16 @@ test("a model the code has never seen reaches the picker from a stub Claude Code
     await server.submit(id, owner, "again").done;
     const second = cli.calls().at(-1)!.argv;
     expect(second[second.indexOf("--model") + 1]).toBe("claude-opus-5-6");
-    // The legacy "opus" value is still Claude Opus 5.5, though Claude Code's own opus alias moved on.
-    expect((await call({ choice: "opus" })).choice).toBe("opus");
+    // "opus" is the newest Opus this host knows, and the answer names it.
+    expect((await call({ choice: "opus" })).choice).toBe("claude-opus-9-1");
     await server.submit(id, owner, "third").done;
     const third = cli.calls().at(-1)!.argv;
-    expect(third[third.indexOf("--model") + 1]).toBe("claude-opus-5-5");
+    expect(third[third.indexOf("--model") + 1]).toBe("claude-opus-9-1");
+    // The older model runs for whoever chooses it by its full name.
+    expect((await call({ choice: "claude-opus-5-5" })).choice).toBe("claude-opus-5-5");
+    await server.submit(id, owner, "fourth").done;
+    const fourth = cli.calls().at(-1)!.argv;
+    expect(fourth[fourth.indexOf("--model") + 1]).toBe("claude-opus-5-5");
   } finally {
     server.stop();
     ledger.close();
@@ -212,7 +217,7 @@ test("a failed probe falls back to the static list, and a cached list is reused 
 test("a saved model the engine no longer lists still runs as its exact ID; new selections must be listed", () => {
   useCatalog({ claude: claudeModels(claude2_1_357) });
   // Claude Code 2.1.357 dropped Opus 5.5 and Sonnet 5.5 from its list.
-  expect(modelChoice("opus")).toMatchObject({ arg: "opus", id: "claude-opus-5-5", name: "Claude Opus 5.5" });
+  expect(modelChoice("claude-opus-5-5")).toMatchObject({ arg: "claude-opus-5-5", id: "claude-opus-5-5", name: "Claude Opus 5.5" });
   expect(() => modelChoice("claude-sonnet-5-5")).toThrow("Unknown model");
   expect(savedChoice("claude-sonnet-5-5")).toMatchObject({ arg: "claude-sonnet-5-5", provider: "claude", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" });
   expect(() => savedChoice("--model x")).toThrow("Unknown model");
@@ -231,6 +236,51 @@ test("a saved model the engine no longer lists still runs as its exact ID; new s
   const options = engine.modelOptions!(ledger, id);
   expect(options.choices.at(-1)).toEqual({ value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "claude", id: "claude-sonnet-5-5" });
   ledger.close();
+});
+
+test("a name without a version is the newest model of that family this host knows, whatever the order of the list", () => {
+  // Nothing listed yet, and a Claude Code from before Opus 5.6: LM still knows Opus 5.6.
+  expect([modelChoice("opus").id, savedChoice(" Opus ").id, claudeModelId("opus")]).toEqual(["claude-opus-5-6", "claude-opus-5-6", "claude-opus-5-6"]);
+  useCatalog({ claude: claudeModels([{ value: "opus", resolvedModel: "claude-opus-5-5" }]) });
+  expect(modelChoice("opus").id).toBe("claude-opus-5-6");
+  // Versions count as numbers. A dated snapshot has its model's version.
+  useCatalog({ claude: claudeModels(["claude-opus-5-9", "claude-opus-5-10", "claude-opus-4-1-20250805", "claude-sonnet-5-6"].map((resolvedModel) => ({ resolvedModel }))) });
+  expect([modelChoice("opus").id, claudeModelId("sonnet")]).toEqual(["claude-opus-5-10", "claude-sonnet-5-6"]);
+  // A name with a version and one that this host can't place stay as they are.
+  expect(["claude-opus-5-5", "default", "opusplan", "haiku"].map(claudeModelId)).toEqual(["claude-opus-5-5", "default", "opusplan", "haiku"]);
+  expect(() => modelChoice("haiku")).toThrow("Unknown model");
+});
+
+test("a chat that saved the menu's Claude Opus 5.5 as \"opus\" keeps it, also when the host offers newer ones", async () => {
+  useCatalog({ claude: claudeModels(claude2_1_357) });
+  const ledger = new Ledger(), built: (string | undefined)[] = [];
+  const engine = switchable("owner", (choice) => ({ id: "e", run: async () => { built.push(choice.id); return {} as never; } }));
+  const id = ledger.createSession();
+  ledger.append(id, { kind: "ext.engine.preference", author: { kind: "user", id: "owner" }, payload: { choice: "opus" } });
+  expect(engine.sessionModel!(ledger, id)).toBe("claude-opus-5-5");
+  expect(engine.modelOptions!(ledger, id).choices.find((c) => c.value === "claude-opus-5-5")?.name).toBe("Claude Opus 5.5");
+  await engine.run({ ledger, sessionId: id, author: { kind: "user", id: "owner" } } as never);
+  // Typed now, "opus" is the newest, and what is saved names it. A newer Opus later doesn't change this chat.
+  expect(engine.sessionModel!(ledger, id, "opus")).toBe("claude-opus-5-6");
+  useCatalog({ claude: claudeModels([...claude2_1_357, { resolvedModel: "claude-opus-9-1" }]) });
+  await engine.run({ ledger, sessionId: id, author: { kind: "user", id: "owner" } } as never);
+  expect(built).toEqual(["claude-opus-5-5", "claude-opus-5-6"]);
+  expect([chatModel("opus"), chatModel("astra-6.3"), chatModel("auto"), chatModel("not a model")]).toEqual(["claude-opus-5-5", "gpt-6.3-astra", "auto", "not a model"]);
+  ledger.close();
+});
+
+test("the model for Auto: \"opus\" from the command line or lm accounts model reaches Claude Code and the screen as the exact model", async () => {
+  const store = new Accounts(mkdtempSync(join(tmpdir(), "loxomi-models-home-")));
+  expect(selection([], store).claude).toBeUndefined();
+  const lines: string[] = [], log = console.log;
+  console.log = (line: string) => { lines.push(line); };
+  try { await accountsCommand(["model", "claude", "opus"], store); } finally { console.log = log; }
+  expect(lines).toEqual(["claude · claude-opus-5-6"]);
+  const auto = selection([], store);
+  expect(auto.claude).toBe("claude-opus-5-6");
+  expect(autoPlan({ preferred: "claude", only: "claude" }, auto)).toEqual([{ provider: "claude", id: "claude-opus-5-6", name: "Claude Opus 5.6" }]);
+  expect(selection(["--claude-model", "opus"], store).claude).toBe("claude-opus-5-6");
+  expect(selection(["--claude-model", "claude-opus-5-5"], store).claude).toBe("claude-opus-5-5");
 });
 
 test("Auto names what it runs: the routing order, each engine's configured model or its own default", () => {

@@ -197,7 +197,7 @@ function RemoteAccessSection({ project, workspace, interval = pollMs }: Props) {
   const busy = approving !== null || revoking;
   const checked = desired ?? connector?.enabled ?? false;
   const place = (item: PendingRequest) => item.workspace === project ? workspace : item.workspace;
-  return <section aria-labelledby={heading} className="mx-auto mt-6 flex w-full max-w-3xl flex-col gap-3 px-4 pb-6">
+  return <section id="remote-access" aria-labelledby={heading} className="mx-auto mt-6 flex w-full max-w-3xl flex-col gap-3 px-4 pb-6">
     <h2 id={heading} className="flex items-center gap-2 text-base font-semibold"><Icon name="remoteConnection"/>Remote access</h2>
     <div className="flex items-center gap-2">
       <Switch id={switchId} checked={checked} disabled={!connector || desired !== null} onCheckedChange={enabled => void toggle(enabled)}/>
@@ -237,7 +237,7 @@ function RemoteAccessSection({ project, workspace, interval = pollMs }: Props) {
       <Confirm title="Revoke website access?" description="The website loses owner access immediately, including open chats."
         action="Revoke" disabled={busy} onConfirm={() => void revoke()}>Revoke</Confirm>
     </div>}
-    {relay && <RelayHere project={project} relay={relay} changed={next => { generation.current++; setRelay(next); refresh(); }}/>}
+    {relay && <RelayHere project={project} relay={relay} changed={next => { generation.current++; setProblem(null); setRelay(next); refresh(); }}/>}
   </section>;
 }
 

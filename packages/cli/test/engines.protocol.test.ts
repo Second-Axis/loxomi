@@ -1,17 +1,22 @@
-import { test, expect, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { CLAUDE_FOLDER } from "./claudeFolder";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { Attempt } from "@secondaxis/core";
+import { EngineCut, type Attempt } from "@secondaxis/core";
 import { Claude, nativeStep } from "../src/claude";
 import { Codex, codexWorkdir } from "../src/codex";
 import { Subscriptions } from "../src/subscriptions";
 import { Accounts } from "../src/accounts";
+import { lastErrors, QUIET } from "../src/protocol";
+
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 
 function fixture(program: string) {
   const root = mkdtempSync(join(tmpdir(), "loxomi-fake-"));
   const bin = join(root, "cli");
-  writeFileSync(bin, "#!/usr/bin/env bun\nconst send = (x) => console.log(JSON.stringify(x));\n" + program, {
+  writeFileSync(bin, "#!/usr/bin/env bun\nconst send = (x) => console.log(JSON.stringify(x));\n" + CLAUDE_FOLDER + program, {
     mode: 0o700,
   });
   const store = new Accounts(root);
@@ -83,6 +88,30 @@ for await (const line of console) {
    send({method:"turn/completed",params:{threadId:"thread",turn:{id:"turn",status:"completed"}}});
  }
 }`;
+test("changed instructions go into a Codex thread before its turn starts, and an older Codex gets a new thread", async () => {
+  const run = async (knows: boolean, changed: boolean) => {
+    const f = fixture(codexProgram.replace('if (m.method==="thread/resume"){', `if (m.method==="thread/inject_items"){
+      if (!${knows}) { send({id:m.id,error:{code:-32600,message:"Invalid request: unknown variant"}}); continue; }
+      send({method:"item/completed",params:{threadId:"thread",item:{type:"agentMessage",text:JSON.stringify(m.params)}}});
+      reply({});
+    }
+    $&`));
+    let shortened = 0;
+    const end = await new Codex(f.store, f.bin).run({ ...f.turn, instructions: "NEW RULE", resume: "thread", ...(changed ? { changed: true as const } : {}), compacted: () => { shortened++; } });
+    return { end, text: f.text, shortened };
+  };
+  const told = await run(true, true);
+  expect(told.end).toEqual({ outcome: "end", session: "thread" });
+  expect(told.text[1]).toBe("resumed observed");
+  const { threadId, items } = JSON.parse(told.text[0]!);
+  expect([threadId, items.length, items[0].type, items[0].role]).toEqual(["thread", 1, "message", "developer"]);
+  expect(items[0].content[0].text).toMatch(/^These instructions from LM replace all earlier ones[^]*NEW RULE$/);
+  // The thread was shortened during the turn, and LM hears about it.
+  expect(told.shortened).toBe(1);
+  // Nothing is said twice to a thread that knows it, whatever the version.
+  expect((await run(false, false)).text).toEqual(["resumed observed"]);
+  expect(await run(false, true)).toEqual({ end: { outcome: "resume" }, text: [], shortened: 0 });
+});
 test("Codex usage counts fresh samples once across resume and stream retries", async () => {
   // A resume emits the previous turn's last sample before turn/start.
   // A retry can also re-emit the same cumulative usage within the new turn.
@@ -103,8 +132,9 @@ test("Codex usage counts fresh samples once across resume and stream retries", a
     `));
   const usage: unknown[] = [];
   await new Codex(f.store, f.bin).run({ ...f.turn, resume: "thread", usage: value => usage.push(value) });
-  const entry = { inputTokens: 200, cachedInputTokens: 150, outputTokens: 10, context: 210, window: 8000 };
-  expect(usage).toEqual([entry, entry]);
+  // Each report holds the turn so far. The size of the conversation is the last request's.
+  const after = (n: number) => ({ inputTokens: n * 200, cachedInputTokens: n * 150, outputTokens: n * 10, context: 210, window: 8000 });
+  expect(usage).toEqual([after(1), after(2)]);
   expect(f.text).toEqual(["resumed observed"]);
 });
 
@@ -122,7 +152,7 @@ test("a quiet Codex command can outlive the CLI idle timer", async () => {
   let ticks = 0;
   let active = false;
   const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) =>
-    active && ms === 180_000
+    active && ms === QUIET.everyMs
       ? schedule(() => { ticks++; fn(); }, 15)
       : schedule(fn, ms, ...args)) as typeof setTimeout);
   try {
@@ -420,6 +450,28 @@ test("a Claude turn that only waits for its background work shows an open backgr
   expect(trace).toEqual(["claude.Bash started", "claude.Bash completed", "claude.background started", "claude.background completed"]);
 });
 
+test("LM hears which calls Claude Code's own check stopped and which ran, and takes no other denial for that", async () => {
+  const f = claudeTurns(`
+  const call = (id, name, input) => send({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+  const denied = (id, more) => { send({ type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: id, ...more });
+    send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "denied", is_error: true }] } }); };
+  const bash = (id, command) => call(id, "Bash", { command, description: "Words " + id });
+  bash("a", "./release.sh"); denied("a", { decision_reason_type: "classifier", decision_reason: "[Destructive or Unwanted Actions]" });
+  bash("b", "./release.sh"); toolDone("b");
+  bash("c", "./outage.sh"); denied("c", { decision_reason_type: "classifier", decision_reason: "Classifier unavailable" });
+  bash("d", "./no-check.sh"); denied("d", { decision_reason_type: "classifier", decision_reason_code: "auto_mode_stop_no_verdict" });
+  bash("e", "./rule.sh"); denied("e", { decision_reason_type: "rule", decision_reason: "deny rule" });
+  call("f", "Write", { file_path: "/etc/x", content: "one" }); denied("f", { decision_reason_type: "classifier", decision_reason: "[Unauthorized Access]" });
+  denied("unknown", { decision_reason_type: "classifier", decision_reason: "[Unauthorized Access]" });
+  done("ok");`);
+  const seen: unknown[] = [];
+  f.turn.nativeTools = { async confirm() { throw new Error("nobody asks LM"); }, trace() {}, checked(tool, exact, result, action) { seen.push([tool, exact.input, exact.cwd === f.turn.cwd, result, action()]); } };
+  await new Claude(f.store, f.bin).run(f.turn);
+  const release = { command: "./release.sh" }, file = { file_path: "/etc/x", content: "one" };
+  expect(seen).toEqual([["claude.Bash", release, true, "stopped", "$ ./release.sh"], ["claude.Bash", release, true, "ran", "$ ./release.sh"],
+    ["claude.Write", file, true, "stopped", expect.stringContaining("Write /etc/x")]]);
+});
+
 test("both engines report a shell command by its short name, never by its arguments", async () => {
   const claude = claudeTurns(`
   send({ type: "assistant", message: { content: [{ type: "tool_use", id: "one", name: "Bash", input: { command: "cd /srv && KEY=sk-secret bun test packages/core", description: "Test" } }] } });
@@ -616,7 +668,7 @@ test("a quiet Claude command or background task can outlive the CLI idle timer",
   const schedule = globalThis.setTimeout;
   let ticks = 0, active = false;
   const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) =>
-    active && ms === 180_000 ? schedule(() => { ticks++; fn(); }, 15) : schedule(fn, ms, ...args)) as typeof setTimeout);
+    active && ms === QUIET.everyMs ? schedule(() => { ticks++; fn(); }, 15) : schedule(fn, ms, ...args)) as typeof setTimeout);
   try {
     f.turn.nativeTools = { async confirm() { return false; }, trace(_, __, phase) { if (phase === "started") active = true; } };
     expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
@@ -625,6 +677,74 @@ test("a quiet Claude command or background task can outlive the CLI idle timer",
   } finally {
     timer.mockRestore();
   }
+});
+
+/** The idle limit in a time that a test can wait for. */
+async function quietAfter<T>(everyMs: number, times: number, run: () => Promise<T>) {
+  const usual = { ...QUIET };
+  Object.assign(QUIET, { everyMs, times });
+  try { return await run(); } finally { Object.assign(QUIET, usual); }
+}
+const failure = (run: Promise<unknown>) => run.then(() => { throw new Error("The turn did not fail."); }, (e) => e as EngineCut);
+
+test("a turn that Claude Code leaves unfinished says how it ended: exit code, signal or stopped by LM", async () => {
+  const run = (events: string) => { const f = claudeTurns(events); return failure(new Claude(f.store, f.bin).run(f.turn)); };
+  const exited = await run(`console.error("(node:1) note: all is well\\nError: spawn EAGAIN"); process.exit(7);`);
+  expect(exited).toBeInstanceOf(EngineCut);
+  expect(exited.how).toEqual({ by: "other", exitCode: 7, signal: null, errors: "Error: spawn EAGAIN" });
+  expect(exited.message).toBe("Claude Code disconnected without a completed turn: it ended by itself (exit code 7). Its last error output: Error: spawn EAGAIN");
+  const killed = await run(`process.kill(process.pid, "SIGKILL"); await Bun.sleep(5_000);`);
+  expect(killed.how).toEqual({ by: "other", exitCode: null, signal: "SIGKILL" });
+  expect(killed.message).toBe("Claude Code disconnected without a completed turn: something other than LM ended it (signal SIGKILL).");
+  const hung = await quietAfter(50, 6, () => run(`await Bun.sleep(5_000);`));
+  expect(hung.how).toEqual({ by: "lm", exitCode: null, signal: "SIGTERM" });
+  expect(hung.message).toMatch(/^Claude Code disconnected without a completed turn: LM stopped it after .+ without output \(signal SIGTERM\)\.$/);
+});
+
+test("answers over the maximum length cut the turn off, so its job can go on. Any other failed turn is only an error", async () => {
+  const run = (said: string) => { const f = claudeTurns(`send({ type: "result", subtype: "success", is_error: true, session_id: "s", result: ${JSON.stringify(said)} });`);
+    return failure(new Claude(f.store, f.bin).run(f.turn)); };
+  const long = await run("API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.");
+  expect(long).toBeInstanceOf(EngineCut);
+  expect(long.how).toEqual({ by: "other", exitCode: null, signal: null, reason: "length" });
+  const other = await run("API Error: 500 Internal server error");
+  expect(other).not.toBeInstanceOf(EngineCut);
+  expect(other.message).toBe("Claude Code reported a failed turn. Check the session before retrying.");
+});
+
+test("an account without the chosen model says which model it is, and LM doesn't run another one", async () => {
+  // As Claude Code 2.1.358 answers for a model that the account can't use.
+  const said = "There's an issue with the selected model (claude-opus-5-6). It may not exist or you may not have access to it. Run --model to pick a different model.";
+  const f = claudeTurns(`send({ type: "assistant", error: "model_not_found", message: { model: "<synthetic>", content: [{ type: "text", text: ${JSON.stringify(said)} }] } });
+  send({ type: "result", subtype: "success", is_error: true, api_error_status: 404, session_id: "s", result: ${JSON.stringify(said)} });`);
+  const refused = await failure(new Claude(f.store, f.bin, "claude-opus-5-6").run(f.turn));
+  expect(refused.message).toBe("This Claude account can't use claude-opus-5-6, or that model doesn't exist. Choose another model.");
+});
+
+test("error output keeps credentials, addresses, protocol lines and the chat out of the turn's error", async () => {
+  const f = claudeTurns(`
+  console.error("x".repeat(9_000) + " error");
+  console.error("Error: my secret plan for the garden is not found");
+  console.error('{"type":"error","text":"protocol"}');
+  console.error("fatal: fake-oauth was refused for ann@example.com");
+  console.error("Error: token=abcdefghijkl sk-ant-oat01-abcdefgh failed");
+  process.exit(1);`);
+  f.turn.prompt = "Here is my secret plan for the garden";
+  const { how } = await failure(new Claude(f.store, f.bin).run(f.turn));
+  expect(how.errors).toBe("fatal: [redacted] was refused for [address] | Error: token=[hidden] [redacted] failed");
+  // A line without its start may have lost what marks a credential, and one long line is only that.
+  const long = claudeTurns(`console.error("sk-ant-" + "a".repeat(9_000) + " error"); process.exit(1);`);
+  expect((await failure(new Claude(long.store, long.bin).run(long.turn))).how.errors).toBeUndefined();
+  expect(lastErrors("ok\n".repeat(3) + "error 1\nerror 2\nerror 3\nerror 4", "test")).toBe("error 2 | error 3 | error 4");
+});
+
+test("time that the Mac was asleep is no silence: a Claude that connects again after it is not stopped", async () => {
+  // Every timer of this process is overdue after the pause, as after a sleep. The limit is 1 second.
+  const f = claudeTurns(`await Bun.sleep(1_900); done("connected again");`);
+  let slept = false;
+  f.turn.nativeSession = () => { if (!slept) { slept = true; setTimeout(() => Bun.sleepSync(1_600), 10); } };
+  const { outcome } = await quietAfter(100, 10, () => new Claude(f.store, f.bin).run(f.turn));
+  expect([outcome, slept, f.text]).toEqual(["end", true, ["connected again"]]);
 });
 
 test("a Claude subagent's messages stay out of the worker's reply and context meter", async () => {
@@ -669,7 +789,12 @@ for (const allow of [false, true]) {
     const f = fixture(program);
     const seen: string[] = [];
     f.turn.nativeTools = {
-      confirm: async (tool, input) => { seen.push(tool); expect(JSON.stringify(input)).toContain("git status"); return allow; },
+      confirm: async (tool, input, call) => {
+        seen.push(tool); expect(JSON.stringify(input)).toContain("git status");
+        // The request names no folder. LM does not fill in its own, and nothing recognizes the command again.
+        expect(JSON.stringify(input)).toContain("not known"); expect(call).toBeDefined(); expect(call!.exact).toBeUndefined();
+        return allow;
+      },
       trace() {},
     };
     expect((await new Codex(f.store, f.bin).run(f.turn)).outcome).toBe("end");
@@ -725,11 +850,12 @@ test("native Claude permission requests reach the owner as the full command and 
       const m=JSON.parse(line);
       if(m.type==="user") {
         send({type:"system",subtype:"init",session_id:"native"});
-        send({type:"control_request",request_id:"r0",request:{subtype:"can_use_tool",...asks[0]}});
+        folder("t0"); folder("t1");
+        send({type:"control_request",request_id:"r0",request:{subtype:"can_use_tool",tool_use_id:"t0",...asks[0]}});
       } else if(m.type==="control_response") {
         if(m.response.request_id!=="r"+i || m.response.response.behavior!=="allow")process.exit(2);
         if(JSON.stringify(m.response.response.updatedInput)!==JSON.stringify(asks[i].input))process.exit(3);
-        if(++i<asks.length) send({type:"control_request",request_id:"r"+i,request:{subtype:"can_use_tool",...asks[i]}});
+        if(++i<asks.length) send({type:"control_request",request_id:"r"+i,request:{subtype:"can_use_tool",tool_use_id:"t"+i,...asks[i]}});
         else {send({type:"result",subtype:"success",session_id:"native",result:"finished"});break;}
       }
     }`);
@@ -740,10 +866,63 @@ test("native Claude permission requests reach the owner as the full command and 
   expect(asked.map(([tool]) => tool)).toEqual(["claude.Bash", "claude.Write"]);
   const [bash, write] = asked.map(([, input]) => input as Record<string, string>);
   const shown = "cd relay && GITHUB_TOKEN=[hidden] node release.mjs \\\n  --header 'Authorization: [hidden] [hidden]' --token=[hidden]";
-  expect(bash).toEqual({ command: shown, cwd: f.turn.cwd, description: "Release the relay", preview: "cwd: " + f.turn.cwd + "\n$ " + shown });
+  const at = realpathSync(f.turn.cwd);
+  expect(bash).toEqual({ command: shown, cwd: at, description: "Release the relay", preview: "cwd: " + at + "\n$ " + shown });
   expect(write).toEqual({ path: "/srv/app/config.ts", change: "Create or replace with 2 lines (40 bytes)",
     preview: "Write /srv/app/config.ts\nCreate or replace with 2 lines (40 bytes):\nexport const a = 1;\nexport const b = 2;" });
   for (const secret of ["ghp_", "abcdefghijklmnop", "oat-account-secret"]) expect(JSON.stringify(asked)).not.toContain(secret);
+});
+
+test("Claude Code names the folder of each call: LM's own idea of it never reaches the owner, and without a name no answer counts later", async () => {
+  // The shell moved with pushd, which LM can't follow. The second call is not named, as with hooks that a company switched off.
+  const f = claudeTurns(`
+  const ask = (id, name, input) => { send({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+    send({ type: "control_request", request_id: id, request: { subtype: "can_use_tool", tool_use_id: id, tool_name: name, input } }); };
+  folder("a", "/work/tree/sub"); ask("a", "Bash", { command: "./release.sh" });
+  ask("b", "Bash", { command: "./release.sh" });
+  ask("c", "ExitWorktree", { action: "remove" });
+  folder("d", "/helper", { agent_id: "h" }); ask("d", "Bash", { command: "ls" });
+  await Bun.sleep(100); done("ok"); process.exit(0);`);
+  const asked: unknown[] = [];
+  f.turn.nativeTools = { async confirm(tool, input, call) { asked.push([tool, (input as { cwd?: string }).cwd, call?.exact?.cwd]); return false; }, trace() {} };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(asked).toEqual([["claude.Bash", "/work/tree/sub", "/work/tree/sub"], ["claude.Bash", "not known", undefined], ["claude.ExitWorktree", undefined, undefined], ["claude.Bash", "/helper", "/helper"]]);
+});
+
+test("while one call waits for the owner, Claude Code's other calls go on, and everything it said meanwhile comes in order", async () => {
+  const f = fixture(`
+  const say = (text) => send({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  const ask = (id) => { folder(id); send({ type: "control_request", request_id: id, request: { subtype: "can_use_tool", tool_use_id: id, tool_name: "Bash", input: { command: id } } }); };
+  const told = async (id) => { while (!globalThis.heard?.includes(id)) await Bun.sleep(5); };
+  let answers = 0;
+  for await (const line of console) {
+    const m = JSON.parse(line);
+    if (m.type === "control_response" && ++answers === 2) { send({ type: "result", subtype: "success", session_id: "s", result: "end" }); process.exit(0); }
+    if (m.type !== "user") continue;
+    send({ type: "system", subtype: "init", session_id: "s" });
+    ask("one");
+    void (async () => { folder("b"); say("first"); await told("b"); say("second"); ask("two"); await told("two"); say("third"); await Bun.write("went-on", "."); })();
+  }`);
+  f.store.token = async () => "fake";
+  const log: string[] = [];
+  f.turn.text = (s) => { log.push(s); };
+  f.turn.nativeTools = { async confirm(_, input) {
+    const { command } = input as { command: string };
+    log.push("asks " + command);
+    if (command === "one") for (let i = 0; !existsSync(join(f.turn.cwd, "went-on")); i++) { if (i > 300) throw new Error("The other calls stood still."); await Bun.sleep(5); }
+    log.push("answered " + command);
+    return true;
+  }, trace() {} };
+  expect((await new Claude(f.store, f.bin).run(f.turn)).outcome).toBe("end");
+  expect(log).toEqual(["asks one", "answered one", "first", "second", "asks two", "answered two", "third", "end"]);
+});
+
+test("a Claude Code that ends while a call waits for the owner fails the turn once the answer is there", async () => {
+  const f = claudeTurns(`folder("a"); send({ type: "control_request", request_id: "a", request: { subtype: "can_use_tool", tool_use_id: "a", tool_name: "Bash", input: { command: "one" } } }); await Bun.sleep(50); process.exit(7);`);
+  let answered = false;
+  f.turn.nativeTools = { async confirm() { await Bun.sleep(300); answered = true; return false; }, trace() {} };
+  const error = await failure(new Claude(f.store, f.bin).run(f.turn));
+  expect([answered, error.how.exitCode]).toEqual([true, 7]);
 });
 
 test("a native call whose owner has not answered yet says so to the model, and the host gets the exact action (task 618)", async () => {
@@ -753,7 +932,8 @@ test("a native call whose owner has not answered yet says so to the model, and t
       const m=JSON.parse(line);
       if(m.type==="user") {
         send({type:"system",subtype:"init",session_id:"native",cwd:"/work/tree"});
-        send({type:"control_request",request_id:"a",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"git push",description:"Push it"}}});
+        folder("t","/work/tree/sub");
+        send({type:"control_request",request_id:"a",request:{subtype:"can_use_tool",tool_use_id:"t",tool_name:"Bash",input:{command:"git push",description:"Push it"}}});
       } else if(m.type==="control_response") {
         if(JSON.stringify(m.response.response)!==${JSON.stringify(JSON.stringify({ behavior: "deny", message: note }))})process.exit(2);
         send({type:"result",subtype:"success",session_id:"native",result:"finished"});
@@ -770,7 +950,7 @@ test("a native call whose owner has not answered yet says so to the model, and t
   claude.turn.nativeTools = { confirm, trace() {} };
   expect((await new Claude(claude.store, claude.bin).run(claude.turn)).outcome).toBe("end");
   // The model's description is left out: other words for the same command are the same action.
-  expect(exact.splice(0)).toEqual([[{ input: { command: "git push" }, cwd: "/work/tree" }, "cwd: /work/tree\n$ git push"]]);
+  expect(exact.splice(0)).toEqual([[{ input: { command: "git push" }, cwd: "/work/tree/sub" }, "cwd: /work/tree/sub\n$ git push"]]);
 
   // Codex can only decline, so the reason goes ahead of that as a steer. A file change counts with its content; without it, nobody could tell two apart.
   const change = [{ path: "a.ts", kind: { type: "update" }, diff: "@@\n-one\n+two" }];

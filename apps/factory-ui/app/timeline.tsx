@@ -14,15 +14,16 @@ import { AttachmentChips } from "./attachment-chips";
 import { MessageImages } from "./message-images";
 import { Icon } from "@/components/icons";
 import {
-  emptyTranscript, failureText, freshActivity, hiddenTurn, useActivityLine, useAnnounced, useNewFailures, type streamActivity,
+  accountWaits, connectText, emptyTranscript, failureText, freshActivity, hiddenTurn, noAccount, turnStopped, useActivityLine, useAnnounced, useNewFailures, type streamActivity,
 } from "../lib/activity";
 import { authorName, throughMcp, type AgentJob, type Entry, type Worker } from "../lib/protocol";
 import type { Act } from "../lib/client";
 import "./timeline.css";
 
-// The transcript holds only the rows streamActivity keeps (#1675): messages and failed turns.
+// The transcript holds only the rows streamActivity keeps (#1675): messages, failed turns and stopped ones.
 type ThreadRows = {
   byId:Map<string,Entry>; dates:Map<string,string>; target:string; self?:string; announce:(id:string) => boolean; you?:string; scope?:Act["scope"];
+  connect?:(() => void) | undefined; back?:ReadonlySet<string> | undefined;
 };
 const Rows = createContext<ThreadRows>({ byId:new Map(), dates:new Map(), target:"Loxomi", announce:() => false });
 const clock = new Intl.DateTimeFormat(undefined, { hour:"numeric", minute:"2-digit" });
@@ -38,7 +39,7 @@ function convert(e: Entry): ThreadMessageLike {
   return {
     id:e.id,
     role:e.kind === "message.user" ? "user" : "assistant",
-    content:e.kind.startsWith("message.") ? print(e.payload) || "(empty)" : ["Turn failed", failureText(e)].filter(Boolean).join(": "),
+    content:e.kind.startsWith("message.") ? print(e.payload) || "(empty)" : turnStopped(e) ? "Stopped" : accountWaits(e) ? failureText(e) : ["Turn failed", failureText(e)].filter(Boolean).join(": "),
     createdAt:new Date(e.ts),
   };
 }
@@ -58,19 +59,40 @@ type Activity = ReturnType<typeof streamActivity>;
 // A failed turn: a short title and the error's own words as plain wrapped text. Nothing to expand.
 // The shadcn Alert is role=alert; a failure that was already there when the chat went live drops it,
 // so history never announces.
-export function Failure({ row, announce }:{ row:Entry; announce:boolean }) {
-  const message = failureText(row);
+// Where an account is missing or used up, a button leads to Settings › Accounts (connect).
+export function Failure({ row, announce, connect }:{ row:Entry; announce:boolean; connect?:(() => void) | undefined }) {
+  const message = failureText(row), account = connect && noAccount(row);
   // my-5 keeps it in the transcript's rhythm (articles have 22px block margins in globals.css).
   return <Alert variant="destructive" className="my-5" role={announce ? "alert" : undefined}>
     <Icon name="warning"/>
     <AlertTitle>Turn failed</AlertTitle>
     {message && <AlertDescription className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message}</AlertDescription>}
+    {account && <div className="col-start-2 mt-2"><Button onClick={connect}>{connectText(account)}</Button></div>}
   </Alert>;
+}
+
+// A turn that no account could run waits and goes on by itself (task 1494), so nothing about it looks like a failure. For the
+// person's own message the list above the composer says it, with what they can do.
+export function Waits({ row, announce, connect }:{ row:Entry; announce:boolean; connect?:(() => void) | undefined }) {
+  const account = connect && noAccount(row);
+  return <Alert className="my-5" role={announce ? "status" : undefined}>
+    <Icon name="waiting"/>
+    <AlertDescription className="[overflow-wrap:anywhere]">{failureText(row)}</AlertDescription>
+    {account && <div className="col-start-2 mt-2"><Button onClick={connect}>{connectText(account)}</Button></div>}
+  </Alert>;
+}
+
+// A stopped turn (task 1445): one quiet line in place of the answer, so the agent's last words don't read as if it still
+// worked. Like a failure, it is read out only when it is new.
+export function Stopped({ announce }:{ announce:boolean }) {
+  return <p className="my-5 flex items-center gap-1.5 text-sm text-muted-foreground" role={announce ? "status" : undefined}>
+    <Icon name="stop" className="size-3! fill-current"/> Stopped
+  </p>;
 }
 
 function Row() {
   const id = useMessage(message => message.id);
-  const { byId, dates, target, self, announce, you, scope } = useContext(Rows);
+  const { byId, dates, target, self, announce, you, scope, connect, back } = useContext(Rows);
   const named = useAgentName();
   const row = byId.get(id);
   if (!row) return null;
@@ -94,8 +116,9 @@ function Row() {
         <CopyText text={text}/>
         {!other && <span title={row.author.id}>{name}</span>}
         <Time ts={row.ts}/>
+        {back?.has(id) && <span>Taken back</span>}
       </footer>
-    </article> : <Failure row={row} announce={announce(id)}/>}
+    </article> : turnStopped(row) ? <Stopped announce={announce(id)}/> : accountWaits(row) ? <Waits row={row} announce={announce(id)} connect={connect}/> : <Failure row={row} announce={announce(id)} connect={connect}/>}
   </MessagePrimitive.Root>;
 }
 
@@ -131,14 +154,16 @@ export function CurrentJob({ job }:{ job:AgentJob }) {
 // self: the id of the agent whose chat this is. Its messages carry it, and target is the name shown for it.
 // agent: that agent's directory row on its main stream (#2320), whose activity describes a turn these
 // events don't show (hiddenTurn), and whose job that turn works on. Nothing else in it is read.
+// told: the list above the composer says why the viewer's message waits, so the transcript doesn't repeat it.
 // you: the viewer's own principal key, which tells their messages from another person's.
-export default function Timeline({ activity, running, act, live, target, self, description, reason, direct = false, agent, you, children }: {
-  children?:ReactNode;
+export default function Timeline({ activity, running, act, live, target, self, description, reason, direct = false, agent, you, connect, told = false, children }: {
+  children?:ReactNode; connect?:(() => void) | undefined; told?:boolean;
   target:string; self?:string; description?:string; reason:string; direct?:boolean; agent?:Worker; you?:string;
   activity:Activity; running:boolean; act:Act; live:boolean;
 }) {
   const [limit, setLimit] = useState(150);
-  const { rows } = activity;
+  const { back } = activity;
+  const rows = useMemo(() => told ? activity.rows.filter(row => !accountWaits(row)) : activity.rows, [activity, told]);
   const messages = useMemo(() => rows.slice(-limit), [rows, limit]);
   const byId = useMemo(() => new Map(messages.map(row => [row.id, row])), [messages]);
   const dates = useMemo(() => {
@@ -165,7 +190,7 @@ export default function Timeline({ activity, running, act, live, target, self, d
   const empty = emptyTranscript(rows.length, live, running, !!children, direct);
   const turn = hiddenTurn(activity.turn, running, freshActivity(agent));
   const line = useActivityLine(turn.turn, turn.running, live, !!children);
-  return <Rows.Provider value={{ byId, dates, target, self, announce, you, scope: act.scope }}><AssistantRuntimeProvider runtime={runtime}>
+  return <Rows.Provider value={{ byId, dates, target, self, announce, you, scope: act.scope, connect, back }}><AssistantRuntimeProvider runtime={runtime}>
     <ThreadPrimitive.Root className="timeline">
       <ThreadPrimitive.Viewport className="scroll">
         <div className="paper">

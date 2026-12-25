@@ -2,12 +2,13 @@
 // useClosed on tests/hook-runtime.ts), lib/client's rpc, this app's bridge, and the real host
 // (Roles, TeamStore, HarnessServer, the task queue API) from a checkout. The branch is decided
 // from the host's own answer: titleSource on the open list means the #595 feed.
-//   bun tests/board-combined.test.ts --backend=<checkout of a9d587a or b91aa5a> [--tmp=<dir>]
+//   bun tests/board-combined.test.ts [--backend=<checkout of a9d587a or b91aa5a>] [--tmp=<dir>]
 // Synthetic tasks and members only. No provider, no keychain (in-memory keys), no network
 // beyond 127.0.0.1, no browser.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { requireBackend } from "./combined-backend";
 import { find, installReact, mount } from "./hook-runtime";
 const LEAD_TEAM = new URL("../../../packages/core/test/fixtures/lead-team", import.meta.url).pathname;
 
@@ -18,8 +19,7 @@ g.window ??= { addEventListener() {}, removeEventListener() {} };
 g.document ??= { addEventListener() {}, removeEventListener() {}, querySelector: () => null };
 
 const arg = (name:string) => process.argv.find(a => a.startsWith("--" + name + "="))?.slice(name.length + 3);
-const BACKEND = resolve(arg("backend") ?? "");
-if (!arg("backend") || !existsSync(join(BACKEND, "packages/cli/src/taskQueueApi.ts"))) throw new Error("pass --backend=<checkout of a9d587a or b91aa5a>");
+const BACKEND = requireBackend("packages/cli/src/taskQueueApi.ts", "checkout of a9d587a or b91aa5a");
 // Some sandboxes deny /tmp; default to the app's git-ignored build directory.
 const TMP = resolve(arg("tmp") ?? join(import.meta.dir, "../.next/board-combined"));
 mkdirSync(TMP, { recursive:true });

@@ -1,0 +1,39 @@
+import { addDays, daysBetween, today } from "./dates";
+import { find, type Data, type Loan } from "./store";
+
+export const LOAN_DAYS = 14;
+export const FEE_PER_DAY = 1;
+
+export const openLoan = (data: Data, tool: string) => data.loans.find((l) => l.tool === tool && !l.returned);
+export const isLate = (loan: Loan, day = today()) => (loan.returned ?? day) > loan.due;
+
+export function borrow(data: Data, toolId: string, memberId: string): Loan {
+  const tool = find(data.tools, toolId, "tool"), member = find(data.members, memberId, "member");
+  if (openLoan(data, tool.id)) throw new Error(`${tool.name} is out. Use: lend wait ${tool.id} ${member.id}`);
+  const loan: Loan = {
+    id: Math.max(0, ...data.loans.map((l) => l.id)) + 1,
+    tool: tool.id, member: member.id, start: today(), due: addDays(today(), LOAN_DAYS),
+  };
+  tool.waiting = tool.waiting.filter((id) => id !== member.id);
+  data.loans.push(loan);
+  return loan;
+}
+
+/** Puts a member on the list of those who wait for a tool that is out. */
+export function wait(data: Data, toolId: string, memberId: string) {
+  const tool = find(data.tools, toolId, "tool"), member = find(data.members, memberId, "member");
+  if (!openLoan(data, tool.id)) throw new Error(`${tool.name} is here. Nobody has to wait for it.`);
+  if (!tool.waiting.includes(member.id)) tool.waiting.push(member.id);
+  return tool.waiting.length;
+}
+
+/** Takes a tool back. Returns the fee, and the member who gets the tool next. */
+export function giveBack(data: Data, loanId: string) {
+  const loan = find(data.loans, loanId, "loan");
+  if (loan.returned) throw new Error(`Loan ${loan.id} is closed already.`);
+  loan.returned = today();
+  const fee = Math.max(0, daysBetween(loan.due, loan.returned)) * FEE_PER_DAY;
+  find(data.members, loan.member, "member").owes += fee;
+  const next = find(data.tools, loan.tool, "tool").waiting.pop();
+  return { loan, fee, next: next ? find(data.members, next, "member") : undefined };
+}

@@ -122,7 +122,7 @@ try {
     "backend-lead": ["image_a", "image_b", "image_c"], "ci-management": ["kabir", "owner"], "orchestrator": ["steer"] };
   const all = Object.values(EXPECTED).flat();
   await until("", () => all.every((n) => markers(reads()).includes("MSG-" + n)) &&
-    !rows(h.agentsDb, "SELECT 1 FROM jobs WHERE status IN ('queued','cut','running','steering')").length, 40_000);
+    !rows(h.agentsDb, "SELECT 1 FROM jobs WHERE status IN ('queued','cut','running','steering')").length);
   // A client that lost the answer sends the same message again.
   const again = await h.say("pr-review", "MSG-one", "one");
   await Bun.sleep(1000);

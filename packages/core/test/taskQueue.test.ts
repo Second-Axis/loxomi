@@ -60,10 +60,12 @@ test("a direct human request is one task with verbatim text, author and the addr
   expect(r.openTasks("frontend-lead")).toEqual([
     { id: change.task.id, issuer: "user:aakash", worker: "frontend-lead", state: "queued", brief: text },
   ]);
-  // Snapshot for privileged instructions has ids and enums only, never request text.
-  const instructions = asAgent(r, "frontend-lead").roleInstructions();
-  expect(instructions).toContain(JSON.stringify([[change.task.id, 1, "queued", "normal", "frontend-lead", "user:aakash", 0]]));
+  // LM's line about a turn has ids and enums only, never request text. The instructions don't change with the Queue.
+  const agent = asAgent(r, "frontend-lead"), instructions = agent.roleInstructions(), row = [change.task.id, 1, "queued", "normal", "frontend-lead", "user:aakash", 0];
+  expect(agent.turnFacts()).toEqual({ queue: { rows: [row], open: [change.task.id] } } as never);
   expect(instructions).not.toContain("Keep the old cookie name");
+  r.queue.create(kabir, { text: "Second task", source: "api", assignee: "frontend-lead" });
+  expect(agent.roleInstructions()).toBe(instructions);
 });
 
 test("any worker can list, read, claim, reassign, update and finish any task with no hierarchy", async () => {

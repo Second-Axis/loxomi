@@ -51,6 +51,7 @@ final class TaskMessageTests: XCTestCase {
         XCTAssertEqual(said("cancelled"), ["Cancelled", nothing])
         XCTAssertEqual(said("blocked", needs: true), ["Waiting for you", "This needs you"])
         XCTAssertEqual(said("blocked", needs: true, #","caps":{"canEdit":false}"#), ["Waiting for the owner", "Waiting for the owner"], "a teammate isn't told that it waits for them")
+        XCTAssertEqual(said("blocked", needs: true, #","caps":{"canEdit":true,"canResolve":false}"#), ["Waiting for the owner", "Waiting for the owner"], "also on a job of their own")
     }
 
     /// A stopped job of the owner's own waits for them although no agent set the flag.

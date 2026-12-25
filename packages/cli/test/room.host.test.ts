@@ -1,15 +1,19 @@
 // Task 702 on a real temporary host: Roles, HarnessServer, the Queue routes and the real factory tools, with stub agents
 // and injected measurements. No provider is contacted and the machine is never loaded.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentLoop, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Attempt, type Principal } from "@secondaxis/core";
+import { AgentLoop, AutoEngine, CapabilityBroker, EngineCut, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Attempt, type Principal } from "@secondaxis/core";
 import { HarnessServer } from "@secondaxis/server";
 import { Roles } from "../src/roles";
 import { Room } from "../src/room";
 import { factoryCommand } from "../src/factoryInit";
 import { taskQueueApi } from "../src/taskQueueApi";
+import { opensWakes } from "./opensWakes";
+
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 const GB = 1024 ** 3;
 const owner: Principal = { kind: "user", id: "owner", name: "owner" };
@@ -73,10 +77,10 @@ async function host(o: { home?: string; machine?: Machine; shared?: string; para
         return { outcome: "end" };
       } };
       const engine = new AutoEngine({ owner: owner.id, cwd, scope: role.name, accepts: role.accepts, route: { preferred: "claude" },
-        adapters: { claude: adapter, codex: adapter },
+        adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) },
         pool: { async accounts() { return [{ provider: "claude", name: "max", tags: [] }]; }, limits() { return undefined; }, record() {} } });
       return new AgentLoop({ ledger: l, sessionId, provider: engine, broker, agent: { kind: "agent", id: role.name }, tools: role.tools,
-        roleInstructions: role.instructions, turnPolicy: role.turnPolicy, workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
+        roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
         onApprovalNeeded: awaitApproval });
     },
   });
@@ -273,13 +277,15 @@ test("a blocked job whose dependency has closed and that waits for room is not s
   expect(h.ran[3]!.task).toBe(A);
 });
 
-test("on a full machine a job that nothing will start, and two that wait for each other, are still reported", async () => {
-  const alone = await blockedPair((_, b, call) => call("task_update", { task: b, status: "done", result: "Done" }));
-  expect(alone.minutes(2)).toEqual([]);
-  const [note, ...more] = alone.minutes(4);
-  expect(more).toEqual([]);
-  expect(note).toContain(`: Needs the other part. · #${alone.B} is closed, so it can go on`);
-  expect((await alone.card()).message.line).toMatch(/ is done, so this can go on\. It goes on when .+ picks it up\.$/);
+test("on a full machine LM itself gets a job going whose dependency has closed, and two that wait for each other are still reported", async () => {
+  // Nobody tells A that B is done.
+  const { h, A, minutes, card } = await blockedPair((_, b, call) => call("task_update", { task: b, status: "done", result: "Done" }));
+  expect(minutes(8)).toEqual([]);
+  expect((await card()).message.line).toEndWith(" is done, so this can go on. Waiting for room on this Mac: CPU 97% used.");
+  expect(h.ran).toHaveLength(3);
+  h.machine.cpu = 10;
+  await h.until(() => h.ran.length === 4, "A goes on by itself");
+  expect(h.ran[3]!.task).toBe(A);
   const pair = await blockedPair((a, b, call) => call("task_update", { task: b, status: "blocked", note: "Needs the first part.", waitingFor: [a] }));
   expect(pair.minutes(2)).toEqual([]);
   const [both] = pair.minutes(4);
@@ -296,4 +302,29 @@ test("the host flag still sets a fixed number for benchmarks, and the page can't
   expect((await h.http("GET", "/agents/settings")).json).toEqual({ version: 1, maxAgents: 4, defaultMaxAgents: 999, fixed: true, working: 4, dreaming: expect.objectContaining({ on: false }) });
   expect((await h.http("PATCH", "/agents/settings", { maxAgents: 9 })).status).toBe(409);
   expect((await h.tasks()).tasks.find((t: any) => t.waiting).waiting).toBe("Waiting: 4 of 4 agents are working.");
+});
+
+test("a job whose CLI ended early goes on only once there is room again, and once", async () => {
+  const cut: number[] = [], log = spyOn(console, "error").mockImplementation(() => {});
+  cleanup.push(() => log.mockRestore());
+  const h = await host({ end: async (task, call) => {
+    if (!cut.length) { cut.push(task); throw new EngineCut("The CLI ended.", { by: "other", exitCode: null, signal: "SIGKILL" }); }
+    await call("task_update", { task, status: "done", result: "Done" });
+  } });
+  h.dispatch(2);
+  await h.until(() => h.working.size === 2, "both at work");
+  h.machine.used = 950;
+  h.release(1);
+  await h.until(() => cut.length === 1, "one is cut off");
+  await h.settle();
+  // The other one still works, and memory is 93% used.
+  expect(h.ran).toHaveLength(2);
+  h.machine.used = 20;
+  await h.until(() => h.ran.length === 3, "it goes on");
+  expect(h.ran[2]!.task).toBe(cut[0]!);
+  h.release();
+  await h.until(() => h.working.size === 0, "all done");
+  await h.settle();
+  expect(h.ran).toHaveLength(3);
+  expect((await h.tasks()).tasks.filter((t: { status: string }) => t.status === "in_progress" || t.status === "queued")).toEqual([]);
 });

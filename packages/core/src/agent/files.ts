@@ -348,7 +348,9 @@ export class AttachmentStore {
       let room = this.limits.sessionImageBytes - files.reduce((n, f) => n + f.size, 0);
       if (room < 0) return listed();
       let changed = false;
-      for (const e of Object.values(index.files).filter(e => e.image && e.blob).sort((a, b) => b.createdAt - a.createdAt)) {
+      // Newest first. The index is in the order of storing, and the sort keeps that order for equal times, so it is
+      // reversed first: of images stored in the same millisecond, the one stored first is the oldest.
+      for (const e of Object.values(index.files).filter(e => e.image && e.blob).reverse().sort((a, b) => b.createdAt - a.createdAt)) {
         room -= e.size;
         if (room >= 0) continue;
         this.removeBlob(scope, e);

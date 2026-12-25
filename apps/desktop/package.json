@@ -2,7 +2,7 @@
   "name": "lm-desktop",
   "productName": "LM",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "SEE LICENSE IN LICENSE",
   "author": "Aakash Bhatnagar",
   "description": "LM desktop app for macOS: the LM web app in a native window, with local projects and SSH machines.",
@@ -18,6 +18,7 @@
     "e2e:machines": "bun build ./test/machines-e2e.ts --target=node --format=esm --outfile build/machines-e2e.mjs --external playwright-core && node build/machines-e2e.mjs",
     "e2e:builtin": "bun build ./test/builtin-e2e.ts --target=node --format=esm --outfile build/builtin-e2e.mjs --external playwright-core && node build/builtin-e2e.mjs",
     "e2e:approvals": "bun build ./test/approvals-e2e.ts --target=node --format=esm --outfile build/approvals-e2e.mjs --external playwright-core && node build/approvals-e2e.mjs",
+    "e2e:chat-report": "bun build ./test/chat-report-e2e.ts --target=node --format=esm --outfile build/chat-report-e2e.mjs --external playwright-core && node build/chat-report-e2e.mjs",
     "e2e:team": "bun build ./test/team-e2e.ts --target=node --format=esm --outfile build/team-e2e.mjs --external playwright-core && node build/team-e2e.mjs",
     "e2e:bring": "bun build ./test/bring-e2e.ts --target=node --format=esm --outfile build/bring-e2e.mjs --external playwright-core && node build/bring-e2e.mjs",
     "e2e:team-google": "bun build ./test/team-google.ts --target=node --format=esm --outfile build/team-google.mjs --external playwright-core && node build/team-google.mjs"

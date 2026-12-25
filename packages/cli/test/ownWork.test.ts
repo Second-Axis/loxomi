@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { FactoryRuntime, Principal } from "@secondaxis/core";
 import type { Monitor, MonitorStore } from "../src/monitors";
 import { ownWorkHost, owner, type Engine, type Turn } from "./ownWorkHost";
+import { turnTask } from "./turnTask";
 
 type Host = Awaited<ReturnType<typeof ownWorkHost>>;
 const open: Host[] = [];
@@ -82,7 +83,7 @@ for (const engine of ["claude", "codex"] as Engine[])
         return "Fixed a typo.";
       }
       worker = t.agent;
-      const given = Number(/delivers shared queue task (\d+)/.exec(t.instructions)![1]);
+      const given = turnTask(t);
       await call("monitors", { action: "create", reason: "The read-me has a typo", at: new Date(h.clock.now + H).toISOString() });
       await call("factory_task_update", { task: given, status: "done", result: "The docs are fine." });
     });
@@ -143,7 +144,7 @@ test("only the owner's orders use the owner's AWS profile without asking: never 
     const s = h.session(t.agent);
     const uses = () => h.roles.forSession(s)!.ownerContinuation([...senders].reverse().find(([, session]) => session === s)![0]);
     const send = (to: string, text: string) => call("factory_send", { to, kind: "assign", text, title: text, request: text });
-    const task = Number(/delivers shared queue task (\d+)/.exec(t.instructions)?.[1]);
+    const task = turnTask(t);
     if (t.agent === "orchestrator" && t.prompt.includes("Start")) {
       for (const id of ["api", "web"]) await call("factory_spawn", { id, name: id, instructions: "Own it.", role: "engineer" });
       await call("monitors", { action: "create", reason: "Check the bill as the owner asked", at: new Date(h.clock.now + H).toISOString() });

@@ -1,7 +1,7 @@
 // Claude Code's own sign-in on this host has NO usage read (#2189). The
 // ungated `claude -p "/usage"` spawn of #1878 is removed, so nothing here starts
 // a process and no setting can bring that read back. A read returns only through
-// a reader that gates before any prompt (the Agent SDK path, #2189 16d5a08, parked)
+// a reader that gates before any prompt (an Agent SDK one was tried in #2189 16d5a08)
 // and only once loading the owner's user settings is shown safe for it.
 //
 // What stays is what such a reader and the host's generation logic share:

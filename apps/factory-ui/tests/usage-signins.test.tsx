@@ -13,7 +13,6 @@ import { projects } from "../lib/projects";
 import { Sessions } from "../lib/session";
 import { memberQueueOps } from "../lib/tasks-bridge";
 import { account, lastCheckText, loopbackSigninUrl, pageOnLoopback, signinCode, signinLabel, signinUrl, team, usageSignin, usageView, type Team } from "../lib/settings";
-import HOST from "./fixtures/usage-signins-585a4a2.json";
 import { OWNER_OPS, PUBLIC_OPS, REMOTE_OPS, ownerOp, publicOp, relayOp, remoteOp } from "../../../packages/remote/src/policy";
 
 async function test(name: string, check: () => void | Promise<void>) { await check(); console.log("PASS", name); }
@@ -27,8 +26,12 @@ const CODE = "syntheticCode#7Qx-PASTED";
 const OK_URL = "https://claude.ai/oauth/authorize?code=true&state=synthetic-state";
 type Raw = Record<string, unknown>;
 
-// ---- Rows in the host's shapes (#2137 cf2adce, #1878). ----
-const signinRow = (extra: Raw = {}): Raw => ({ id: ID, provider: "claude", label: "Personal Max", holder: "user:owner", mine: true,
+// ---- Rows in the host's shapes (task 38, #1878). ----
+const held = (extra: Raw = {}): Raw => ({ id: "signin-00000000000000c1", provider: "claude", label: "Work", holder: "user:owner", mine: true,
+  source: "claude-signin", account: { email: "work@example.test", plan: null }, state: "connected", pool: { eligible: true },
+  canDisconnect: false, canRefresh: false, usage: "not_reported", windows: null, checkedAt: null, ...extra });
+// What a host from before task 1297 can still send its owner: a sign-in it kept only to read usage (#2137 cf2adce).
+const oldRow = (extra: Raw = {}): Raw => ({ id: ID, provider: "claude", label: "Personal Max", holder: "user:owner", mine: true,
   source: "usage-signin", kind: "usage_signin", account: null, state: "connected", pool: { eligible: false, reason: "usage_only" },
   canDisconnect: false, canRefresh: true, live: true, usage: "reported", checkedAt: ISO(T - 2 * MIN), lastCheck: { at: ISO(T - 2 * MIN), ok: true },
   windows: [{ name: "plan", kind: "five_hour", usedPercent: 30, windowMinutes: 300, resetsAt: T + 2 * HOUR },
@@ -113,36 +116,29 @@ try {
     for (const bad of ["", "  ", "x".repeat(61), "a\u0007b", "line\nbreak"]) assert.equal(signinLabel(bad), undefined, JSON.stringify(bad).slice(0, 20));
   });
 
-  await test("rows: usage sign-ins never join accounts; their account (email, plan) is kept only when the host names it", () => {
-    const v = view(owner, [setupToken("acc_1", "claude-a", null), signinRow(), signinRow({ id: "us_00000000000000a2", label: "Work Team",
-      account: { email: "person@example.test", plan: "Max" } })]);
-    assert.deepEqual(v.accounts!.map(a => a.id), ["acc_1"]);
-    assert.deepEqual(v.usageSignins!.map(a => [a.id, a.account]), [[ID, null], ["us_00000000000000a2", { email: "person@example.test", plan: "Max" }]]);
-    assert.deepEqual(account(signinRow({ account: { email: null, plan: "Pro" } }))!.account, { plan: "Pro" });
-    assert.deepEqual(account(signinRow({ account: { email: "not an email", plan: "x\u0000" } }))!.account, null);
+  await test("rows: a Claude sign-in's account (email, plan) is kept only when the host names it; an older host's usage-only sign-ins are dropped", () => {
+    const v = view(owner, [setupToken("acc_1", "claude-a", null), oldRow(), held({ account: { email: "person@example.test", plan: "Max" } })]);
+    assert.deepEqual(v.accounts!.map(a => [a.id, a.account]), [["acc_1", undefined], ["signin-00000000000000c1", { email: "person@example.test", plan: "Max" }]]);
+    assert.deepEqual(account(held({ account: null }))!.account, null);
+    assert.deepEqual(account(held({ account: { email: null, plan: "Pro" } }))!.account, { plan: "Pro" });
+    assert.deepEqual(account(held({ account: { email: "not an email", plan: "x\u0000" } }))!.account, null);
     assert.equal("account" in account(setupToken("acc_1", "claude-a", null))!, false, "never on other rows");
     assert.equal("account" in account({ ...setupToken("acc_1", "claude-a", null), account: { email: "person@example.test" } })!, false);
-    assert.deepEqual(view(owner, []).usageSignins, []);
-    assert.deepEqual(team({}).usageSignins, [], "an older host: none");
   });
 
   // ---------- The page, server-rendered ----------
-  // Task 38: one Sign in with Claude, the primary way, in the Claude Code card; the usage card only lists earlier rows.
-  await test("owner, local: Sign in with Claude in the Claude Code card when canAdd.usageSignin is present; the usage card only with rows", () => {
+  // Task 38: one Sign in with Claude, the primary way, in the Claude Code card.
+  await test("owner, local: Sign in with Claude in the Claude Code card when canAdd.usageSignin is present", () => {
     const withAdd = render(view(owner, [setupToken("acc_1", "claude-a", null)], { usageSignin: { method: "signin" } }));
     const claude = card(withAdd, "accounts-claude");
     assert.match(claude, /<button[^>]*>.*?Sign in with Claude<\/button>/);
     assert.equal(withAdd.split("Sign in with Claude</button>").length - 1, 1, "one Sign in with Claude");
-    assert.doesNotMatch(withAdd, /Add usage sign-in|accounts-usage-signins|Claude usage sign-ins/, "no second flow, no empty usage card");
+    assert.doesNotMatch(withAdd, /Add usage sign-in|accounts-usage-signins|Claude usage sign-ins/, "no second flow, no usage card");
     // Absent capability: no Sign in with Claude and no card.
     const none = render(view(owner, [setupToken("acc_1", "claude-a", null)]));
     assert.doesNotMatch(none, /Sign in with Claude<\/button>|accounts-usage-signins|Claude usage sign-ins/);
-    // Usage sign-ins added before: the card lists them, with no Add, and points to Sign in with Claude.
-    const rowsOnly = render(view(owner, [signinRow()], { usageSignin: {} }));
-    const usage = card(rowsOnly, "accounts-usage-signins");
-    assert.match(usage, /Personal Max/);
-    assert.match(usage, /Agents never use them\..*use Sign in with Claude\./);
-    assert.doesNotMatch(usage, /<button[^>]*>[^<]*(Add|Sign in with Claude)/);
+    // An older host's usage-only sign-in shows nowhere.
+    assert.doesNotMatch(render(view(owner, [oldRow()], { usageSignin: {} })), /accounts-usage-signins|Personal Max|Usage only|70% left/);
   });
 
   // Task 38 (orchestrator, 2026-12-23): Sign in with Claude is the one primary way to add a Claude account; the setup token
@@ -168,19 +164,17 @@ try {
   });
 
   await test("a held Claude sign-in: an agent account row with its email, Sign in again when its login ended, and Delete where the host allows it", () => {
-    const held = (extra: Raw = {}): Raw => ({ id: "signin-00000000000000c1", provider: "claude", label: "Work", holder: "user:owner", mine: true,
-      source: "claude-signin", account: { email: "work@example.test", plan: null }, state: "connected", pool: { eligible: true },
-      canDisconnect: false, canRefresh: false, usage: "not_reported", windows: null, checkedAt: null, ...extra });
     const ended = held({ id: "signin-00000000000000c2", label: "Personal", state: "unavailable", reason: "sign_in_again",
       pool: { eligible: false, reason: "sign_in_again" } });
-    const v = view(owner, [held(), ended], { usageSignin: {} });
-    assert.deepEqual(v.accounts!.map(a => a.id), ["signin-00000000000000c1", "signin-00000000000000c2"], "agent accounts, not usage sign-ins");
-    assert.deepEqual(v.usageSignins, []);
+    const v = view(owner, [held(), ended, held({ id: "signin-00000000000000c3", label: "Both", account: { email: "person@example.test", plan: "Max" } }),
+      held({ id: "signin-00000000000000c4", label: "Unnamed", account: null })], { usageSignin: {} });
     const claude = card(render(v), "accounts-claude");
     const li = (id: string) => { const i = claude.indexOf('<li aria-labelledby="account-' + id + '"'); assert.ok(i >= 0, id); return claude.slice(i, claude.indexOf("</li>", i)); };
     const ok = li("signin-00000000000000c1"), gone = li("signin-00000000000000c2");
     assert.match(ok, /data-claude-signin=""/);
     assert.match(ok, /data-signed-in="">work@example\.test</);
+    assert.match(li("signin-00000000000000c3"), /data-signed-in="">person@example\.test · Max</);
+    assert.doesNotMatch(li("signin-00000000000000c4"), /data-signed-in|example\.test|·\s*<|—|Unknown|No account/, "account null: no line and no placeholder");
     assert.doesNotMatch(ok, /Usage only|Sign in again/);
     assert.match(gone, />Login ended<\/span>/, "the status says why");
     assert.match(gone, /<button[^>]*>Sign in again<span class="sr-only"> to Personal<\/span><\/button>/, "and offers it on the row");
@@ -191,112 +185,46 @@ try {
     assert.doesNotMatch(render(view(member, [ended])), /Sign in again<span/);
   });
 
-  await test("a usage sign-in row: label, Usage only, account only when named, windows with freshness, Refresh when canRefresh, Delete only when canDelete", () => {
-    const named = signinRow({ id: "us_00000000000000a2", label: "Work Team", account: { email: "person@example.test", plan: "Max" } });
-    const html = render(view(owner, [signinRow(), named, signinRow({ id: "us_00000000000000a3", label: "Old One", state: "unavailable",
-      reason: "signed_out", canRefresh: false, live: false, lastCheck: { at: ISO(T - HOUR), ok: false, code: "signed_out" } })], { usageSignin: {} }));
-    const group = card(html, "accounts-usage-signins");
-    const li = (id: string) => { const i = group.indexOf('<li aria-labelledby="account-' + id + '"'); return group.slice(i, group.indexOf("</li>", i)); };
-    const first = li(ID);
-    assert.match(first, /tabindex="-1"[^>]*data-usage-signin=""|data-usage-signin=""[^>]*tabindex="-1"/, "focusable row, marked as a usage sign-in");
-    assert.match(first, />Personal Max<\/span><span[^>]*data-slot="badge"[^>]*>Usage only</);
-    assert.doesNotMatch(first, /data-signed-in/, "account null: no account line");
-    assert.match(li("us_00000000000000a2"), /data-signed-in="">person@example\.test · Max</);
+  await test("a held sign-in with usage: its windows by kind with freshness, and Refresh only when canRefresh", () => {
+    const read = { usage: "reported", live: true, checkedAt: ISO(T - 2 * MIN), lastCheck: { at: ISO(T - 2 * MIN), ok: true }, windows: oldRow().windows };
+    const html = render(view(owner, [held({ ...read, canRefresh: true }), held({ ...read, id: "signin-00000000000000c2", label: "Personal" })]));
+    const claude = card(html, "accounts-claude");
+    const li = (id: string) => { const i = claude.indexOf('<li aria-labelledby="account-' + id + '"'); assert.ok(i >= 0, id); return claude.slice(i, claude.indexOf("</li>", i)); };
+    const first = li("signin-00000000000000c1");
     assert.match(first, /aria-valuenow="70"[^>]*role="meter"[^>]*aria-label="5-hour"[\s\S]*?aria-valuenow="88"[^>]*role="meter"[^>]*aria-label="This week"/, "windows by kind");
     assert.match(first, /Checked 2 min ago/, "freshness");
-    assert.match(first, /aria-label="Check usage for Personal Max"/, "Refresh when canRefresh");
-    assert.doesNotMatch(li("us_00000000000000a3"), /Check usage for/, "no Refresh without canRefresh");
-    assert.match(li("us_00000000000000a3"), /Signed out/);
-    const v = view(owner, [signinRow({ canDisconnect: true })]);
-    assert.deepEqual(moreItems(v.usageSignins![0], false), ["Details"], "Details only, even if the host said canDisconnect");
-    assert.deepEqual(moreItems(view(owner, [signinRow({ canDelete: true })]).usageSignins![0], false), ["Details", "Delete…"], "task 343");
+    assert.match(first, /aria-label="Check usage for Work"/, "Refresh when canRefresh");
+    assert.doesNotMatch(li("signin-00000000000000c2"), /Check usage for/, "no Refresh without canRefresh");
   });
 
-  // #2442 r27: the host (585a4a2) says only that this Mac can't read a usage sign-in's usage (no Agent SDK, an older
-  // Claude Code), never why. Usage sign-in rows say just that; agent account rows keep their own wording.
-  await test("a usage sign-in this Mac can't read: its own sentence, no figures, no Refresh (even if canRefresh), Details only", () => {
-    const inert = signinRow({ live: false, canRefresh: false, usage: "unsupported", windows: null, checkedAt: null });
-    const odd = signinRow({ id: "us_00000000000000a2", label: "Spare", live: false, canRefresh: true, usage: "unsupported", windows: null, checkedAt: null });
-    const html = render(view(owner, [inert, odd]));
-    const group = card(html, "accounts-usage-signins");
-    assert.ok(group, "the card renders without canAdd");
-    assert.doesNotMatch(group, /Add usage sign-in/);
-    for (const label of ["Personal Max", "Spare"]) {
-      const i = group.indexOf('title="' + label + '"'), row = group.slice(group.lastIndexOf("<li", i), group.indexOf("</li>", i));
-      assert.match(row, />This Mac can't read usage for this sign-in\.</, label);
-      assert.doesNotMatch(row, /role="meter"|\d+%|Check usage for|Check now|Retry/, label + ": no figures, no Refresh");
-      assert.doesNotMatch(row, /for this account|isn't reported|SDK|update/i, label);
-    }
-    assert.deepEqual(moreItems(view(owner, [inert]).usageSignins![0], false), ["Details"]);
-    // live:false with figures from before: the standing statement names no account either.
-    const before = render(view(owner, [signinRow({ live: false, canRefresh: false })]));
-    const kept = card(before, "accounts-usage-signins");
-    assert.match(kept, /data-statement="">This Mac can't read usage for this sign-in\.</);
-    assert.match(kept, /role="meter"/, "the figures it last had stay");
-    assert.doesNotMatch(kept, /for this account/);
-  });
-
-  await test("a usage sign-in whose check the host refused (585a4a2 rowRefused): no cause named; a detail is shown verbatim", () => {
-    const refused = account(HOST.rowRefused)!;
-    const at = refused.lastCheck!.at!;
-    const html = render(view(owner, [HOST.rowRefused]));
-    const group = card(html, "accounts-usage-signins");
-    const row = group.slice(group.indexOf("<li"), group.indexOf("</li>"));
-    assert.match(row, />Couldn't read usage on this Mac</);
-    assert.match(row, /aria-label="Check usage for Work"/, "the host still offers Refresh (canRefresh)");
-    assert.doesNotMatch(row.replace(/<[^>]+>/g, " "), /for this account|plan|SDK|update/i);
-    assert.equal(lastCheckText(refused.lastCheck!, at + 2 * MIN, true), "Failed (couldn't read on this Mac) · 2m ago");
-    const details = renderToStaticMarkup(<AccountDetails a={refused} now={at + 2 * MIN}/>);
-    assert.match(details, /<dt[^>]*>Latest check<\/dt><dd>Failed \(couldn&#x27;t read on this Mac\) · 2m ago<\/dd>/);
-    // The host's own sentence, when it sends one, verbatim in place of ours.
-    const DETAIL = "Claude Code on this Mac answered without a usage report.";
-    const said = { ...HOST.rowRefused, lastCheck: { ...HOST.rowRefused.lastCheck, detail: DETAIL } };
-    const row2 = card(render(view(owner, [said])), "accounts-usage-signins");
-    assert.ok(row2.includes(">" + DETAIL + "<"), "the detail on the row");
-    assert.equal(lastCheckText(account(said)!.lastCheck!, at + 2 * MIN, true), "Failed: " + DETAIL + " · 2m ago");
-    // A failed unsupported check with windows from before: the note names no cause either.
-    const kept = account({ ...HOST.row, lastCheck: HOST.rowRefused.lastCheck })!;
-    assert.match(usageView(kept, at + MIN).note!, /couldn't read on this Mac$/);
-    // Agent account rows keep their wording.
-    const agent = account({ ...HOST.rowRefused, id: "acc_1", source: "setup-token", kind: undefined })!;
-    assert.equal(lastCheckText(agent.lastCheck!, at + 2 * MIN), "Failed (not supported for this account) · 2m ago");
+  await test("a check the host refused as unsupported: said for the account, in the row, its details and its note", () => {
+    const agent = account({ ...setupToken("acc_1", "claude-a", null), lastCheck: { at: ISO(T), ok: false, code: "unsupported" } })!;
+    assert.equal(lastCheckText(agent.lastCheck!, T + 2 * MIN), "Failed (not supported for this account) · 2m ago");
     assert.equal(usageView({ ...agent, usage: "unsupported" }).empty, "Usage isn't reported for this account");
     assert.equal(usageView({ ...agent, live: false, usage: "reported", windows: [] }).statement, "Live usage isn't available for this account");
+    assert.match(renderToStaticMarkup(<AccountDetails a={agent} now={T + 2 * MIN}/>), /<dt[^>]*>Latest check<\/dt><dd>Failed \(not supported for this account\) · 2m ago<\/dd>/);
   });
 
-  await test("account null: no email or plan line and no placeholder; a named account shows only what's named", () => {
-    const html = card(render(view(owner, [{ ...HOST.row, account: null }, { ...HOST.row, id: "us_00000000000000a9", label: "Email only",
-      account: { email: "solo@example.test", plan: null } }])), "accounts-usage-signins");
-    const rows = html.split("<li").slice(1);
-    assert.doesNotMatch(rows[0], /data-signed-in|example\.test|·\s*<|—|Unknown|No account/);
-    assert.match(rows[1], /data-signed-in="">solo@example\.test</);
-  });
-
-  await test("members never see the card, Add, Sign in with Claude or a usage sign-in row, even if a host sent them", () => {
-    const html = render(view(member, [signinRow({ holder: "user:owner", mine: false })], { usageSignin: { method: "signin" } }));
+  await test("members never see the owner's Sign in with Claude or an older host's usage-only row, even if a host sent them", () => {
+    const html = render(view(member, [oldRow({ holder: "user:owner", mine: false })], { usageSignin: { method: "signin" } }));
     assert.doesNotMatch(html, /accounts-usage-signins|Add usage sign-in|Sign in with Claude|Personal Max|us_00000000000000a1|Usage only/);
   });
 
-  await test("task 171: no card for the Mac's own Claude Code sign-in, beside a usage sign-in or alone", () => {
-    for (const rows of [[macLogin], [macLogin, signinRow()]]) {
+  await test("task 171: no card for the Mac's own Claude Code sign-in, beside a held sign-in or alone", () => {
+    for (const rows of [[macLogin], [macLogin, held()]]) {
       const html = render(view(owner, rows, { usageSignin: {} }));
       assert.doesNotMatch(html, /accounts-signin|data-signin=|Claude Code sign-in on this host|This host's own Claude Code plan/, "not listed");
-      if (rows.length > 1) assert.match(card(html, "accounts-usage-signins"), /Personal Max/, "the usage sign-in card stays");
+      if (rows.length > 1) assert.match(card(html, "accounts-claude"), /work@example\.test/, "the held sign-in stays");
     }
   });
 
-  await test("setup-token observed windows show only when present, and those rows stay apart from usage sign-in rows", () => {
-    const html = render(view(owner, [
+  await test("setup-token observed windows show only when present", () => {
+    const agents = card(render(view(owner, [
       setupToken("acc_1", "claude-a", [{ name: "observed", kind: "five_hour", usedPercent: 25, windowMinutes: 300, resetsAt: T + HOUR, runStatus: "ok" }]),
-      setupToken("acc_2", "claude-b", null), signinRow()], { usageSignin: {} }));
-    const agents = card(html, "accounts-claude"), usage = card(html, "accounts-usage-signins");
-    const li = (scope: string, id: string) => { const i = scope.indexOf('<li aria-labelledby="account-' + id + '"'); assert.ok(i >= 0, id); return scope.slice(i, scope.indexOf("</li>", i)); };
-    assert.match(li(agents, "acc_1"), /data-window=""/, "observed window present: shown");
-    assert.doesNotMatch(li(agents, "acc_2"), /data-window=""/, "none: no window row");
-    for (const id of ["acc_1", "acc_2"]) assert.doesNotMatch(li(agents, id), /Usage only|data-usage-signin/, id + " isn't marked usage-only");
-    assert.match(li(usage, ID), /data-usage-signin=""[\s\S]*Usage only/);
-    assert.doesNotMatch(usage, /claude-a|claude-b/);
-    assert.doesNotMatch(agents, /Personal Max/);
+      setupToken("acc_2", "claude-b", null)], { usageSignin: {} })), "accounts-claude");
+    const li = (id: string) => { const i = agents.indexOf('<li aria-labelledby="account-' + id + '"'); assert.ok(i >= 0, id); return agents.slice(i, agents.indexOf("</li>", i)); };
+    assert.match(li("acc_1"), /data-window=""/, "observed window present: shown");
+    assert.doesNotMatch(li("acc_2"), /data-window=""/, "none: no window row");
   });
 
   // ---------- The bridge ----------

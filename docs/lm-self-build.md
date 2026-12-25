@@ -71,7 +71,7 @@ There is no fixed number. Before each start the host measures this computer, and
 The 5-minute load is there because an agent that thinks costs almost nothing and its test run fills every core. A quiet moment between two test runs is no sign of room. It counts at most as the 1-minute load plus 2 for each agent that works now, so a burst that is over holds nothing back after a restart. An agent that just started counts as 0.5 GB and one core more than is measured. That share fades over 5 minutes, while the measurements take in what it really needs. Agents start in steps of 2 seconds, one at a time or a quarter of those that work, and each step has its own measurement. All hosts of one user on a computer note their starts in `room.db` in LM's data folder, so they share the room.
 
 - **Settings › Agents › Maximum agents** is the most agents that work at the same time in the project: 999 unless the owner changes it. It counts from the next start, without a restart. `GET` and `PATCH /agents/settings` with the owner bearer do the same. **Dreaming** in the same place is described in [factory.md](factory.md#dreaming).
-- The coordinator isn't counted and never waits. An agent also answers a person's own chat message at once.
+- The coordinator isn't counted and never waits. An agent also answers a person's own chat message at once, and goes on at once when a person answers what it asked ([order](factory-task-queue.md#asks-to-a-person)).
 - One agent may always work, whatever the measurements say. An agent that waits for a person's approval or answer doesn't count for this.
 - Work that already began goes first, then scheduled checks, then new jobs, each oldest first.
 - If something can't be measured for 30 seconds, a job starts only while fewer than two agents work, and the Queue says so.
@@ -79,7 +79,17 @@ The 5-minute load is there because an agent that thinks costs almost nothing and
 
 In a container on Linux, the figures are those of the whole machine, not of the container's own limits.
 
-When jobs wait for each other, or every job left has gone quiet, the host wakes the agent that handed them out with a note that says who waits for what. Name the tasks a blocked job depends on in `waitingFor`, so the host finds two deadlocked jobs even while many others are running. With `--benchmark` nobody is there to answer, so LM refuses actions that need approval at once, offers no `ask_user` and refuses `needsOwner`. Agents decide within what they may do, or close a job with what is missing.
+#### When the Mac sleeps
+
+Agents stop while the computer sleeps. **Settings › Agents › Keep this Mac awake while agents work** prevents the sleep that comes by itself after a while without use. It is off until the owner turns it on, and it is one choice for every project on that Mac (`~/.loxomi/keep-awake.json`). It works on the power adapter only, unless **Also on battery** is on too. `PATCH /agents/settings` with `{"keepAwake": true}` or `{"keepAwakeOnBattery": true}` and the owner bearer does the same.
+
+- Each host runs macOS's `caffeinate -i -w <its own process>` while one of its agents works, the coordinator included. An agent that waits for a person, or dreams, doesn't count. macOS lets the Mac sleep once no host holds it, about 20 seconds after the last agent stopped. If a host crashes, macOS ends its hold at once. `pmset -g assertions` lists who holds one. No system setting changes, and the display may still turn off.
+- It can't prevent the sleep that comes from closing the lid, from the Apple menu or from an empty battery. A MacBook with its lid closed stays awake only with power and an external display connected.
+- With the switch on or off: if the Mac slept for 3 minutes or more while jobs were open, the Queue shows the owner from when to when, for 24 hours. A Mac that sleeps wakes for some seconds now and then. That doesn't split the line in two. The host notices the gap in its own 5-second look and asks macOS (`kern.sleeptime`) whether it was sleep.
+
+On Linux there is no switch and no such line.
+
+When jobs wait for each other, or every job left has gone quiet, the host wakes the agent that handed them out with a note that says who waits for what. Name the tasks a blocked job depends on in `waitingFor`. The host then wakes its agent when the last of them closes, and finds two deadlocked jobs even while many others are running. With `--benchmark` nobody is there to answer, so LM refuses actions that need approval at once, offers no `ask_user` and refuses `needsOwner`. Agents decide within what they may do, or close a job with what is missing.
 
 Every job starts in a clean conversation, so its text must hold all the context it needs. Reopen or message a task to continue its conversation.
 

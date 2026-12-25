@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -17,9 +17,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { connectText, localTimes } from "../../lib/activity";
 import { rpc, usePoll } from "../../lib/client";
 import {
-  TITLE_MAX, TITLE_MIN, canRename, cleanTitle, decodeDetail, effectiveCaps, handledMessage, holdOf, links, resolveStatuses,
+  TITLE_MAX, TITLE_MIN, canRename, cleanTitle, decodeDetail, effectiveCaps, handledMessage, holdOf, links, offersRetry, resolveStatuses,
   retryable, selfStarted, statusLabel, titleProblem, who,
   type Activity, type Caps, type Exchange, type Gone, type Message, type QueueWorker, type State, type TaskDetail, type TaskSummary,
 } from "../../lib/tasks";
@@ -30,7 +31,7 @@ import {
 import { OwnerAnswer } from "../owner-asks";
 import { Brought } from "./brought";
 import { assigneeOptions, NONE, urgencyOptions } from "./create";
-import { HereContext, LinkedText, useAgentName } from "../chat-links";
+import { HereContext, LinkedText, PlacesContext, useAgentName } from "../chat-links";
 import { useChange, when, type Notice } from "./use-queue";
 
 // Links named by the activity's own fields (#595 "linked"). A member's hidden parent is null
@@ -335,11 +336,11 @@ function YourWords({ reply }:{ reply:Exchange }) {
 // on and who says so. Then what they can do about it, and the reply, whose button names the agent that gets it.
 export function TaskMessage({ message:m, assignee, shared, action, reply }:{
   message:Message; assignee:string | null; shared:boolean; action?:ReactNode;
-  reply?:{ draft:Draft; setDraft:(d:Draft) => void; send:() => void; pending:boolean; answers:boolean } | undefined;
+  reply?:{ draft:Draft; setDraft:(d:Draft) => void; send:() => void; pending:boolean; answers:boolean; typing?:boolean } | undefined;
 }) {
   // The agent answered by renewing its message, so the owner's words come before it.
   const answered = m.reply?.state === "answered" && !m.reply.answer;
-  const to = m.replyTo?.name ?? assignee, id = useId();
+  const to = m.replyTo?.name ?? assignee, id = useId(), accounts = useContext(PlacesContext)?.accounts;
   return <section aria-labelledby="task-message" className="flex flex-col gap-4">
     <div className={cn("flex flex-col items-start gap-2", !answered && "-mb-2")}>
       <Badge variant={m.state === "you" ? "default" : "secondary"}><Icon name={stateIcon[m.state]} plain/>{m.label}</Badge>
@@ -347,15 +348,16 @@ export function TaskMessage({ message:m, assignee, shared, action, reply }:{
     </div>
     {answered && <YourWords reply={m.reply!}/>}
     <div className="flex flex-col gap-1.5">
-      <p data-message className="whitespace-pre-wrap [overflow-wrap:anywhere]"><LinkedText text={m.text}/></p>
+      <p data-message className="whitespace-pre-wrap [overflow-wrap:anywhere]"><LinkedText text={localTimes(m.text, m.times, Date.now())}/></p>
       <By name={m.by?.name ?? "LM"} at={m.at}/>
       {m.progress && <p className="text-xs text-muted-foreground">{m.progress}</p>}
     </div>
+    {m.connect && accounts && <Button variant="outline" size="sm" className="self-start" onClick={accounts}>{connectText(m.connect)}</Button>}
     {action}
     {m.reply && !answered && <YourWords reply={m.reply}/>}
     {reply && <form className="flex flex-col gap-2" onSubmit={e => { e.preventDefault(); reply.send(); }}>
       <Label htmlFor={id}>Your reply</Label>
-      <Textarea id={id} data-reply value={reply.draft.text} maxLength={20000} rows={2} className="max-h-60"
+      <Textarea id={id} data-reply autoFocus={reply.typing} value={reply.draft.text} maxLength={20000} rows={2} className="max-h-60"
         aria-describedby={reply.answers || shared ? id + "hint" : undefined}
         onChange={e => reply.setDraft(editDraft(reply.draft, e.target.value))}/>
       {(reply.answers || shared) && <p id={id + "hint"} className="text-xs text-muted-foreground">{reply.answers
@@ -374,14 +376,14 @@ function More({ id, title, children }:{ id:string; title:string; children:ReactN
 }
 
 // The message, then everything else under its own name, closed until somebody opens it. What is open stays open
-// while the task refreshes. parts: the open ones.
+// while the task refreshes. parts: the open ones. typing: the cursor starts in the reply field.
 export function DetailBody({ detail, known, workers, caps, pending, notice, conflict, draft, open, update, reapply, dismiss,
-  setDraft, reply, followUp, rename, owner = false, ask, adoption = null, adopt = () => {}, statusRef, parts = [], setParts = () => {} }:{
+  setDraft, reply, followUp, rename, owner = false, ask, adoption = null, adopt = () => {}, statusRef, parts = [], setParts = () => {}, typing = false }:{
   detail:TaskDetail; known:TaskSummary[]; workers:QueueWorker[]; caps:Caps; pending:boolean; notice:Notice | null;
   conflict:Patch | null; draft:Draft; open:(id:number) => void; update:(patch:Patch) => void; reapply:() => void;
   dismiss:() => void; setDraft:(d:Draft) => void; reply:() => void; followUp?:() => void; rename?:ReactNode;
   owner?:boolean; ask?:ReactNode; adoption?:Adoption | null; adopt?:() => void; statusRef?:Ref<HTMLParagraphElement>;
-  parts?:string[]; setParts?:(open:string[]) => void;
+  parts?:string[]; setParts?:(open:string[]) => void; typing?:boolean;
 }) {
   const t = detail.task, m = t.message, named = useAgentName(), author = useAuthor();
   const related = links(t, known), linked = related.children.length + related.related.length + (related.parent ? 1 : 0);
@@ -397,11 +399,11 @@ export function DetailBody({ detail, known, workers, caps, pending, notice, conf
       <Button variant="ghost" size="xs" onClick={dismiss}>Dismiss</Button></AlertDescription></Alert>}
 
     <TaskMessage message={m} assignee={t.assignee && named(t.assignee)} shared={t.visibility === "team"}
-      reply={caps.canComment ? { draft, setDraft, send:reply, pending, answers:!!t.ownerAsk && !t.ownerAsk.approval } : undefined}
+      reply={caps.canComment ? { draft, setDraft, send:reply, pending, answers:!!t.ownerAsk && !t.ownerAsk.approval, typing } : undefined}
       action={<>
         {ask}
         {owner && <AdoptAction held={!!holdOf(detail)} revision={t.revision} adoption={adoption} busy={pending} adopt={adopt} statusRef={statusRef}/>}
-        {m.act === "retry" && caps.canRetry && retryable(t.status) && <Button variant="outline" size="sm" className="self-start"
+        {offersRetry(t, caps) && <Button variant="outline" size="sm" className="self-start"
           disabled={pending} onClick={() => update({ status:"queued" })}><Icon name="retry"/> Retry</Button>}
       </>}/>
     {detail.brought && <Brought card={detail.brought}/>}
@@ -426,7 +428,7 @@ export function DetailBody({ detail, known, workers, caps, pending, notice, conf
         {detail.activity.length ? <ol className="flex flex-col gap-3">{detail.activity.map(a => <ActivityEntry key={a.id} a={a} workers={workers}/>)}</ol>
           : <p className="text-muted-foreground">No activity yet.</p>}
       </More>
-      <More id="details" title="Details and changes">
+      <More id="details" title="Details">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">{facts.map(([name, value]) => <div key={name} className="contents">
           <dt className="text-muted-foreground">{name}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>)}</dl>
         {rename}
@@ -438,12 +440,13 @@ export function DetailBody({ detail, known, workers, caps, pending, notice, conf
 
 // owner: the host said this viewer is the Factory owner (board viewer.role) and it isn't a member sign-in.
 // member, principal, role: who a member is, for Rename only (canRename). start: the parts that are open again after Back.
+// typing: it was opened to reply, so the cursor starts in the reply field.
 export default function Detail({ project, factory, id, known, workers, board, depth, origin, open, back, close, gone, followUp, refreshBoard,
-  owner = false, member = false, principal, role, start = [] }:{
+  owner = false, member = false, principal, role, start = [], typing = false }:{
   project:string; factory:string; id:number; known:TaskSummary[]; workers:QueueWorker[]; board:{ canEdit:boolean };
   depth:number; origin:number; open:(id:number) => void; back:() => void; close:() => void; gone:(message:string) => void;
   followUp?:(parent:number) => void; refreshBoard:() => void; owner?:boolean; member?:boolean; principal?:string; role?:string;
-  start?:string[] | undefined;
+  start?:string[] | undefined; typing?:boolean;
 }) {
   const [parts, setParts] = useState(start);
   const { data, error, refresh } = usePoll<unknown>({ op:"task", project, factory, id }, 5000);
@@ -509,7 +512,7 @@ export default function Detail({ project, factory, id, known, workers, board, de
           <DetailBody detail={detail} known={known} workers={workers} caps={effectiveCaps(t, board)} pending={pending} notice={notice}
             conflict={conflict} draft={draft} open={open} update={patch => void update(patch)} reapply={() => { if (conflict) void update(conflict); }}
             dismiss={dismiss} setDraft={setDraft} reply={() => { void sendReply(change, id, draft, t.ownerAsk).then(next => setDraft(cur => (cur.key === draft.key ? next : cur))); }}
-            followUp={followUp && (() => followUp(t.id))} owner={owner} adoption={adoption} adopt={() => void adopt()} statusRef={statusRef} parts={parts} setParts={setParts}
+            followUp={followUp && (() => followUp(t.id))} owner={owner} adoption={adoption} adopt={() => void adopt()} statusRef={statusRef} parts={parts} setParts={setParts} typing={typing}
             rename={renamable ? <RenameTitle key={t.id} task={t} save={rename}/> : undefined}
             ask={t.ownerAsk && <OwnerAnswer key={t.ownerAsk.id} project={project} factory={factory} ask={t.ownerAsk} ownWords={false}
               onDone={() => { refresh(); refreshBoard(); }}/>}/>

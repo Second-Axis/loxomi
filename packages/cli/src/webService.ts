@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { ToolDef } from "@secondaxis/core";
+import { answerOf, type ToolDef } from "@secondaxis/core";
 import { Accounts, atomicFile, childEnv, privateDir } from "./accounts";
 import { workspaceId } from "./agentStore";
 import { redact } from "./approvalRelay";
@@ -268,8 +268,7 @@ const LSOF = ["/usr/sbin/lsof", "/usr/bin/lsof"].find((path) => existsSync(path)
 const toolEnv = { LC_ALL: "C", TZ: "UTC0", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
 function run(argv: string[]) {
   try {
-    const r = Bun.spawnSync(argv, { env: toolEnv, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
-    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+    return answerOf(argv, { env: toolEnv });
   } catch (e) {
     throw new InspectError(argv[0] + " unavailable: " + (e instanceof Error ? e.message : String(e)));
   }

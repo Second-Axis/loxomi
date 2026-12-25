@@ -202,7 +202,7 @@ await test("CopyButton on the enrollment code: Copied when the clipboard takes i
   await page.unmount();
 });
 
-await test("the message for a new person has the download, the address to sign in with and the code; without one, the reason stands under the plain code (task 993)", async () => {
+await test("the message for a new person has the download, the address to sign in with and the code (task 993)", async () => {
   const { encodeInvite, decodeInvite } = await import("../lib/team/invite");
   const invite = { page: "https://factory.acme.com", workspace: "a".repeat(64), code: "SYNTH-CODE-0003", email: "riya@example.com" };
   let answer: Record<string, unknown> = { enrollmentToken: invite.code, invite: encodeInvite(invite) };
@@ -224,14 +224,68 @@ await test("the message for a new person has the download, the address to sign i
   assert.deepEqual(copied, [message]);
   await click(button(dialog, "Done")!);
 
-  for (const [who, inviteProblem, says] of [["riya", "no_email", /add them with their Google email address/], ["riya@example.com", "remote_off", /turn on Remote access/],
-    ["riya@example.com", "not_set_up", /Google sign-in for LM\.app/]] as const) {
-    answer = { enrollmentToken: invite.code, inviteProblem };
-    dialog = await add(who);
-    assert.equal(dialog.querySelector('[aria-label="Enrollment code"]')!.textContent, invite.code);
-    assert.match(dialog.textContent!, says);
-    await click(button(dialog, "Done")!);
-  }
+  await page.unmount();
+});
+
+await test("while something is missing, the owner reads that first, and the plain code says what it is good for (task 1572)", async () => {
+  const token = "SYNTH-CODE-0004", riya = "riya@example.com";
+  let answer: Record<string, unknown> = {};
+  const sent: Record<string, unknown>[] = [];
+  const page = await mount(<><Teammates view={view("owner")} factory="atlas" pending={null} refresh={() => {}}
+    mutate={(async (_key: string, params: Record<string, unknown>) => { sent.push(params); return answer; }) as never}/><section id="remote-access"><button role="switch">Remote</button></section></>);
+  const add = async (who: string, more: object) => {
+    answer = { enrollmentToken: token, ...more };
+    if (!bySlot("dialog-content")) await click(button(page.host, "Add teammate")!);
+    bySlot("dialog-content")!.querySelector<HTMLInputElement>('input[name="member"]')!.value = who;
+    await click(button(bySlot("dialog-content")!, "Add teammate")!);
+    const dialog = bySlot("dialog-content")!, text = dialog.textContent!;
+    assert.doesNotMatch(text, /Give this/, "nobody is told to pass on a code that doesn't work elsewhere");
+    assert.doesNotMatch(dialog.querySelector('[data-missing]')!.className + dialog.querySelector('[data-missing]')!.innerHTML, /text-xs/, "in normal size");
+    return dialog;
+  };
+  const code = (dialog: Element) => dialog.querySelector('[aria-label="Enrollment code"]')?.textContent;
+  const inOrder = (dialog: Element, ...words: string[]) => {
+    const text = dialog.textContent!, at = words.map(w => text.indexOf(w));
+    assert.ok(at.every((n, i) => n >= 0 && (!i || n > at[i - 1]!)), words.join(" < ") + " in: " + text);
+  };
+
+  // Remote access is off: the state of every new project.
+  let dialog = await add(riya, { inviteProblem: "remote_off" });
+  inOrder(dialog, "can't join from their own Mac yet", "Remote access is off", "Turn on Remote access", "how to set it up", "New sign-in code");
+  assert.match(dialog.querySelector("a")!.href, /docs\/REMOTE-HOSTING\.md$/);
+  assert.equal(code(dialog), undefined, "no code to send by mistake");
+  await click(button(dialog, "Show a code for this Mac")!);
+  assert.equal(code(bySlot("dialog-content")!), token, "whoever uses it on this Mac still gets it");
+  inOrder(bySlot("dialog-content")!, "can't join from their own Mac yet", "only on this Mac", "Sign in as a member", token);
+  await click(button(bySlot("dialog-content")!, "Go to Remote access")!);
+  await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+  assert.equal(bySlot("dialog-content"), null);
+  assert.equal(document.activeElement, document.querySelector("#remote-access [role=switch]"), "the switch has the focus, not the button that opened the dialog");
+
+  // On, but for another project: "turn it on" would be wrong, because the switch is on.
+  dialog = await add(riya, { inviteProblem: "remote_off", elsewhere: true });
+  inOrder(dialog, "can't join from their own Mac yet", "isn't on for this project", "off and on again", "New sign-in code");
+  await click(button(dialog, "Done")!);
+
+  // No Google sign-in for LM.app: a browser on their own Mac takes the code already.
+  dialog = await add(riya, { inviteProblem: "not_set_up", page: "https://lm.example.com" });
+  inOrder(dialog, "can't join in LM on their own Mac yet", "Google sign-in for LM.app", "New sign-in code", "https://lm.example.com", token);
+  assert.match(dialog.querySelector("a")!.href, /docs\/REMOTE-HOSTING\.md#joining-from-lmapp$/);
+  await click(button(dialog, "Done")!);
+  dialog = await add(riya, { inviteProblem: "not_set_up" });
+  inOrder(dialog, "Google sign-in for LM.app", "your team's page", token);
+  await click(button(dialog, "Done")!);
+
+  // A name instead of an address: back to the form.
+  dialog = await add("riya", { inviteProblem: "no_email" });
+  inOrder(dialog, "can't join from their own Mac", "Google email address", "Remove riya");
+  assert.equal(code(dialog), undefined);
+  await click(button(dialog, "Add their email address")!);
+  assert.ok(bySlot("dialog-content")!.querySelector('input[name="member"]'), "the form again");
+  sent.length = 0;
+  answer = { enrollmentToken: token, inviteProblem: "remote_off" };
+  await add(riya, { inviteProblem: "remote_off" });
+  assert.deepEqual(sent, [{ op: "member-set", member: riya, role: "user" }]);
   await page.unmount();
 });
 

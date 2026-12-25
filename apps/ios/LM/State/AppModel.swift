@@ -55,7 +55,7 @@ final class AppModel {
     }
 
     private func dropModels() {
-        projectModels.values.forEach { $0.stop() }
+        projectModels.values.forEach { $0.stop(); $0.invite = nil }
         chatModels.values.forEach { $0.stop() }
         projectModels = [:]
         chatModels = [:]
@@ -67,6 +67,7 @@ final class AppModel {
         case messageBoard
         case approvals
         case accounts
+        case teammates
     }
 
     enum Step: Hashable {
@@ -74,6 +75,8 @@ final class AppModel {
         case task(Int)
         /// A post on the message board.
         case post(Int)
+        /// One person in Settings › Teammates, by principal.
+        case teammate(String)
     }
 
     /// The row of the project's list that stands for what the detail column shows.
@@ -83,6 +86,7 @@ final class AppModel {
         case .chat(let session): .chat(session)
         case .task: path.count == 1 && route == .board ? .board : nil
         case .post: path.count == 1 && route == .messageBoard ? .messageBoard : nil
+        case .teammate: .teammates
         }
     }
 
@@ -112,6 +116,9 @@ final class AppModel {
     var projects: [ProjectSummary] { machines.flatMap { $0.projects ?? [] } }
     func project(_ ref: ProjectRef?) -> ProjectSummary? { projects.first { $0.ref == ref } }
     func machine(_ id: String) -> Machine? { machines.first { $0.id == id } }
+    func projectName(_ ref: ProjectRef) -> String { project(ref)?.name ?? "this project" }
+    /// The address of the remote-access page that this connection uses.
+    var page: String? { if case .remote(let config, _) = active?.kind { config.origin } else { nil } }
 
     // MARK: Connections
 
@@ -213,14 +220,23 @@ final class AppModel {
             }
             var gateway: RelayTransport.Workspace?
             var needs: (RelayTransport.Workspace, Bool)?
+            var team: [RelayTransport.Workspace] = []
             for w in info.workspaces where w.online {
                 switch try await relay.access(w.id) {
                 case .owner: gateway = gateway ?? w
-                case .member: break
+                case .member: team.append(w)
                 case .signedOut(let pending): needs = needs ?? (w, pending)
                 }
             }
+            func projects(_ spaces: [RelayTransport.Workspace]) -> [ProjectSummary] {
+                spaces.map { ProjectSummary(ref: ProjectRef(machine: Machine.localID, project: $0.id), name: $0.name, online: $0.online) }
+            }
             if gateway == nil {
+                // A teammate who has joined with their code, on the team's page or in LM.app.
+                if let first = team.first {
+                    return OpsClient(transport: relay, gateway: first.id, served: Set(team.map(\.id)), fallbackProjects: projects(team), member: true,
+                                     joinPage: { try await config.joinPage() })
+                }
                 if let (w, pending) = needs {
                     phase = .needsOwner(workspace: w.id, name: w.name, pending: pending, check: nil)
                     return OpsClient(transport: relay, gateway: w.id)
@@ -228,10 +244,8 @@ final class AppModel {
                 if !info.workspaces.contains(where: \.online) {
                     throw LMError(status: 503, code: nil, message: "Your Mac is offline. Check that LM is running there with remote access on.")
                 }
-                throw LMError(status: 403, code: "owner_required", message: "This account signs in as a Factory member. The LM app is for the Mac's owner.")
             }
-            let fallback = info.workspaces.map { ProjectSummary(ref: ProjectRef(machine: Machine.localID, project: $0.id), name: $0.name, online: $0.online) }
-            return OpsClient(transport: relay, gateway: gateway!.id, served: Set(info.workspaces.map(\.id)), fallbackProjects: fallback)
+            return OpsClient(transport: relay, gateway: gateway!.id, served: Set(info.workspaces.map(\.id)), fallbackProjects: projects(info.workspaces))
         }
     }
 

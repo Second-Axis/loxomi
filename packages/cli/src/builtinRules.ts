@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { loadFactory, snapshot } from "@secondaxis/core";
+import { loadFactory, snapshot, type FactoryDefinition } from "@secondaxis/core";
 import { atomicFile } from "./accounts";
+import { claudeModelId } from "./models";
 
 /** The team LM ships. Every project set up from it follows this version, whatever its own copy says. */
 export const TEMPLATE = join(import.meta.dir, "../../../templates/software-factory");
@@ -59,8 +60,16 @@ const part = (key: string) => key.startsWith("factory.json#roles.") ? "roles/" +
  * Load a project's team. One set up from LM's template gets LM's current texts and roles for all that the project
  * did not change (see builtin.ts in core). The project's folder keeps its copy, so an older LM still starts on it.
  * A host passes `log`: it saves what it worked out and says in one line what is new since its last start.
+ * A model that somebody wrote by hand without a version, such as "opus", is the exact model from here on, so every
+ * list names what runs. The file stays as it is.
  */
-export function loadTeam(folder: string, log?: (line: string) => void, template = TEMPLATE) {
+export function loadTeam(folder: string, log?: (line: string) => void, template = TEMPLATE): FactoryDefinition {
+  const team = currentTeam(folder, log, template);
+  return { ...team, defaultModel: claudeModelId(team.defaultModel),
+    agents: new Map([...team.agents].map(([id, agent]) => [id, { ...agent, model: claudeModelId(agent.model) }])) };
+}
+
+function currentTeam(folder: string, log: ((line: string) => void) | undefined, template: string) {
   const saved = readRecord(folder), record = saved ?? workOut(folder);
   if (record.own) {
     if (log && !saved) {

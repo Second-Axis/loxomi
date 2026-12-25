@@ -80,6 +80,11 @@ try {
   const first = installedId();
   pass(`npm install -g with only Node.js ${(await run(["node", "-v"])).text} and npm ${(await run(["npm", "-v"])).text}: loxomi ${first.version}, one dependency (${Object.keys(dependencies)[0]}), no install script, no Agent SDK, ${(kb / 1024).toFixed(0)} MB on disk`);
 
+  const before = (readdirSync(home, { recursive: true }) as string[]).sort();
+  for (const line of ["lm --version", "lm -v", "loxomi --version"]) assert.equal((await sh(line)).text, first.version);
+  assert.deepEqual((readdirSync(home, { recursive: true }) as string[]).sort(), before);
+  pass("lm --version prints " + first.version + " and writes nothing, before LM has unpacked itself");
+
   for (const name of ["lm", "loxomi"]) assert.match((await sh(name + " --help")).text, /agents start/);
   assert.deepEqual(readdirSync(versions), [first.id]);
   assert.equal(realpathSync(join(versions, first.id, "node_modules/@secondaxis/core")), join(versions, first.id, "packages/core"));

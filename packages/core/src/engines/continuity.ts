@@ -17,6 +17,14 @@ export function attributedRequest(author: Principal, payload: unknown) {
   return JSON.stringify([author.kind, sender, payload]);
 }
 
+/** Written by the host when a person takes back a message whose turn had begun (task 1494). input: that message's event. */
+export const TAKEN_BACK = "ext.message.taken_back";
+/** What an agent reads about it: it saw the message, and nothing else tells it that nobody wants the answer any more. */
+export function takenBack(events: LedgerEvent[], back: LedgerEvent): string {
+  const input = (back.payload as { input?: string }).input, message = events.find((e) => e.id === input);
+  return message ? "This message was taken back by its author before you were done with it. Don't act on it: " + clip(attributedRequest(message.author, String(message.payload)), 600) : "";
+}
+
 // Rebuild from original events each time. Never summarize another summary,
 // pull in private thinking, or let a large test log displace the task.
 function clip(s: string, size: number): string {
@@ -31,11 +39,15 @@ export function checkpoint(events: LedgerEvent[]): string {
   const files = new Set<string>();
   const open = new Map<string, string>();
   const pending = new Map<string, string>();
+  const back = new Set(events.filter((e) => e.kind === TAKEN_BACK).map((e) => (e.payload as { input?: string }).input));
   for (const event of events) {
     const p = event.payload as Record<string, unknown>;
     switch (event.kind) {
+      case TAKEN_BACK:
+        progress.push(takenBack(events, event));
+        break;
       case "message.user":
-        goals.push(withFilesManifest(attributedRequest(event.author, String(p)), event));
+        if (!back.has(event.id)) goals.push(withFilesManifest(attributedRequest(event.author, String(p)), event));
         break;
       case QUEUE_WAKE: {
         const wake = queueWakeOf(event);

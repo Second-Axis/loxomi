@@ -11,6 +11,7 @@
 
 import {
   AgentLoop,
+  answerOf,
   AttachmentStore,
   attachmentTool,
   CapabilityBroker,
@@ -67,8 +68,9 @@ import * as dashboard from "./dashboard";
 import { CLI, SHARED_CLI } from "./commandName";
 import { agentsCommand, listAgents } from "./agentCommand";
 import { printWhole } from "./printWhole";
-import type { NextTurn, Usage } from "./dreaming";
+import type { Usage } from "./dreaming";
 import { Roles, localSession, agentSessions } from "./roles";
+import { KeepAwake, lastSleep } from "./awake";
 import { Room } from "./room";
 import { workerAccess, workspaceId } from "./agentStore";
 import { Accounts, accountsCommand } from "./accounts";
@@ -79,14 +81,13 @@ import { ownerOnlyTools } from "./teamChat";
 import { HostAccountsSource } from "./hostAccounts";
 import { endRefreshes, startRefresher } from "./claudeSignin/store";
 import { ClaudeLogins } from "./claudeSignin/login";
-import { UsageSignins } from "./usageSignins";
-import { usageSigninReader } from "./usageSigninRead";
 import { keepClaudeCodeCurrent, updateClaudeCode } from "./claudeUpdate";
 import { runnableAccounts, Subscriptions } from "./subscriptions";
 import { factoryRoutes, queueRole, taskQueueApi } from "./taskQueueApi";
 import { contributionsApi } from "./contributionsApi";
 import { legacyConfig, native, nativeTurns, localPermissions, planUsage, refreshModels, selection } from "./engines";
 import { loadCatalog } from "./modelCatalog";
+import { chatModel, claudeModelId } from "./models";
 import { WebService } from "./webService";
 import type { Outside } from "./outside/outside";
 import { McpSignIn } from "./outside/signIn";
@@ -96,6 +97,8 @@ import { hostStatsReader } from "./hostStats";
 import { RemoteConnector } from "./remoteConnector";
 import { loadDeveloperPolicy } from "./policyImport";
 import { refuseAgent } from "./ownerCommands";
+import { unknownChatOption } from "./chatOptions";
+import { VERSION, version } from "./version";
 import { AGENT_MARK } from "./underAgent";
 import * as input from "./input";
 import * as ui from "./ui";
@@ -1038,9 +1041,11 @@ function buildServer(w: ServerWiring): HarnessServer {
       return new AgentLoop({
         ledger: l,
         provider: providerConfig ? makeProvider(providerConfig)
-          : native(userName, root, role?.name, role?.accepts, role ? () => role.model ?? "auto" : "auto", role ? w.team?.capacity() : undefined),
-        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, ...(role.board ? { board: role.board } : {}), ...(role.team ? { team: role.team } : {}),
-          ...(role.approvals ? { approvals: role.approvals } : {}), allowNative: role.allowNative } : {}),
+          : native(userName, root, role?.name, role?.accepts, role ? () => role.model ?? "auto" : "auto", role ? w.team?.capacity() : undefined,
+            // A plain chat is the owner's alone, like the owner's chat with the Orchestrator.
+            (session) => !role || w.roles!.ownersChat(session)),
+        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, ...(role.board ? { board: role.board } : {}), ...(role.team ? { team: role.team } : {}),
+          ...(role.approvals ? { approvals: role.approvals } : {}), allowNative: role.allowNative, ...(role.checked ? { nativeChecked: role.checked } : {}) } : {}),
         // A teammate's turn, and agent work delegated from it, never gets the owner's own integrations.
         ...(w.ownerOnlyTools ? { ownerOnlyTools: w.ownerOnlyTools } : {}),
         // It gets the teammate's own MCP servers instead.
@@ -1188,13 +1193,15 @@ async function cmdServe(): Promise<void> {
     defaultAccess, policy: developerPolicy, nativeTools, unattended: benchmark,
     // Every host of this user notes its starts in one file, so two of them don't fill the same free room.
     ...(parallelWorkers !== undefined ? { parallelWorkers } : { room: new Room({ shared: join(new Accounts().root, "room.db") }) }),
+    // One choice for every project on this Mac. Each host holds off sleep for its own agents.
+    ...(!benchmark && process.platform === "darwin" ? { awake: new KeepAwake(join(new Accounts().root, "keep-awake.json")), lastSleep } : {}),
     // Preserve the original benchmark intake for comparable replays.
     ownerIntake: benchmark ? "tasks" : "chat",
     // A new Factory works out by itself which standing agents the project needs.
     setup: !benchmark,
     // Its setup task waits for an account this host can run, and a team made before any account takes their models.
     ...(benchmark ? {} : { accounts: () => { const store = new Accounts(); return runnableAccounts(store, selection(process.argv.slice(2), store).route, true, connected()); },
-      usage: (next: NextTurn): Promise<Usage | undefined> => planUsage({ kind: "user", id: userName }, next, team?.capacity()) }),
+      usage: (model: string): Promise<Usage[]> => planUsage({ kind: "user", id: userName }, model, team?.capacity()) }),
   }) : undefined;
   if (roles && (hostname !== "127.0.0.1" || providerConfig)) throw new Error("Use --agents with local subscription mode.");
   // A loaded Factory gets team settings. Enrolled members authenticate with
@@ -1205,7 +1212,7 @@ async function cmdServe(): Promise<void> {
     codex: codexClient(accounts.codexBinary),
     configuredModels: () => (["claude", "codex"] as const).flatMap((provider) =>
       [accounts.model(provider), ...accounts.alternatives(provider)].filter((id): id is string => !!id && id !== "default")
-        .map((id) => ({ provider, id }))),
+        .map((id) => ({ provider, id: provider === "claude" ? claudeModelId(id) : id }))),
     jobs: (agent, author, text) => roles!.memberJob(agent, author, text),
     agents: () => roles!.factoryAgents(),
     remotes: () => remotesOf(workspaceDir),
@@ -1213,9 +1220,6 @@ async function cmdServe(): Promise<void> {
     // for Claude Code's own sign-in (#2189): that row is not live and nothing is spawned for it.
     host: new HostAccountsSource(accounts, new Subscriptions(accounts), codexClient(accounts.codexBinary, (codex) => [codex]),
       { route: selection(process.argv.slice(2), accounts).route }),
-    // The local owner's usage sign-ins (#2137): extra Claude sign-ins, each in its own config dir under
-    // ~/.loxomi/claude-usage, read only for plan usage. Never agent capacity or routing.
-    usageSignins: new UsageSignins(join(accounts.root, "claude-usage"), usageSigninReader()),
     // Task 38: the one "Sign in with Claude" in Settings. Each login is LM's own, kept and refreshed on this Mac;
     // agents here and on SSH machines get only its access tokens.
     claudeSignins: { store: accounts.signins.store!, logins: new ClaudeLogins(accounts.signins.store!) },
@@ -1506,7 +1510,7 @@ async function cmdChat(): Promise<void> {
       approvals.observe(evt);
       if (evt.kind.startsWith("approval.") || evt.kind.startsWith("ext.approval.relay")) input.refreshPrompt();
       if (evt.kind === "ext.engine.preference" && !evt.streamId) {
-        currentModel = ui.safeText((evt.payload as { choice: string }).choice);
+        currentModel = ui.safeText(chatModel((evt.payload as { choice: string }).choice));
         measuredContext = undefined;
         currentAccount = "";
         input.refreshPrompt();
@@ -1763,7 +1767,7 @@ async function cmdChat(): Promise<void> {
   };
   const editor = () => {
     // A spinner tick should never start a git process.
-    const branch = git(workspaceDir, "rev-parse", "--abbrev-ref", "HEAD");
+    const branch = answerOf(["git", "-C", workspaceDir, "rev-parse", "--abbrev-ref", "HEAD"]);
     return {
       ...imageInput.options(),
       prompt: ui.paint("❯ ", ui.c.teal, ui.c.bold),
@@ -1788,7 +1792,7 @@ async function cmdChat(): Promise<void> {
         name: workspaceDir.split("/").pop() || "Loxomi",
         model: currentModel || provider.id.replace(/^[^:]+:/, ""),
         account: currentAccount,
-        branch: branch.ok ? branch.out : "",
+        branch: branch.code === 0 ? branch.out.trim() : "",
         context: providerConfig && lastPromptTokens ? Math.round(lastPromptTokens / compactAt * 100) : measuredContext,
       }),
       onEscape: () => {
@@ -2313,7 +2317,7 @@ async function cmdAttach(): Promise<void> {
       const info = modelInfo.get(evtStream) ?? { model: "", account: "", context: undefined };
       modelInfo.set(evtStream, info);
       if (evt.kind === "ext.engine.preference") {
-        info.model = ui.safeText((evt.payload as { choice: string }).choice);
+        info.model = ui.safeText(chatModel((evt.payload as { choice: string }).choice));
         info.account = "";
         info.context = undefined;
         if (currentStream === evtStream) input.refreshPrompt();
@@ -2698,8 +2702,12 @@ else if (cmd === "config") cmdConfig().catch(fail);
 else if (cmd === "gateway") cmdGateway().catch(fail);
 else if (cmd === "memory") cmdMemory();
 else if (cmd === undefined || cmd.startsWith("-")) {
-  // Bare `secondaxis` IS the durable chat — the daily-driver default.
-  cmdChat().catch(fail);
+  // Bare `secondaxis` IS the durable chat — the daily-driver default. A mistyped option must not start one: it costs money.
+  const option = unknownChatOption(process.argv.slice(2));
+  if (option === undefined) cmdChat().catch(fail);
+  else if (VERSION.includes(option)) console.log(version());
+  else if (option === "--help" || option === "-h") console.log(dashboard.help(CLI));
+  else fail(`Unknown option ${option}. Run ${CLI} --help to see the commands.`);
 } else {
   // Aligned for any command name: `lm`, `./loxomi` or a bin link.
   const row = (cmd: string, what = "") => what ? `  ${CLI} ${cmd}`.padEnd(CLI.length + 32) + what : `  ${CLI} ${cmd}`;

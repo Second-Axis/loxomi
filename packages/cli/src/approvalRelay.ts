@@ -94,6 +94,8 @@ function excerpt(text: string, prefix = "", lines = 12, chars = 1200) {
  * never part of the result. `cwd` comes from the host or the CLI protocol,
  * never from the model's tool input.
  */
+/** What the card says instead of the folder when the CLI did not name it. A guess could be the wrong one. */
+export const NO_FOLDER = "not known";
 export function nativeAction(tool: string, input: unknown, cwd?: string, scrub: (text: string) => string = text => text): NativeAction {
   const clean = (text: string) => visibleText(redact(scrub(text)));
   const bound = (text: string) => text.length > NATIVE_PREVIEW_LIMIT ? text.slice(0, NATIVE_PREVIEW_LIMIT - 1) + "…" : text;

@@ -5,6 +5,7 @@
 
 import type { ShellSandbox } from "./sandbox";
 import type { Principal } from "../types";
+import { answerOf } from "../answer";
 import { mkdir, readFile, writeFile, readdir, lstat, open, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
@@ -47,8 +48,7 @@ function track(job: Background) {
 export function signalTree(pid: number, signal: NodeJS.Signals, group = false): boolean {
   const found = new Set([pid]);
   try {
-    const out = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,pgid="], { stdout: "pipe", stderr: "ignore" }).stdout.toString();
-    const rows = out.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number) as [number, number, number]);
+    const rows = answerOf(["/bin/ps", "-axo", "pid=,ppid=,pgid="]).out.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number) as [number, number, number]);
     if (group) for (const [id, , pgid] of rows) if (pgid === pid) found.add(id);
     const children = new Map<number, number[]>();
     for (const [id, parent] of rows) children.set(parent, [...(children.get(parent) ?? []), id]);
@@ -84,9 +84,9 @@ process.on("exit", () => stopBackground(undefined, "SIGKILL"));
 
 function processGroup(pid: number): number | undefined {
   try {
-    const out = Bun.spawnSync(["/bin/ps", "-o", "pgid=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
-    const value = Number(out.stdout.toString().trim());
-    return out.exitCode === 0 && Number.isInteger(value) && value > 0 ? value : undefined;
+    const { code, out } = answerOf(["/bin/ps", "-o", "pgid=", "-p", String(pid)]);
+    const value = Number(out.trim());
+    return code === 0 && Number.isInteger(value) && value > 0 ? value : undefined;
   } catch {
     return undefined; // Unknown group: fall through to the sandbox.
   }

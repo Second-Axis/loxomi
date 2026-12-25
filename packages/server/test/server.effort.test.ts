@@ -2,7 +2,7 @@
 // for Claude and Codex, persisted in the agent's session, effective from the
 // next turn, with older stored values read as legacy and never sent.
 import { expect, test } from "bun:test";
-import { AgentLoop, CapabilityBroker, FakeProvider, Ledger, WorkspaceManager, type Principal } from "@secondaxis/core";
+import { AgentLoop, CapabilityBroker, failedTurn, FakeProvider, Ledger, WorkspaceManager, type Principal } from "@secondaxis/core";
 import { HarnessServer } from "../src/server";
 
 const owner = { kind: "user", id: "owner" } as const;
@@ -150,6 +150,15 @@ test("an engine that cannot run the choice ends the turn with code effort_unsupp
   expect(done.payload).toMatchObject({ stopReason: "error", code: "effort_unsupported" });
   expect(workerModel.requests).toHaveLength(0);
   expect(server.loopFor(worker)!.effortSelection).toEqual({ value: "ultra", source: "agent" });
+  ledger.close();
+});
+
+test("a turn that fails records the tokens it used", async () => {
+  const { server, worker, ledger } = fixture(), usage = { inputTokens: 100, outputTokens: 40, cachedInputTokens: 0 };
+  server.loopFor(worker)!.runTurn = async () => { throw failedTurn(new Error("It broke"), usage); };
+  await server.submit(worker, owner, "go", "main").done;
+  const done = [...ledger.events(worker)].reverse().find((e) => e.kind === "turn.completed")!;
+  expect(done.payload).toMatchObject({ stopReason: "error", error: "It broke", usage });
   ledger.close();
 });
 

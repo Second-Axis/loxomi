@@ -2,9 +2,8 @@ import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { InitiatorRefused, personName, withoutAddresses, type Account, type LedgerEvent, type Limits, type Pool, type Principal, type ProjectPerson, type UserPrincipal } from "@secondaxis/core";
+import { InitiatorRefused, NO_ACCOUNT, NoAccount, notTheirs, personName, withoutAddresses, type Account, type LedgerEvent, type Limits, type Pool, type Principal, type ProjectPerson, type UserPrincipal } from "@secondaxis/core";
 import { ENV_VARIABLES, OPEN_FRESH_MS, USAGE_TTL_MS, UsageChecks, envKey, type CheckCode, type CheckOutcome, type HostAccount, type HostAccounts, type HostLogin, type LastCheck, type OpenKind, type UsageSupport } from "./hostAccounts";
-import { UsageSigninError, type UsageSignins, type UsageSigninView } from "./usageSignins";
 import { ClaudeSigninError, SIGNIN_PREFIX, isSigninAccountName, type ClaudeLoginView, type ClaudeSigninErrorCode, type ClaudeSigninGrant } from "./claudeSignin/contract";
 import type { ClaudeLogins } from "./claudeSignin/login";
 import { MemberSignins, type MemberSigninsOptions } from "./claudeSignin/memberSignins";
@@ -14,6 +13,7 @@ import type { SigninUsageView } from "./claudeSignin/usage";
 import { IdentityRegistry } from "@secondaxis/gateway";
 import { AccountError, childEnv, label, privateDir } from "./accounts";
 import { codexQuota } from "./codex";
+import { fullUntil } from "./subscriptions";
 import { memberCodex } from "./memberCodex";
 import type { TeamCapacity } from "./engines";
 import { McpError, MemberMcps, type MemberMcpOpts } from "./memberMcps";
@@ -139,7 +139,7 @@ export const NO_USAGE_READ = "This account doesn't report usage on request. Figu
  * (Codex only). `mine`: the viewer holds it. `ready`: a member subscription is
  * connected and on (host rows always are; their check reports sign-out itself).
  */
-/** Task 38: the HTTP status for each sign-in error, so the dialog reads them like usage sign-in errors. */
+/** Task 38: the HTTP status for each sign-in error. */
 const CLAUDE_SIGNIN_STATUS: Record<ClaudeSigninErrorCode, number> = {
   invalid: 400, conflict: 409, duplicate: 409, not_found: 404, resignin: 409, unavailable: 503, locked: 409, internal: 500,
 };
@@ -157,11 +157,8 @@ export interface AccountView {
   label: string;
   holder: string;
   mine: boolean;
-  source: "setup-token" | "device-login" | "codex-login" | "env" | "claude-code-login" | "usage-signin" | "claude-signin";
-  /** "usage_signin": a Claude sign-in the owner added only to read its plan usage (#2137). Local owner only. */
-  kind?: "usage_signin";
-  /** kind "usage_signin": the account it was added as (email) and the plan its last read showed
-   *  (accountInfo().subscriptionType; null until a read). Local owner only: null on a relayed claude-signin row. */
+  source: "setup-token" | "device-login" | "codex-login" | "env" | "claude-code-login" | "claude-signin";
+  /** source "claude-signin": the email it is signed in as. Local owner only: null on a relayed row. */
   account?: { email: string | null; plan: string | null } | null;
   state: "connected" | "unavailable";
   reason?: string;
@@ -237,6 +234,8 @@ type SubRow = {
   id: string; factory: string; member: string; provider: Provider; label: string; status: "active" | "revoked";
   enabled: number; account_hash: string | null; plan: string | null; windows: string | null; models: string | null;
   default_model: string | null; checked_at: string | null; probe_ok: number; used: number | null; resets_at: number | null;
+  /** Limits.guess. */
+  resets_guess: number | null;
   created_at: string; updated_at: string;
 };
 type Login = {
@@ -277,11 +276,8 @@ export interface TeamStoreOpts {
   host?: HostAccounts;
   /** account-refresh waits this long for its check, then answers with checking:true. */
   refreshWait?: number;
-  /** The owner's usage sign-ins (#2137): rows, reads, and the start, progress, code, cancel and remove ops. */
-  usageSignins?: UsageSignins;
   /** Task 38: the one "Sign in with Claude". LM holds each sign-in on this Mac, refreshes it, and agents here and on
-   *  SSH machines use it. When set, start, progress, code and cancel run this flow and never add a usage sign-in;
-   *  usage sign-ins added before keep their rows, reads and remove. */
+   *  SSH machines use it. */
   claudeSignins?: { store: ClaudeSignins; logins: ClaudeLogins };
   /** The project's Git remotes, without logins, for a teammate's own Mac to know its checkout by (task 993). */
   remotes?: () => string[];
@@ -314,6 +310,14 @@ function withoutAccount(evt: LedgerEvent): LedgerEvent {
   if (!evt.kind.startsWith("ext.engine.") || !evt.payload || typeof evt.payload !== "object") return evt;
   const { account: _, from: _from, tags: _tags, holder: _holder, lent: _lent, session: _session, ...rest } = evt.payload as Record<string, unknown>;
   return { ...evt, payload: evt.kind === "ext.engine.quota" ? {} : rest };
+}
+/** Why no account took a turn is for the person whose accounts they are. Everyone else, the owner too, reads only that it didn't run. */
+function withoutReason(who: string, evt: LedgerEvent): LedgerEvent {
+  const p = evt.payload as { code?: unknown; noAccount?: { whose?: unknown; waits?: true } } | null;
+  if (evt.kind !== "turn.completed" || p?.code !== NO_ACCOUNT || (p.noAccount && "user:" + p.noAccount.whose === who)) return evt;
+  const { noAccount, ...rest } = p;
+  return { ...evt, payload: { ...rest, error: notTheirs(typeof noAccount?.whose === "string" ? personName(noAccount.whose) : "whoever started it", noAccount?.waits),
+    ...(noAccount?.waits ? { noAccount: { waits: true } } : {}) } };
 }
 
 export class TeamStore {
@@ -388,6 +392,9 @@ export class TeamStore {
         factory TEXT PRIMARY KEY, capacity TEXT NOT NULL CHECK (capacity IN ('personal','team','pooled')),
         revision INTEGER NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
       PRAGMA user_version = 1;`);
+    // Set while resets_at is only when LM tries again (Limits.guess). Older hosts ignore it.
+    if (!(this.db.query("PRAGMA table_info(member_subscriptions)").all() as { name: string }[]).some((c) => c.name === "resets_guess"))
+      this.db.exec("ALTER TABLE member_subscriptions ADD COLUMN resets_guess INTEGER");
     this.mcps = new MemberMcps({ db: this.db, factory, owner, active: (m) => this.active(m), now: this.now,
       ...(opts.keys ? { keys: opts.keys } : {}), ...opts.mcp });
     this.sharing = new Sharing(this.db, factory, join(dir, "shared-homes"), this.now);
@@ -537,17 +544,6 @@ export class TeamStore {
         ...(live ? {} : { usage: "unsupported" as const }),
       }, { reads: live, mine: true, ready: true });
     }) : [];
-    // The local owner only (#2137): usage sign-ins, read for usage and nothing else. Never agent
-    // capacity, and never on a request the remote connector relayed (x-loxomi-remote).
-    const signins = isOwner && local ? (this.opts.usageSignins?.usage() ?? []).map((u): AccountView => {
-      const signedOut = u.lastCheck?.ok === false && u.lastCheck.code === "signed_out";
-      return rule({
-        id: u.id, provider: "claude", label: u.label, holder: owner, mine: true, source: "usage-signin", kind: "usage_signin",
-        account: u.account, state: signedOut ? "unavailable" : "connected", ...(signedOut ? { reason: "signed_out" } : {}),
-        pool: { eligible: false, reason: "usage_only" }, canDisconnect: false, ...removable(), canRefresh: false, live: u.live,
-        ...this.usageFields(u.windows, u.checkedAt, u.usage, u.lastCheck, u.checking),
-      }, { reads: u.live, mine: true, ready: true });
-    }) : [];
     // Task 38: LM's own Claude sign-ins, agent capacity for the owner. Listed to the owner only. "sign_in_again": the
     // login was revoked or refused, and agents skip it. Task 370: a relayed read (the owner's phone, the hosted page)
     // lists them too, from the usage record alone; openUsage() starts no read for it. The email never leaves this Mac.
@@ -589,7 +585,7 @@ export class TeamStore {
           : this.usageFields(view.windows, view.checkedAt, undefined, this.subChecks.lastCheck(r.id), this.subChecks.checking(r.id))),
       }, { reads: r.provider === "codex", mine: view.mine, ready: connected ? true : !view.enabled ? "disabled" : "signed_out" });
     });
-    const rows = [...host, ...held, ...logins, ...signins, ...env, ...members];
+    const rows = [...host, ...held, ...logins, ...env, ...members];
     for (const view of rows) {
       const key = this.shareKey(view.id);
       if (!key) continue;
@@ -628,8 +624,6 @@ export class TeamStore {
       ...this.hostAccounts.map((h) => h.key),
       ...this.hostLogins.flatMap((l) => l.state === "signed_in" && l.key ? [l.key] : []),
     ], kind);
-    // Usage sign-ins (#2137): the local owner's explicit open only. A relayed (remote) read never starts one.
-    if (viewer === pkey(this.owner) && local) this.opts.usageSignins?.open(kind);
     // Task 186: Sign in with Claude rows, read again on the local owner's open when older than two minutes.
     if (viewer === pkey(this.owner) && local && kind === "open") this.opts.claudeSignins?.store.usage.open();
     // Task 453: the same for a member's own Claude sign-ins. Between opens, the background refresher reads them.
@@ -662,17 +656,7 @@ export class TeamStore {
       await this.refreshSubscription(p, factory, id);
       return this.accountOf(p, role, id, local);
     }
-    // A usage sign-in (#2137), known by its row in the store, not by its id's shape: the local
-    // owner's alone. A relayed (remote) request is refused here, before the rule or any reader.
-    const signin = this.opts.usageSignins?.row(id) ? this.opts.usageSignins : undefined;
-    if (signin && !local) throw new TeamError(403, "local_only", "Usage sign-ins are managed on this Mac only.");
     this.refreshable(p, role, id, local);
-    if (signin) {
-      let gone = false;
-      await this.bounded(signin.refresh(id).catch((e) => { gone = e instanceof UsageSigninError && e.status === 404; }));
-      if (gone) throw new TeamError(404, "not_found", "Account not found");
-      return this.accountOf(p, role, id, local);
-    }
     // A live sign-in row (refreshable() already refused anything else) or a host account.
     const login = this.hostLogins.find((l) => "login_" + l.provider === id && l.state === "signed_in" && l.key);
     const key = login?.key ?? this.presentHost().find((h) => this.accountId(h.key) === id)?.key;
@@ -722,18 +706,19 @@ export class TeamStore {
     const { canDelete: _, lastRunnable: __, checking: ___, shared: ____, canShare: _____, ...gone } = row;
     return { ...gone, state: "unavailable", reason: "disconnected", pool: { eligible: false, reason: "disconnected" }, canRefresh: false };
   }
-  /** Usage sign-ins (#2137) are the owner's alone: a member gets 403 forbidden, an outsider 404, and a host
-   *  without them 404. Task 33: the sign-in itself (start, progress, code, cancel) also answers a relayed
-   *  request, since the code page works from any browser; anything else relayed (remove) gets 403 local_only. */
+  /** The owner's Claude sign-ins are the owner's alone: a member gets 403 forbidden, an outsider 404, and a host
+   *  without them 404. The requests keep the name of the usage sign-ins they once served (#2137). Task 33: the sign-in
+   *  itself (start, progress, code, cancel) also answers a relayed request, since the code page works from any browser;
+   *  anything else relayed (remove) gets 403 local_only. */
   usageSigninGate(p: Principal, factory: string, local: boolean, signin = false) { this.signinGate(p, factory, local, signin); }
   // Authorization always comes first (#2137 r33): a relayed request that isn't the sign-in itself gets 403 local_only,
-  // a member 403 forbidden, an outsider 404. Only the owner can ever see 409 unsupported (start and code without the SDK).
+  // a member 403 forbidden, an outsider 404.
   private signinGate(p: Principal, factory: string, local: boolean, signin = false) {
     if (!local && !signin) throw new TeamError(403, "local_only", "Usage sign-ins are managed on this Mac only.");
     this.require(p, factory);
     if (signin && this.memberFlow(p)) return;
     if (pkey(p) !== pkey(this.owner)) throw new TeamError(403, "forbidden", "Only the Factory owner can manage usage sign-ins");
-    if (!this.opts.usageSignins && !this.opts.claudeSignins) throw new TeamError(404, "not_found", "Usage sign-ins are not available on this host");
+    if (!this.opts.claudeSignins) throw new TeamError(404, "not_found", "Usage sign-ins are not available on this host");
   }
   /** Task 453: the sign-in itself (start, progress, code, cancel) for a member, on their own store and nobody else's.
    *  Undefined for the owner, whose flow is claudeFlow, and on a host without members' Claude sign-ins. */
@@ -744,24 +729,18 @@ export class TeamStore {
     const view = await this.signinOp(op);
     return view.account ? { ...view, account: claudeRowId(view.account) } : view;
   }
-  private signinStore(p: Principal, factory: string, local: boolean, signin = false): UsageSignins {
-    this.signinGate(p, factory, local, signin);
-    if (!this.opts.usageSignins) throw new TeamError(404, "not_found", "Sign-in not found");
-    return this.opts.usageSignins;
-  }
-  /** Task 38: LM's own sign-in flow, after the same gate. Undefined when this host has none (usage sign-ins only). */
+  /** Task 38: LM's own sign-in flow for the owner, after the same gate. */
   private claudeFlow(p: Principal, factory: string, local: boolean, signin = false) {
     this.signinGate(p, factory, local, signin);
-    return this.opts.claudeSignins;
+    return this.opts.claudeSignins!;
   }
   private async signinOp<T>(op: () => T | Promise<T>): Promise<T> {
     try { return await op(); } catch (e) {
-      if (e instanceof UsageSigninError) throw new TeamError(e.status, e.code, e.message);
       if (e instanceof ClaudeSigninError) throw new TeamError(CLAUDE_SIGNIN_STATUS[e.code], e.code, e.message);
       throw e;
     }
   }
-  startUsageSignin(p: Principal, factory: string, local: boolean, body: Record<string, unknown>): Promise<UsageSigninView | ClaudeLoginView> {
+  startUsageSignin(p: Principal, factory: string, local: boolean, body: Record<string, unknown>): Promise<ClaudeLoginView> {
     this.signinGate(p, factory, local, true);
     const mine = this.memberFlow(p);
     if (mine) {
@@ -772,49 +751,35 @@ export class TeamStore {
       return this.memberStep(() => mine.start({ label: body.label as string, ...(again !== undefined ? { replace: again } : {}) }));
     }
     const flow = this.claudeFlow(p, factory, local, true);
-    if (flow) {
-      const replace = body.replace === undefined ? undefined : typeof body.replace === "string" ? body.replace : "";
-      return this.signinOp(() => flow.logins.start({ label: body.label as string, local, ...(replace !== undefined ? { replace } : {}) }));
-    }
-    const store = this.signinStore(p, factory, local, true);
-    return this.signinOp(() => store.start(body.label, { local }));
+    const replace = body.replace === undefined ? undefined : typeof body.replace === "string" ? body.replace : "";
+    return this.signinOp(() => flow.logins.start({ label: body.label as string, local, ...(replace !== undefined ? { replace } : {}) }));
   }
-  usageSigninProgress(p: Principal, factory: string, local: boolean, id: string): Promise<UsageSigninView | ClaudeLoginView> {
+  usageSigninProgress(p: Principal, factory: string, local: boolean, id: string): Promise<ClaudeLoginView> {
     this.signinGate(p, factory, local, true);
     const mine = this.memberFlow(p);
     if (mine) return this.memberStep(() => mine.progress(id));
     const flow = this.claudeFlow(p, factory, local, true);
-    if (flow && id.startsWith("cl_")) return this.signinOp(() => flow.logins.progress(id, local));
-    const store = this.signinStore(p, factory, local, true);
-    return this.signinOp(() => store.progress(id, { local }));
+    return this.signinOp(() => flow.logins.progress(id, local));
   }
-  usageSigninCode(p: Principal, factory: string, local: boolean, id: string, body: Record<string, unknown>): Promise<UsageSigninView | ClaudeLoginView> {
+  usageSigninCode(p: Principal, factory: string, local: boolean, id: string, body: Record<string, unknown>): Promise<ClaudeLoginView> {
     this.signinGate(p, factory, local, true);
     const mine = this.memberFlow(p);
     if (mine) return this.memberStep(() => mine.code(id, body.code as string));
     const flow = this.claudeFlow(p, factory, local, true);
-    if (flow && id.startsWith("cl_")) return this.signinOp(() => flow.logins.code(id, body.code as string, local));
-    const store = this.signinStore(p, factory, local, true);
-    return this.signinOp(() => store.code(id, body.code, { local }));
+    return this.signinOp(() => flow.logins.code(id, body.code as string, local));
   }
-  cancelUsageSignin(p: Principal, factory: string, local: boolean, id: string): Promise<UsageSigninView | ClaudeLoginView> {
+  cancelUsageSignin(p: Principal, factory: string, local: boolean, id: string): Promise<ClaudeLoginView> {
     this.signinGate(p, factory, local, true);
     const mine = this.memberFlow(p);
     if (mine) return this.memberStep(() => mine.cancel(id));
     const flow = this.claudeFlow(p, factory, local, true);
-    if (flow && id.startsWith("cl_")) return this.signinOp(() => flow.logins.cancel(id, local));
-    const store = this.signinStore(p, factory, local, true);
-    return this.signinOp(() => store.cancel(id));
+    return this.signinOp(() => flow.logins.cancel(id, local));
   }
   async removeUsageSignin(p: Principal, factory: string, local: boolean, id: string) {
     const flow = this.claudeFlow(p, factory, local);
-    if (flow && isSigninAccountName(id)) {
-      await this.signinOp(() => flow.store.remove(id));
-      this.sharing.forget("claude:" + id);
-      return { id, removed: true };
-    }
-    const store = this.signinStore(p, factory, local);
-    await this.signinOp(() => store.remove(id));
+    if (!isSigninAccountName(id)) throw new TeamError(404, "not_found", "Sign-in not found");
+    await this.signinOp(() => flow.store.remove(id));
+    this.sharing.forget("claude:" + id);
     return { id, removed: true };
   }
   // ------------------------------------------------------------- sharing (task 455)
@@ -1085,13 +1050,9 @@ export class TeamStore {
       sharedEngines: this.lentEngines(p),
       canAdd: viewer === pkey(this.owner)
         ? { claude: { method: "cli", hint: ENROLL_HINT, steps: ENROLL_STEPS }, codex: { method: "device" },
-          // #2137: only where this host can run usage sign-ins (the feature is wired and Claude Code is
-          // 2.1.330 or later), and only for the owner, never a member. Task 33: a relayed request too, since the
-          // sign-in itself works from any browser through Claude's code page; its rows stay local (below).
-          // Without the Agent SDK installed (#2137 r29/r33: resolve-only, checked first so nothing is spawned): absent.
-          // Task 38: with LM's own sign-in it is always offered; it needs neither the SDK nor a Claude Code binary.
-          ...(this.opts.claudeSignins || (this.opts.usageSignins?.sdkPresent() && this.opts.usageSignins.supported())
-            ? { usageSignin: { method: "signin" as const } } : {}) }
+          // The owner's own Claude sign-in (task 38), never a member's. Task 33: offered on a relayed request too, since
+          // it works from any browser through Claude's code page.
+          ...(this.opts.claudeSignins ? { usageSignin: { method: "signin" as const } } : {}) }
         : { codex: { method: "device" }, ...(this.memberClaude ? { claudeSignin: { method: "signin" as const } } : {}) },
       models: this.models(subs),
       agents: this.opts.jobs ? (this.opts.agents?.() ?? []) : [],
@@ -1224,15 +1185,15 @@ export class TeamStore {
    *  and checked_at stays the time usage was last read. */
   private applyProbe(id: string, probe: Probe) {
     const ok = probe.type === "chatgpt";
-    const read = ok && !probe.failure;
+    const read = ok && !probe.failure, full = (probe.used ?? 0) >= 100;
     this.db.query(`UPDATE member_subscriptions SET plan = COALESCE(?, plan), windows = CASE WHEN ? THEN ? ELSE windows END,
       models = CASE WHEN ? THEN ? ELSE models END, default_model = CASE WHEN ? THEN ? ELSE default_model END,
       checked_at = CASE WHEN ? THEN ? ELSE checked_at END, probe_ok = ?,
-      used = CASE WHEN ? THEN ? ELSE used END, resets_at = CASE WHEN ? THEN ? ELSE resets_at END WHERE id = ? AND factory = ?`).run(
+      used = CASE WHEN ? THEN ? ELSE used END, resets_at = CASE WHEN ? THEN ? ELSE resets_at END, resets_guess = CASE WHEN ? THEN ? ELSE resets_guess END WHERE id = ? AND factory = ?`).run(
       probe.plan ?? null, read ? 1 : 0, JSON.stringify(probe.windows ?? []),
       probe.models ? 1 : 0, JSON.stringify(probe.models ?? []), probe.models ? 1 : 0, probe.defaultModel ?? null,
       read ? 1 : 0, this.stamp(), ok ? 1 : 0,
-      read ? 1 : 0, probe.used ?? null, read ? 1 : 0, probe.resetsAt ?? null, id, this.factory);
+      read ? 1 : 0, probe.used ?? null, read ? 1 : 0, probe.resetsAt ?? (full ? this.now() + 300_000 : null), read ? 1 : 0, full && !probe.resetsAt ? 1 : null, id, this.factory);
   }
   loginStatus(p: Principal, factory: string, id: string) {
     const role = this.require(p, factory);
@@ -1282,7 +1243,7 @@ export class TeamStore {
     // Holder only, Admins and the owner included (#1294); a revoked row is not projected, so it is answered first.
     if (row.member !== pkey(p)) throw new TeamError(403, "forbidden", "Only the account holder can refresh it");
     if (row.status !== "active") throw new TeamError(409, "conflict", "This subscription was revoked");
-    this.refreshable(p, role, id, false); // a member subscription: never a usage sign-in
+    this.refreshable(p, role, id, false); // a member subscription: never the owner's sign-in
     await this.bounded(this.subChecks.run(id, () => this.checkSub(id), true));
     return this.subView(this.sub(this.factory, id), pkey(p), role);
   }
@@ -1396,7 +1357,7 @@ export class TeamStore {
   /** What the host's server needs to know about people. */
   hooks() {
     return { onSeen: (who: string) => this.saw(who), redactFor: (who: string, path?: string) => this.redactFor(who, path),
-      eventFor: (who: string, evt: LedgerEvent) => who === pkey(this.owner) ? evt : withoutAccount(evt) };
+      eventFor: (who: string, evt: LedgerEvent) => withoutReason(who, who === pkey(this.owner) ? evt : withoutAccount(evt)) };
   }
   /** Everyone who has joined this Factory, the owner first: who they are to the others, and when they were last here. */
   people(isHere: (principal: string) => boolean): ProjectPerson[] {
@@ -1506,12 +1467,15 @@ export class TeamStore {
     return rows.filter((r) => r.provider !== "claude" || this.ready(r))
       .map((r) => ({ provider: r.provider, name: SUB_PREFIX + r.id.slice(3), tags: ["subscription"] }));
   }
-  /** Why a member with a Claude sign-in has no capacity, when signing in again fixes it. */
-  signInAgain(member: Principal): string | undefined {
+  /** Whether a member with a Claude sign-in only has to sign in again. */
+  signInAgain(member: Principal): boolean {
     const rows = this.db.query("SELECT * FROM member_subscriptions WHERE factory = ? AND member = ? AND provider = 'claude' AND status = 'active' AND enabled = 1")
       .all(this.factory, pkey(member)) as SubRow[];
-    return rows.some((r) => this.claudeState(r).reason === "sign_in_again")
-      ? `${member.id}'s Claude sign-in has ended, so work they started was not run. They can sign in again in Settings › Accounts.` : undefined;
+    return rows.some((r) => this.claudeState(r).reason === "sign_in_again");
+  }
+  /** Whether this member connected an account here, also one that can't run turns now. */
+  hasSubscription(member: Principal): boolean {
+    return !!this.db.query("SELECT 1 FROM member_subscriptions WHERE factory = ? AND member = ? AND status = 'active'").get(this.factory, pkey(member));
   }
   private credId(name: string) {
     return "tc_" + name.slice(TEAM_PREFIX.length);
@@ -1553,18 +1517,32 @@ export class TeamStore {
     return held() ? { token, home: claude.home(row.member, signinOf(row)) } : undefined;
   }
   limits(name: string): Limits | undefined {
-    const row = (name.startsWith(TEAM_PREFIX)
-      ? this.db.query("SELECT used, resets_at FROM team_credentials WHERE id = ? AND factory = ?").get(this.credId(name), this.factory)
-      : this.db.query("SELECT used, resets_at FROM member_subscriptions WHERE id = ? AND factory = ?").get(this.subId(name), this.factory)) as
-      { used: number | null; resets_at: number | null } | null;
-    if (row?.used == null || (row.resets_at ?? 0) <= this.now()) return;
-    return { used: row.used, resetsAt: row.resets_at! };
+    if (name.startsWith(TEAM_PREFIX)) {
+      const key = this.db.query("SELECT used, resets_at FROM team_credentials WHERE id = ? AND factory = ?").get(this.credId(name), this.factory) as
+        { used: number | null; resets_at: number | null } | null;
+      return key?.used == null || (key.resets_at ?? 0) <= this.now() ? undefined : { used: key.used, resetsAt: key.resets_at! };
+    }
+    const row = this.db.query("SELECT * FROM member_subscriptions WHERE id = ? AND factory = ?").get(this.subId(name), this.factory) as SubRow | null;
+    if (row?.used == null) return;
+    const read = row.resets_guess && row.used >= 100 && row.provider === "claude" ? fullUntil(this.memberClaude?.store(row.member).usage.view(signinOf(row)).windows) : undefined;
+    // While the usage LM reads still shows a full window, the refusal stands, also after the pause.
+    if ((read ?? row.resets_at ?? 0) <= this.now()) return;
+    return { used: row.used, resetsAt: read ?? row.resets_at!, ...(row.resets_guess && read === undefined ? { guess: true as const } : {}) };
+  }
+  /** Pool.look for the accounts people connected in Settings. Claude's figures are read anyway (limits). */
+  async look(names: string[]) {
+    await Promise.all(names.map((name) => {
+      const row = this.db.query("SELECT * FROM member_subscriptions WHERE id = ? AND factory = ?").get(this.subId(name), this.factory) as SubRow | null;
+      if (row?.provider !== "codex" || !row.resets_guess || (row.used ?? 0) < 100 || (row.resets_at ?? 0) > this.now()) return;
+      return this.subChecks.run(row.id, () => this.checkSub(row.id), true)?.catch(() => undefined);
+    }));
   }
   record(name: string, limits: Limits) {
-    const table = name.startsWith(TEAM_PREFIX) ? "team_credentials" : "member_subscriptions";
-    const id = name.startsWith(TEAM_PREFIX) ? this.credId(name) : this.subId(name);
-    this.db.query(`UPDATE ${table} SET used = ?, resets_at = ? WHERE id = ? AND factory = ?`)
-      .run(limits.used, limits.resetsAt ?? this.now() + 300_000, id, this.factory);
+    const until = limits.resetsAt ?? this.now() + 300_000;
+    if (name.startsWith(TEAM_PREFIX))
+      this.db.query("UPDATE team_credentials SET used = ?, resets_at = ? WHERE id = ? AND factory = ?").run(limits.used, until, this.credId(name), this.factory);
+    else this.db.query("UPDATE member_subscriptions SET used = ?, resets_at = ?, resets_guess = ? WHERE id = ? AND factory = ?")
+      .run(limits.used, until, limits.guess || limits.resetsAt === undefined ? 1 : null, this.subId(name), this.factory);
   }
 }
 
@@ -1598,8 +1576,13 @@ export class TeamPool implements Pool {
       if (this.team.settings().capacity !== "team")
         throw new InitiatorRefused(`Member capacity is off in this Factory, so work ${payer.id} started was not run on any account.`);
       const all = [...held(this.team.subscriptionAccounts(payer)), ...await this.team.lentTo(payer, () => this.hosts())];
-      if (!all.length)
-        throw new InitiatorRefused(this.team.signInAgain(payer) ?? `${payer.id} has no connected subscription available, so work they started was not run.`);
+      if (!all.length) {
+        const state = this.team.signInAgain(payer) ? "ended" : this.team.hasSubscription(payer) ? "off" : "none";
+        const [why, todo] = { ended: ["Your Claude sign-in has ended.", "Sign in again in Settings › Accounts"],
+          off: ["None of your accounts here can be used right now.", "Settings › Accounts shows why. Change it there"],
+          none: ["You have no account connected here, and nobody shares one with you.", "Connect one in Settings › Accounts"] }[state] as [string, string];
+        throw new NoAccount({ whose: payer.id, connect: state === "none" ? "first" : "another", why, todo });
+      }
       return all;
     }
     return [...held(await this.hosts()), ...held(this.team.subscriptionAccounts(this.team.owner)), ...await this.team.lentTo(payer, async () => [])];
@@ -1613,6 +1596,10 @@ export class TeamPool implements Pool {
   }
   unavailable() {
     return this.personal.unavailable?.();
+  }
+  async look(accounts: Account[]) {
+    const here = (a: Account) => a.name.startsWith(TEAM_PREFIX) || a.name.startsWith(SUB_PREFIX);
+    await Promise.all([this.team.look(accounts.filter((a) => a.name.startsWith(SUB_PREFIX)).map((a) => a.name)), this.personal.look?.(accounts.filter((a) => !here(a)))]);
   }
   record(name: string, limits: Limits) {
     if (name.startsWith(TEAM_PREFIX) || name.startsWith(SUB_PREFIX)) this.team.record(name, limits);
@@ -1767,7 +1754,7 @@ export function teamSettingsApi(store: TeamStore) {
       const method = req.method;
       const one = !sub;
       // A request the remote connector relayed for the website owner (lib/bridge.ts forwards the
-      // incoming x-loxomi-remote). It only ever narrows: usage sign-in rows and remove are local-only
+      // incoming x-loxomi-remote). It only ever narrows: a sign-in's email and remove are local-only
       // (#2137); the sign-in itself answers relayed, without the loopback page (task 33).
       const local = !req.headers.has("x-loxomi-remote");
       if (area === "team" && !item && method === "GET") {
@@ -1837,7 +1824,7 @@ export function teamSettingsApi(store: TeamStore) {
         if (item && one && method === "DELETE") return reply(200, { server: store.mcps.remove(principal, item) });
       }
       if (area === "jobs" && !item && method === "POST") return store.submitJob(principal, factory, await body());
-      // Usage sign-ins (#2137): the owner only, and a member for the steps of their own Claude sign-in (task 453). Anyone
+      // Claude sign-ins (task 38): the owner only, and a member for the steps of their own Claude sign-in (task 453). Anyone
       // else is refused before any body is read, and so is a relayed request for anything but the sign-in itself
       // (task 33: start, progress, code, cancel).
       if (area === "usage-signins") {

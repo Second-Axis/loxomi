@@ -9,6 +9,20 @@ import { signinNeededMessage } from "./claudeSignin/source";
 const FALLBACK_MS = 300_000;
 /** How long a warning or refusal without a reset time counts as a sign that a limit is near: the plans' short window. */
 const NEAR_MS = 5 * 3600_000;
+/** One plan window of an account. used: percent. minutes: how long the window is, when somebody said so. at: when this was
+ *  measured. live: LM measures it again every few minutes, also when nobody works. */
+export type PlanWindow = { used: number; resetsAt?: number; minutes?: number; at?: number; live?: true };
+/** When the windows that are full have all reset, by the usage LM reads for a sign-in. Undefined: none is full, or nobody said. */
+export function fullUntil(windows: readonly { usedPercent: number | null; resetsAt: number | null }[] | null | undefined) {
+  const full = (windows ?? []).filter((w) => (w.usedPercent ?? 0) >= 100);
+  return full.length && full.every((w) => w.resetsAt) ? Math.max(...full.map((w) => w.resetsAt!)) : undefined;
+}
+/** Window length for a Claude rate-limit kind, when the kind says it. */
+export function kindMinutes(kind: string | undefined) {
+  if (kind === "five_hour") return 300;
+  if (kind?.startsWith("seven_day")) return 10080;
+  return null;
+}
 /** From this many percent on a limit is near. A warning without a figure is recorded as this much (claude.ts). */
 const NEAR = 90;
 
@@ -48,7 +62,30 @@ export class Subscriptions implements Pool {
     readonly store: Accounts,
     private includeLocal = true,
     private now: () => number = Date.now,
+    /** Reads what a Codex account has used, without a model. */
+    private probe?: (account: Account) => Promise<Limits | undefined>,
   ) {}
+  private static looking = new Map<string, Promise<void>>();
+  /** Pool.look. A Claude sign-in's figures are read every few minutes anyway (limits). One that LM can't ask is tried. */
+  async look(accounts: Account[]) {
+    const { probe } = this;
+    if (!probe) return;
+    await Promise.all(accounts.filter((a) => a.provider === "codex" && this.paused(a.name)).map((a) => {
+      const path = this.path(a.name), running = Subscriptions.looking.get(path);
+      if (running) return running;
+      const look = probe(a).then((limits) => { if (limits) this.record(a.name, { ...limits, ...(limits.used >= 100 && !limits.resetsAt ? { guess: true as const } : {}) }); }, () => undefined)
+        .finally(() => Subscriptions.looking.delete(path));
+      Subscriptions.looking.set(path, look);
+      return look;
+    }));
+  }
+  /** Whether it refused a turn without saying until when, and the pause after that is over. */
+  private paused(name: string) {
+    try {
+      const s = JSON.parse(readFileSync(this.path(name), "utf8")) as { guess?: unknown; used?: unknown; resetsAt?: unknown };
+      return !!s.guess && Number(s.used) >= 100 && Number(s.resetsAt) <= this.now();
+    } catch { return false; }
+  }
   async accounts(): Promise<Account[]> {
     // Claude sign-ins (task 38) come right after setup tokens, before Codex's own login.
     const accounts = [...this.store.list(), ...this.store.signins.accounts()];
@@ -92,9 +129,8 @@ export class Subscriptions implements Pool {
     const state = JSON.parse(readFileSync(this.path(name), "utf8"));
     const now = this.now();
     const latest = state.resetsAt > now ? state : undefined;
-    const windows = state.windows;
-    if (!windows || typeof windows !== "object" || Array.isArray(windows)) return latest;
-    let used: number | undefined = latest?.used, resetsAt: number = latest?.resetsAt ?? 0;
+    const windows = state.windows && typeof state.windows === "object" && !Array.isArray(state.windows) ? state.windows : {};
+    let used: number | undefined = latest?.used, resetsAt: number = latest?.resetsAt ?? 0, guess = !!latest?.guess;
     for (const w of Object.values(windows as Record<string, { used?: unknown; resetsAt?: unknown; observedAt?: unknown; limited?: unknown }>)) {
       if (!w || typeof w !== "object" || typeof w.observedAt !== "number") continue;
       const until = typeof w.resetsAt === "number" ? w.resetsAt : w.observedAt + FALLBACK_MS;
@@ -104,23 +140,41 @@ export class Subscriptions implements Pool {
       if (used === undefined || value > used || (value === used && until > resetsAt)) {
         used = value;
         resetsAt = until;
+        guess = typeof w.resetsAt !== "number";
       }
     }
-    return used === undefined ? undefined : { ...state, used, resetsAt };
+    // It refused a turn and didn't say until when. The usage that LM reads for a sign-in may. While that shows a full window,
+    // the refusal stands, also after the pause.
+    const refused = guess ? used !== undefined && used >= 100 : used === undefined && state.guess && state.used >= 100;
+    const read = refused ? fullUntil(this.store.signins.store?.usage.view(name).windows) : undefined;
+    if (used === undefined) {
+      if (read === undefined || read <= now) return;
+      used = 100;
+    }
+    const { guess: _, ...rest } = state;
+    return { ...rest, used, resetsAt: read ?? resetsAt, ...(guess && read === undefined ? { guess: true } : {}) };
   }
-  /** How much of its fullest open plan window this account has used, in percent, or undefined when nobody measured it.
+  /** The open plan windows of this account whose use somebody measured. None: nobody did.
    *  Unlike limits(), which reads "allowed" as room for one more turn, this never turns a missing figure into a 0. */
-  measured(account: Account, limits = this.limits(account.name)): number | undefined {
-    const now = this.now(), figures: number[] = [];
-    const window = (used: unknown, resetsAt: unknown) => { if (typeof used === "number" && (typeof resetsAt !== "number" || resetsAt > now)) figures.push(used); };
-    if (account.provider === "claude")
-      for (const w of this.store.signins.store?.usage.view(account.name).windows ?? []) window(w.usedPercent, w.resetsAt);
-    const state = limits as (Limits & { windows?: Record<string, { used?: unknown; resetsAt?: unknown } | null> }) | undefined;
+  windows(account: Account, limits = this.limits(account.name)): PlanWindow[] {
+    const now = this.now(), out: PlanWindow[] = [];
+    const add = (used: unknown, resetsAt: unknown, minutes?: number | null, at?: unknown, live = false) => {
+      if (typeof used !== "number" || (typeof resetsAt === "number" && resetsAt <= now)) return;
+      out.push({ used, ...(typeof resetsAt === "number" ? { resetsAt } : {}), ...(minutes ? { minutes } : {}), ...(typeof at === "number" && at > 0 ? { at } : {}), ...(live ? { live } : {}) });
+    };
+    const read = account.provider === "claude" ? this.store.signins.store?.usage.view(account.name) : undefined;
+    for (const w of read?.windows ?? []) add(w.usedPercent, w.resetsAt, w.windowMinutes, Date.parse(read!.checkedAt ?? ""), true);
+    type Window = { used?: unknown; resetsAt?: unknown; observedAt?: unknown };
+    const state = limits as (Limits & { observedAt?: number; windows?: Record<string, Window | null> }) | undefined;
     // Codex reports a figure with every signal. Claude Code often says only that a turn may go on.
-    if (state && account.provider === "codex") window(state.used, state.resetsAt);
-    for (const w of Object.values(state?.windows ?? {})) if (w) window(w.used, w.resetsAt ?? now);
-    if (!figures.length) return;
-    return Math.max(...figures, state?.used ?? 0);
+    if (state && account.provider === "codex") {
+      if (state.plan) for (const w of state.plan) add(w.used, w.resetsAt, w.minutes, state.observedAt);
+      else add(state.used, state.resetsAt);
+    }
+    for (const [kind, w] of Object.entries(state?.windows ?? {})) if (w) add(w.used, w.resetsAt ?? now, kindMinutes(kind), w.observedAt);
+    // It refused a turn, whatever was measured before.
+    if (state && out.length && state.used > Math.max(...out.map((w) => w.used))) add(state.used, state.resetsAt);
+    return out;
   }
   /** Whether this account refused a turn or warned about a limit that has not reset yet. For an account that nobody measured
    *  that is all LM knows. `elsewhere`: the record of an account that is not kept here. */
@@ -170,8 +224,8 @@ export class Subscriptions implements Pool {
       else if (limits.status) windows[kind] = { ...(windows[kind] as object), ...status };
     }
     atomicFile(this.path(name), {
-      used: limits.used, resetsAt: limits.resetsAt ?? at + FALLBACK_MS,
-      ...(limits.exact !== undefined ? { exact: limits.exact } : {}), observedAt: at, windows,
+      used: limits.used, resetsAt: limits.resetsAt ?? at + FALLBACK_MS, ...(limits.guess || limits.resetsAt === undefined ? { guess: true } : {}),
+      ...(limits.exact !== undefined ? { exact: limits.exact } : {}), ...(limits.plan ? { plan: limits.plan } : {}), observedAt: at, windows,
     });
   }
 }

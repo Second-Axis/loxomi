@@ -56,8 +56,8 @@ function must(fetched: FetchedKey, fingerprint: string) {
 export async function trustHostKey(root: string, record: MachineRecord, fingerprint: string): Promise<FetchedKey> {
   const fetched = await fetchHostKey(root, record);
   must(fetched, fingerprint);
-  const known = Bun.spawnSync([sshKeygen(), "-F", fetched.host, "-f", fetched.knownHostsFile], { stdout: "pipe", stderr: "ignore" });
-  if (known.exitCode === 0 && known.stdout.toString().trim())
+  const known = Bun.spawn([sshKeygen(), "-F", fetched.host, "-f", fetched.knownHostsFile], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  if ((await new Response(known.stdout).text()).trim() && await known.exited === 0)
     throw failure("host_key_changed", "known_hosts already has a different key for " + fetched.host + ". Use replace-host-key after comparing the fingerprints.");
   append(fetched.knownHostsFile, fetched.lines);
   return fetched;

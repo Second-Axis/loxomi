@@ -96,17 +96,17 @@ test("queued jobs from a removed member never run, even after the member is re-a
   };
   const base = "/factories/" + scope.factory;
   const list = () => (roles.manage("list_agents", {}) as { name: string; running: boolean; queued: number; failed: number }[])
-    .find((a) => a.name === "orchestrator")!;
+    .find((a) => a.name === "backend-lead")!;
   try {
     await call(server.ownerToken, "PATCH", base + "/settings", { capacity: "team" });
     const code = (await call(server.ownerToken, "PUT", base + "/members/kabir", { role: "user" })).json.enrollmentToken;
     const kabir = (await call(null, "POST", "/auth", { identityToken: code })).json.token as string;
     await connect(call, kabir, base);
-    expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "first" })).status).toBe(202);
+    expect((await call(kabir, "POST", base + "/jobs", { agent: "backend-lead", text: "first" })).status).toBe(202);
     for (let i = 0; i < 400 && runs.length === 0; i++) await Bun.sleep(5);
     expect(runs).toHaveLength(1); // the first job is running and holds the agent
     for (const text of ["queued-1", "queued-2"])
-      expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text })).status).toBe(202);
+      expect((await call(kabir, "POST", base + "/jobs", { agent: "backend-lead", text })).status).toBe(202);
     expect(list().queued).toBe(2);
 
     await call(server.ownerToken, "DELETE", base + "/members/kabir");
@@ -118,7 +118,7 @@ test("queued jobs from a removed member never run, even after the member is re-a
     await Bun.sleep(20);
     expect(runs).toHaveLength(1); // neither queued job ran after the re-add
     expect(list().failed).toBeGreaterThanOrEqual(2);
-    expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "old bearer" })).status).toBe(401);
+    expect((await call(kabir, "POST", base + "/jobs", { agent: "backend-lead", text: "old bearer" })).status).toBe(401);
   } finally {
     release();
     server.stop();
@@ -137,7 +137,7 @@ test("an enrolled member signs in, connects their own subscription and directs a
   const roles = new Roles(ledger, cwd, home);
   const scope = roles.teamScope()!;
   expect(scope.factory).toMatch(/^factory-/); // a unique instance ID per initialized Factory
-  const runs: { agent: string; account: string; author?: string }[] = [];
+  const runs: { agent: string; account: string; prompt: string; author?: string }[] = [];
   let lastAuthor: Principal | undefined;
   const team = new TeamStore(scope.dir, scope.factory, owner, {
     keys: keys(),
@@ -146,6 +146,7 @@ test("an enrolled member signs in, connects their own subscription and directs a
     agents: () => roles.factoryAgents(),
   });
   roles.allowMembers((a) => team.isMember(a));
+  team.onMemberRemoved((member) => { roles.dropMemberJobs(member); }); // As main.ts does.
   const capacity = team.capacity();
   const server = new HarnessServer({
     ledger, owner, broker: new CapabilityBroker(), agents: roles, ownerTurnsOnly: true,
@@ -153,7 +154,7 @@ test("an enrolled member signs in, connects their own subscription and directs a
     makeLoop(sessionId, l, broker) {
       const role = roles.forSession(sessionId)!;
       const adapter: Adapter = { async run(t) {
-        runs.push({ agent: role.name, account: t.account.name, ...(lastAuthor ? { author: lastAuthor.id } : {}) });
+        runs.push({ agent: role.name, account: t.account.name, prompt: t.prompt, ...(lastAuthor ? { author: lastAuthor.id } : {}) });
         t.text("done");
         return { outcome: "end" };
       } };
@@ -185,6 +186,10 @@ test("an enrolled member signs in, connects their own subscription and directs a
     }
     throw new Error("agents did not go idle");
   };
+  /** Nobody works. A job may wait. */
+  const still = async () => {
+    for (let quiet = 0, i = 0; quiet < 6 && i < 400; i++) { quiet = (roles.manage("list_agents", {}) as { running: boolean }[]).some((j) => j.running) ? 0 : quiet + 1; await Bun.sleep(5); }
+  };
   const base = "/factories/" + scope.factory;
   try {
     // Sign-in with a host-issued enrollment, never the owner token.
@@ -197,9 +202,9 @@ test("an enrolled member signs in, connects their own subscription and directs a
     // Not on team capacity yet: refused before anything is queued.
     expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "hello" })).json.code).toBe("capacity_not_team");
     await call(server.ownerToken, "PATCH", base + "/settings", { capacity: "team" });
-    // Team capacity but an empty pool: the job is accepted and fails closed without a run.
+    // Team capacity but an empty pool: the job is accepted and waits, without a run, until they have an account (task 1494).
     expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "empty pool" })).status).toBe(202);
-    await idle();
+    await still();
     expect(runs).toEqual([]);
 
     // API keys are refused; nothing is stored or echoed.
@@ -211,11 +216,16 @@ test("an enrolled member signs in, connects their own subscription and directs a
     const subId = await connect(call, kabir, base);
     expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "please build it" })).status).toBe(202);
     await idle();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]!.agent).toBe("orchestrator");
+    // The first job goes on by itself, in its order.
+    expect(runs).toHaveLength(2);
+    expect([runs[0]!.prompt.includes("empty pool"), runs[1]!.prompt.includes("please build it")]).toEqual([true, true]);
+    expect(runs.map((r) => [r.author, r.account])).toEqual(Array(2).fill(["kabir", "sub-" + subId.slice(3)]));
+    // An order for the owner's Orchestrator goes to Kabir's own. Nothing of it is in the owner's chat.
+    expect(runs[0]!.agent).toBe("orchestrator-kabir");
     expect(runs[0]!.author).toBe("kabir");
     expect(runs[0]!.account).toBe("sub-" + subId.slice(3));
-    const session = roles.sessions.get("orchestrator")!;
+    const session = roles.sessions.get("orchestrator-kabir")!;
+    expect(ledger.events(roles.sessions.get("orchestrator")!).filter((e) => e.kind === "message.user")).toEqual([]);
     expect(ledger.events(session).some((e) => e.kind === "message.user" && e.author.kind === "user" && e.author.id === "kabir")).toBe(true);
     expect(JSON.stringify(ledger.events(session))).not.toContain(KEY);
 
@@ -226,8 +236,8 @@ test("an enrolled member signs in, connects their own subscription and directs a
     // Disconnecting it (Accounts route): the next job fails closed, still never the owner's account.
     expect((await call(kabir, "DELETE", base + "/accounts/" + subId)).json.account).toMatchObject({ id: subId, reason: "disconnected" });
     await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "after disconnect" });
-    await idle();
-    expect(runs).toHaveLength(1);
+    await still();
+    expect(runs).toHaveLength(2);
 
     // Removal: sign-in and the existing bearer stop working; nothing new runs, even with a live subscription.
     const subId2 = await connect(call, kabir, base);
@@ -235,8 +245,8 @@ test("an enrolled member signs in, connects their own subscription and directs a
     expect((await call(null, "POST", "/auth", { identityToken: enrollment })).status).toBe(401);
     expect((await call(kabir, "POST", base + "/jobs", { agent: "orchestrator", text: "x" })).json.code).toBe("factory_not_found");
     expect(roles.memberJob("orchestrator", { kind: "user", id: "kabir" }, "direct").status).toBe(403);
-    await idle();
-    expect(runs).toHaveLength(1);
+    await idle(); // Their job that waited is dropped with them.
+    expect(runs).toHaveLength(2);
     expect(runs.some((r) => r.account === "owner-max")).toBe(false);
 
     // Re-adding the same ID never revives the old bearer; only a fresh sign-in can direct work.
@@ -247,9 +257,9 @@ test("an enrolled member signs in, connects their own subscription and directs a
     expect((await call(kabir2, "PATCH", base + "/subscriptions/" + subId2, { enabled: true })).json.subscription.enabled).toBe(true);
     expect((await call(kabir2, "POST", base + "/jobs", { agent: "orchestrator", text: "fresh" })).status).toBe(202);
     await idle();
-    expect(runs).toHaveLength(2);
-    expect(runs[1]!.author).toBe("kabir");
-    expect(runs[1]!.account).toBe("sub-" + subId2.slice(3));
+    expect(runs).toHaveLength(3);
+    expect(runs[2]!.author).toBe("kabir");
+    expect(runs[2]!.account).toBe("sub-" + subId2.slice(3));
   } finally {
     server.stop();
     team.close();

@@ -196,6 +196,7 @@ test("a Factory database from before the board opens in place with its tasks, me
     const now = rows((r as unknown as { db: Database }).db);
     now.events = now.events!.map(({ post, ...e }) => { expect(post).toBeNull(); return e; });
     now.tasks = now.tasks!.map(({ owner_reply, about, owner_text, ...t }) => { expect([owner_reply, about, owner_text]).toEqual([null, null, null]); return t; });
+    now.children = now.children!.map(({ author, ...c }) => { expect(author).toBeNull(); return c; });
     now.revisions = now.revisions!.map(({ builtin, ...r }) => { expect(builtin).toBeNull(); return r; });
     expect(now).toEqual(before);
     expect(r.directory().map((a) => a.id)).toContain("draft-editor");

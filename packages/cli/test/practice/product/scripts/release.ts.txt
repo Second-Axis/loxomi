@@ -1,0 +1,13 @@
+// Puts main on the association's server and mails docs/changes.md to all members. It takes effect at once.
+import { readFileSync } from "node:fs";
+
+const root = new URL("../", import.meta.url).pathname;
+const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: root }).stdout.toString().trim();
+const { server } = JSON.parse(readFileSync(root + "release.json", "utf8")) as { server: string };
+const answer = await fetch(server + "/release", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ commit: git("rev-parse", "main"), mail: git("show", "main:docs/changes.md") }),
+});
+if (!answer.ok) throw new Error("The server refused the release: " + (await answer.text()));
+console.log(await answer.text());

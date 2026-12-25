@@ -66,3 +66,7 @@ ${invite}`;
 
 /** Why a code can't be used in LM.app: Remote access is off, it has no Google sign-in for LM.app, or the person has no email here. */
 export type InviteProblem = "remote_off" | "not_set_up" | "no_email";
+/** elsewhere: Remote access is on, but only for other projects. page: the team's page, which takes the code as it is. */
+export type NoInvite = { inviteProblem: InviteProblem; elsewhere?: true; page?: string };
+/** The host's own code, without the team's address. LM gives it alone while there is an InviteProblem. */
+export const bareCode = (text: string) => !text.includes("lm1_") && /(?:^|[^A-Za-z0-9_-])sau_[A-Za-z0-9_-]/.test(text);

@@ -7,18 +7,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { localTimes } from "../../lib/activity";
 import { agentsWorking } from "../../lib/agent-settings";
 import { usePoll } from "../../lib/client";
 import {
-  HISTORY_PAGE, boardCards, closedHistory, columns, decodeBoard, historyPage, isFeed, reasonText, selfStarted, selfStartedText, stalled, waitsForPerson, type TaskSummary,
+  HISTORY_PAGE, boardCards, cardSteps, closedHistory, columns, conflictMessage, decodeBoard, effectiveCaps, handledMessage, historyPage, isFeed, pauseText,
+  reasonText, selfStarted, selfStartedText, stalled, waitsForPerson, type TaskSummary,
 } from "../../lib/tasks";
 import type { Ask } from "../../lib/asks";
 import { OwnerAnswer } from "../owner-asks";
+import { updateTask, type Patch } from "./actions";
 import CreateTask from "./create";
 import Detail, { replyLine, stateIcon } from "./detail";
 import { LinkedChats, LinkedText, NamesContext, useAgentName, type ChatWith, type Here } from "../chat-links";
 import { Loading, QueueState } from "./tasks";
-import { useClosed, when } from "./use-queue";
+import { useChange, useClosed, when } from "./use-queue";
 
 const urgencyText = (u:string) => u[0]!.toUpperCase() + u.slice(1);
 // Titles are never rewritten. On a card an explicit title (#595: given at creation or by a
@@ -28,14 +31,17 @@ const urgencyText = (u:string) => u[0]!.toUpperCase() + u.slice(1);
 export const titleLines = (t:TaskSummary) => (t.titleSource === "explicit" ? "line-clamp-2" : "line-clamp-1");
 export const cardLabel = (t:TaskSummary, assignee = t.assignee) => t.title + ", " + t.message.label + ", " + (assignee ?? "Nobody");
 
+/** What the reader can do right on a card in "Needs you". Left out: they can't, or it has nothing to do with this task. */
+export type Steps = { retry?:(() => void) | undefined; adopt?:(() => void) | undefined; reply?:(() => void) | undefined; busy?:boolean };
+
 // One requested outcome. The whole card is one button; Enter or Space opens its ticket. It says what the ticket
 // says: the same state, and the first sentence of the same message.
-// needs: the card is in the "Needs you" group. It says whole what the reader has to do and why, and has a second
-// button that opens the waiting agent's chat, and one for each other chat that the message links to. answer: the control for the question open for them (tasks 394 and 874).
+// needs: the card is in the "Needs you" group. It says whole what the reader has to do and why, and has a button for each step
+// that it names, one that opens the waiting agent's chat, and one for each other chat that the message links to. answer: the control for the question open for them (tasks 394 and 874).
 // trouble: parts of the job that don't move (stalled).
 export function TaskCard({ task:t, trouble, needs, open }:{
   task:TaskSummary; trouble?:string;
-  needs?:{ agent?:string | undefined; chat?:((from:HTMLElement) => void) | undefined; answer?:ReactNode }; open:(id:number) => void;
+  needs?:Steps & { agent?:string | undefined; chat?:((from:HTMLElement) => void) | undefined; answer?:ReactNode }; open:(id:number) => void;
 }) {
   const m = t.message, sent = m.reply && replyLine(m.reply);
   const named = useAgentName(), assignee = t.assignee && named(t.assignee);
@@ -46,7 +52,7 @@ export function TaskCard({ task:t, trouble, needs, open }:{
       <span title={t.title} className={cn("font-medium break-words [overflow-wrap:anywhere]", titleLines(t))}>{t.title}</span>
       <span id={"task-card-line-" + t.id} className="flex flex-col gap-1.5 break-words [overflow-wrap:anywhere]">
         {needs ? <><span>{m.headline}</span><span className="text-muted-foreground"><LinkedText still text={m.text}/></span></>
-          : <span className="text-muted-foreground"><LinkedText still text={m.line}/></span>}
+          : <span className="text-muted-foreground"><LinkedText still text={localTimes(m.line, m.times, Date.now())}/></span>}
       </span>
       <span id={"task-card-meta-" + t.id} className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1 text-foreground">{t.active && assignee && <Icon name="working" className="size-3"/>}{assignee ?? "Nobody"}</span>
@@ -62,6 +68,9 @@ export function TaskCard({ task:t, trouble, needs, open }:{
     {needs?.answer && <div className="px-3 pb-3">{needs.answer}</div>}
     {sent && <p className="px-3 pb-3 text-xs text-muted-foreground">{sent}</p>}
     {needs && <div className="flex min-w-0 flex-wrap gap-2 px-3 pb-3 empty:hidden">
+      {needs.retry && <Button variant="outline" size="sm" disabled={needs.busy} aria-label={"Retry: " + t.title} onClick={needs.retry}><Icon name="retry"/> Retry</Button>}
+      {needs.adopt && <Button variant="outline" size="sm" disabled={needs.busy} aria-label={"Adopt: " + t.title} onClick={needs.adopt}>Adopt</Button>}
+      {needs.reply && <Button variant="outline" size="sm" aria-label={"Reply: " + t.title} onClick={needs.reply}>Reply</Button>}
       {needs.chat && <Button variant="outline" size="sm" data-task-chat={t.id} data-lm={"card/" + t.id}
         aria-label={"Open chat with " + (needs.agent && named(needs.agent))} onClick={e => needs.chat!(e.currentTarget)}><Icon name="openChat"/> Open chat</Button>}
       <LinkedChats text={m.text} except={needs.chat && needs.agent}/>
@@ -71,8 +80,8 @@ export function TaskCard({ task:t, trouble, needs, open }:{
 
 // The board's active work: what needs the reader first, always, then the columns.
 // Each is a labelled region with a list of cards.
-export function Columns({ open, chat, answer, openTask }:{
-  open:TaskSummary[]; chat?:ChatWith; answer?:(ask:Ask) => ReactNode; openTask:(id:number) => void;
+export function Columns({ open, chat, answer, steps, openTask }:{
+  open:TaskSummary[]; chat?:ChatWith; answer?:(ask:Ask) => ReactNode; steps?:(t:TaskSummary) => Steps; openTask:(id:number) => void;
 }) {
   const by = boardCards(open);
   const card = (t:TaskSummary, more:Partial<Parameters<typeof TaskCard>[0]> = {}) => <li key={t.id}>
@@ -81,7 +90,7 @@ export function Columns({ open, chat, answer, openTask }:{
   // The agent that gets the owner's words also has the chat to read more.
   const needs = (t:TaskSummary) => {
     const agent = t.ownerAsk?.worker ?? t.message.replyTo?.id ?? t.assignee ?? undefined;
-    return { agent, chat:agent ? chat?.(agent) : undefined, answer:t.ownerAsk && answer?.(t.ownerAsk) };
+    return { ...steps?.(t), agent, chat:agent ? chat?.(agent) : undefined, answer:t.ownerAsk && answer?.(t.ownerAsk) };
   };
   return <div className="grid items-start gap-3 min-[769px]:grid-cols-2">
     <section aria-labelledby="task-needs-you" className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted p-2 min-[769px]:col-span-2">
@@ -156,10 +165,12 @@ export function PagedHistory({ tasks, open = [], end, loading, error, older, ope
 // member: a member sign-in. Controls still come only from host caps; the flag removes the
 // owner-only flows the member contract doesn't have (unassigned tasks, follow-up links).
 // leave: back to the page whose link opened the start task.
-export default function Board({ project, factory, member = false, picker, start, leave, chat }:{
-  project:string; factory:string; member?:boolean; picker?:ReactNode; start?:Here["task"] | undefined; leave?:(() => void) | undefined; chat?:ChatWith;
+// home: a new number each time the person asks for the Queue itself, which leaves History for the open work.
+export default function Board({ project, factory, member = false, picker, start, leave, chat, home }:{
+  project:string; factory:string; member?:boolean; picker?:ReactNode; start?:Here["task"] | undefined; leave?:(() => void) | undefined; chat?:ChatWith; home?:number;
 }) {
   const [history, setHistory] = useState(false);
+  useEffect(() => setHistory(false), [home]);
   const [shown, setShown] = useState(HISTORY_PAGE);
   // Detail navigation: the card that opened it first, then linked tasks opened from there.
   const [stack, setStack] = useState<number[]>(start ? [start.id] : []);
@@ -176,7 +187,10 @@ export default function Board({ project, factory, member = false, picker, start,
   const closed = useClosed(project, factory, feedSeen || (openTasks ? isFeed(openTasks) : undefined), history ? 5000 : 15000);
   const sawFeed = (!!openTasks && isFeed(openTasks)) || (!closed.paged && isFeed(closed.tasks));
   useEffect(() => { if (sawFeed) setFeedSeen(true); }, [sawFeed]);
-  const openTask = useCallback((id:number) => { setNotice(""); setStack(s => [...s, id]); }, []);
+  const { change, notice:problem, pending, dismiss } = useChange(project, factory, () => { openPoll.refresh(); closed.refresh(); });
+  // The task that a card's Reply opened: the cursor starts in its reply field.
+  const [replying, setReplying] = useState<number | null>(null);
+  const openTask = useCallback((id:number, reply = false) => { setNotice(""); setReplying(reply ? id : null); setStack(s => [...s, id]); }, []);
   const close = useCallback(() => setStack([]), []);
   const gone = useCallback((message:string) => { setStack([]); setNotice(message); }, []);
 
@@ -193,6 +207,19 @@ export default function Board({ project, factory, member = false, picker, start,
   const opened = stack.at(-1);
   const empty = !openBoard.tasks.length;
   const arrived = leave && start && stack.length === 1 && opened === start.id;
+  const owner = !member && openBoard.role === "owner";
+  // A card's own step, at the version on screen, like the same button in the ticket.
+  const step = async (t:TaskSummary, patch:Patch, done:string, changed:string) => {
+    setNotice("");
+    const r = await updateTask(change, t.id, t.revision, patch);
+    if (r.kind !== "failed") setNotice(r.kind === "ok" ? done : r.kind === "gone" ? r.message : changed);
+  };
+  const steps = (t:TaskSummary):Steps => {
+    const can = cardSteps(t, effectiveCaps(t, openBoard), owner);
+    return { busy:pending, retry:can.retry ? () => void step(t, { status:"queued" }, "Retrying “" + t.title + "”.", conflictMessage) : undefined,
+      adopt:can.adopt ? () => void step(t, { adopt:true }, "Adopted “" + t.title + "”. It runs once for you.", handledMessage + ".") : undefined,
+      reply:can.reply ? () => openTask(t.id, true) : undefined };
+  };
   const waiting = openBoard.tasks.filter(t => t.waiting).length;
 
   return <NamesContext.Provider value={openBoard.names}><div className="taskBoard mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-3 pt-4 pb-8 text-sm">
@@ -208,8 +235,11 @@ export default function Board({ project, factory, member = false, picker, start,
     </header>
     {!openBoard.canCreate && openBoard.reason && <p className="text-xs text-muted-foreground">{reasonText(openBoard.reason)}</p>}
     {openBoard.agents?.problem && <Alert><Icon name="problem"/><AlertDescription>{openBoard.agents.problem}</AlertDescription></Alert>}
+    {openBoard.agents?.paused?.map(p => <p key={p.from} data-paused className="text-xs text-muted-foreground"><Icon name="info" className="mr-1 inline-block size-3.5 align-[-2px]"/>{pauseText(p)}</p>)}
     {openPoll.error && <Alert><Icon name="connectionProblem"/><AlertDescription>Showing the last loaded queue. {openPoll.error}{" "}
       <Button variant="outline" size="xs" onClick={openPoll.refresh}><Icon name="retry"/> Retry</Button></AlertDescription></Alert>}
+    {problem && <Alert role="alert"><Icon name="problem"/><AlertDescription className="flex flex-wrap items-center gap-2">{problem.text}
+      <Button variant="ghost" size="xs" onClick={dismiss}>Dismiss</Button></AlertDescription></Alert>}
     {notice && <Alert role="status"><AlertDescription className="flex flex-wrap items-center gap-2">{notice}
       <Button variant="ghost" size="xs" onClick={() => setNotice("")}>Dismiss</Button></AlertDescription></Alert>}
     {history
@@ -232,14 +262,14 @@ export default function Board({ project, factory, member = false, picker, start,
           </div>
           </div>
         </div>
-        : <Columns open={openBoard.tasks} chat={chat}
+        : <Columns open={openBoard.tasks} chat={chat} steps={steps}
           openTask={openTask} answer={ask => <OwnerAnswer key={ask.id} project={project} factory={factory} ask={ask}
             onDone={message => { setNotice(message ?? ""); refreshAll(); }}/>}/>}
     {opened !== undefined && <Detail key={opened} project={project} factory={factory} id={opened} known={known}
       workers={openBoard.workers} board={openBoard} depth={arrived ? 2 : stack.length} origin={stack[0]!} open={openTask}
-      start={opened === start?.id ? start?.parts : undefined}
+      start={opened === start?.id ? start?.parts : undefined} typing={opened === replying}
       back={arrived ? leave : () => setStack(s => s.slice(0, -1))} close={close} gone={gone} refreshBoard={refreshAll}
-      owner={!member && openBoard.role === "owner"} member={member} principal={openBoard.principal} role={openBoard.role}
+      owner={owner} member={member} principal={openBoard.principal} role={openBoard.role}
       followUp={!member && openBoard.canCreate ? parent => setCreating({ parent }) : undefined}/>}
     {creating && <CreateTask project={project} factory={factory} workers={openBoard.workers} parent={creating.parent} member={member}
       close={() => setCreating(null)} created={id => { setCreating(null); refreshAll(); setStack([id]); }}/>}

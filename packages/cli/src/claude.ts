@@ -1,7 +1,7 @@
-import { nativeAction } from "./approvalRelay";
+import { nativeAction, NO_FOLDER } from "./approvalRelay";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { EffortUnsupported, workdirOf, type Account, type Adapter, type Attempt, type Limits, type Outcome, type Workdir } from "@secondaxis/core";
 import { claudeUserContent, contextWindowFor } from "@secondaxis/providers";
 import { Accounts, childEnv, PLAYWRIGHT_HEADED } from "./accounts";
@@ -9,8 +9,9 @@ import { memberClaude } from "./memberClaude";
 import { shellCommandName } from "./shellCommandName";
 import { shellGuard } from "./shellGuard";
 import { AGENT_MARK } from "./underAgent";
+import { ClaudeTokens } from "./claudeTokens";
 import { isSigninAccountName } from "./claudeSignin/contract";
-import { doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, LOGIN_FD, notTheirs, scrub, transport, type CredentialSource } from "./protocol";
+import { answersTooLong, cutOff, doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, LOGIN_FD, notTheirs, scrub, TOO_LONG, transport, type CredentialSource } from "./protocol";
 
 const toolTimeoutMs = 10 * 60_000;
 /** LM answers a call that takes too long a little before Claude Code gives up on it, so the model reads why. */
@@ -225,22 +226,23 @@ async function ownerToken(account: Account, store: Accounts): Promise<string | u
   }
 }
 // The canonical Claude Code version probe (#656). #727 reuses it instead of its own copy.
-const versions = new Map<string, number[] | null>();
+const versions = new Map<string, Promise<number[] | null>>();
 /** Installed Claude Code version, read once per installed file with `--version`.
  *  Keyed by the launcher's target, so a host sees `claude update` (claudeUpdate.ts)
- *  without a restart. A bare name on PATH is keyed as given. */
-export function claudeCodeVersion(binary: string): number[] | null {
+ *  without a restart. A bare name on PATH is keyed as given. An unknown version is asked for again the next time. */
+export function claudeCodeVersion(binary: string): Promise<number[] | null> {
   let key = binary;
   if (binary.includes("/")) try { key = realpathSync(binary); } catch { /* missing: keyed as given */ }
-  if (versions.has(key)) return versions.get(key)!;
-  let found: number[] | null = null;
-  try {
-    const out = Bun.spawnSync([binary, "--version"], { stdout: "pipe", stderr: "ignore", env: childEnv() });
-    const m = /(\d+)\.(\d+)\.(\d+)/.exec(out.stdout.toString());
-    if (out.exitCode === 0 && m) found = [Number(m[1]), Number(m[2]), Number(m[3])];
-  } catch { /* unreadable: treated as unknown */ }
-  versions.set(key, found);
+  let found = versions.get(key);
+  if (!found) versions.set(key, found = readVersion(binary).then(version => { if (!version) versions.delete(key); return version; }));
   return found;
+}
+async function readVersion(binary: string): Promise<number[] | null> {
+  try {
+    const run = Bun.spawn([binary, "--version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
+    const m = /(\d+)\.(\d+)\.(\d+)/.exec(await new Response(run.stdout).text());
+    return await run.exited === 0 && m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  } catch { return null; /* unreadable: treated as unknown */ }
 }
 const atLeast = (v: number[], min: number[]) => {
   for (let i = 0; i < min.length; i++) if ((v[i] ?? 0) !== min[i]) return (v[i] ?? 0) > min[i]!;
@@ -294,6 +296,13 @@ export function claudeEffortRefusal(effort: string, model: string | undefined, v
     return "unsupported: Ultra Code needs Claude Code 2.1.203 or later (installed: " + (version ? version.join(".") : "unknown") + ")";
   return undefined;
 }
+/** From this version on, a resumed conversation keeps the system prompt of its first request, with the instructions that LM
+ *  gave then, unless this option says otherwise. Older versions build it again for every run, and don't know the option. */
+const SNAPSHOT_SINCE = [2, 1, 265];
+/** So that changed instructions reach a conversation that goes on. While they stay the same, so does the prompt, byte for
+ *  byte, and the provider reads the conversation from its cache as before (task 1347). */
+export const currentInstructions = (version: number[] | null) =>
+  version && atLeast(version, SNAPSHOT_SINCE) ? ["--system-prompt-snapshot", "off"] : [];
 /** Where Claude Code notes that it read the message with this id: in the transcript of its session. */
 const receiptFor = (id: string, session: string, env: Record<string, string | undefined>) =>
   JSON.stringify({ id, session, dir: env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude") });
@@ -350,6 +359,24 @@ export const claudeBenchmarkArgs = (allowed: string[] = []) => [
 export function playwrightEnv(host: Record<string, string | undefined> = process.env): Record<string, string> {
   return { ...(host[PLAYWRIGHT_HEADED] === "1" ? {} : { PLAYWRIGHT_MCP_HEADLESS: "1" }), PLAYWRIGHT_MCP_ISOLATED: "1" };
 }
+/** Claude Code's auto mode checks each call by itself and tells LM only afterwards. Its denial says that the user can still
+ *  approve the call, but an answer that LM delivers is not the user's own message there (task 1400). */
+const CHECK_RULE = "If Claude Code's own check denies an action, an approval in LM doesn't lift that. Don't repeat the action, and don't try another way to the same result. " +
+  "Only the owner's own message in this chat that names the action can clear it. Otherwise finish the rest and say on the task what was stopped. " +
+  "If the owner has to know, ask once with factory_ask_owner: LM writes on the card what lets it run.";
+/** A verdict of that check. Without one, as in an outage, nobody judged the call, and it may run the next time. */
+const stoppedByCheck = (m: any) => m.type === "system" && m.subtype === "permission_denied" && m.decision_reason_type === "classifier" &&
+  !m.decision_reason_code && !/unavailable|could not evaluate/i.test(String(m.decision_reason ?? ""));
+/** Asks Claude Code to say, before each call, in which folder it runs. Its permission request doesn't, and LM can't work it
+ *  out: the shell also moves with pushd, eval or a variable, and Claude Code moves it back itself (task 1505). LM only
+ *  listens. It decides nothing here. */
+const TELL_FOLDER = { type: "control_request", request_id: "loxomi-folder", request: { subtype: "initialize",
+  hooks: { PreToolUse: [{ matcher: "^(?!mcp__loxomi__)", hookCallbackIds: ["loxomi-folder"] }] } } };
+/** The call itself. A command's description is the model's own words: another wording is still the same command. */
+function exactCall(tool: string, input: Record<string, unknown>, cwd: string) {
+  const { description: _, ...rest } = input;
+  return { input: tool === "Bash" ? rest : input, cwd };
+}
 export class Claude implements Adapter {
   constructor(
     private store: Accounts,
@@ -359,9 +386,10 @@ export class Claude implements Adapter {
     private member = memberClaude,
   ) {}
   async run(turn: Attempt): Promise<{ outcome: Outcome; session?: string }> {
+    const version = await claudeCodeVersion(this.binary);
     if (turn.effort) {
       const refusal = claudeEffortRefusal(turn.effort, this.model ?? turn.resumeModel,
-        turn.effort === "ultracode" ? claudeCodeVersion(this.binary) : null);
+        turn.effort === "ultracode" ? version : null);
       if (refusal) {
         turn.effortResult?.(turn.effort, null, refusal);
         throw new EffortUnsupported(refusal.replace(/^unsupported: /, "") + ". Your effort choice is unchanged; pick another level or model.");
@@ -395,6 +423,8 @@ export class Claude implements Adapter {
       "stream-json",
       "--output-format",
       "stream-json",
+      // Only these events say how much a message came to (ClaudeTokens). They change nothing in what the model gets.
+      "--include-partial-messages",
       // Claude Code echoes a message when it reads it, which acknowledges a steer.
       ...(turn.onSteering ? ["--replay-user-messages"] : []),
       "--mcp-config",
@@ -406,7 +436,8 @@ export class Claude implements Adapter {
         "--permission-mode", turn.nativeTools ? "auto" : "dontAsk",
       ]),
       "--append-system-prompt",
-      (turn.nativeTools ? nativeDoctrine : doctrine) + "\n" + turn.instructions,
+      (turn.nativeTools ? nativeDoctrine + (turn.nativeTools.benchmark ? "" : " " + CHECK_RULE) : doctrine) + "\n" + turn.instructions,
+      ...currentInstructions(version),
       ...(turn.effort && turn.effort !== "off" ? ["--effort", turn.effort] : []),
       ...(this.model ? ["--model", this.model] : []),
       ...(turn.resume ? ["--resume", turn.resume] : []),
@@ -417,10 +448,23 @@ export class Claude implements Adapter {
       turn.effort === "off" ? "claude_default" : undefined);
     try {
       const nativeCalls = new Map<string, string>();
+      // Each pending call as it was made, until Claude Code's own check stopped it or it ended.
+      const made = new Map<string, { tool: string; input: Record<string, unknown>; cwd: string }>();
+      const checked = (id: string, result: "stopped" | "ran") => {
+        const call = made.get(id);
+        if (!call || !made.delete(id)) return;
+        turn.nativeTools?.checked?.("claude." + call.tool, exactCall(call.tool, call.input, call.cwd), result, () => {
+          const shown = nativeAction("claude." + call.tool, call.input, call.cwd, text => scrub(text, secret));
+          return shown.command === undefined ? shown.preview : "$ " + shown.command;
+        });
+      };
       // #178: where each pending call works, and the directory Claude Code runs the next command in. It
       // starts each run where the process starts (init reports it) and keeps a main-agent cd for later calls.
       const workdirs = new Map<string, Workdir>();
       let cwd = turn.cwd;
+      // The folder of each pending call, as Claude Code named it.
+      const folders = new Map<string, string>();
+      let asking = false;
       // Claude Code's own background commands and subagents. When one finishes,
       // Claude Code takes another turn by itself, so a result is only final once
       // none are left. A quiet command or background task is work, not a hang.
@@ -432,16 +476,21 @@ export class Claude implements Adapter {
       // first take a turn for its own notice about that. Its result is not the answer to this message.
       const asked = crypto.randomUUID();
       let begun = false;
-      const io = transport(args, env, turn, () => mcp.busy() || nativeCalls.size > 0 || background > 0, secret);
+      const io = transport(args, env, turn, () => mcp.busy() || nativeCalls.size > 0 || background > 0 || asking, secret);
       let session = turn.resume,
         latest = "",
         failed = "",
         rejected = false;
-      let inputTokens = 0,
-        outputTokens = 0,
-        cachedInputTokens = 0,
-        context = 0,
-        model = "";
+      let model = "";
+      // A new session has used nothing yet.
+      const tokens = new ClaudeTokens(turn.resume ? turn.counted : { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 });
+      const meter = (window?: number) => {
+        // Without a message there is nothing to say: the model did nothing in this turn.
+        if (!tokens.context) return;
+        const counted = session ? tokens.session : undefined;
+        turn.usage({ context: tokens.context, window: window ?? contextWindowFor(model) ?? 200_000, ...tokens.turn,
+          ...(counted ? { counted: { session: session!, ...counted } } : {}) });
+      };
       // A message for a working agent goes to Claude Code at once. It reads the
       // message after its running tool, or in one more turn if the reply was
       // already final. It echoes a message it reads during a turn, and reports
@@ -458,17 +507,60 @@ export class Claude implements Adapter {
         try {
           batch.offer?.(receiptFor(uuid, session, env));
           io.send(claudeInput({ prompt: batch.text, resume: session, ...(batch.prelude ? { prelude: batch.prelude } : {}), ...(batch.wake ? { wake: true } : {}) },
-            batch.wake ? claudeCodeVersion(this.binary) : null, uuid).message);
+            batch.wake ? version : null, uuid).message);
           steering = { uuid, accept: batch.accept };
         } catch { /* a closing process must not throw into another agent's send */ }
       };
+      const stream = io.messages(), kept: IteratorResult<any>[] = [];
+      let reading: Promise<IteratorResult<any>> | undefined;
+      const read = () => {
+        if (!reading) (reading = stream.next()).catch(() => {});
+        return reading;
+      };
+      const nextMessage = async () => {
+        const held = kept.shift();
+        if (held) return held;
+        const got = await read();
+        reading = undefined;
+        return got;
+      };
+      /** Claude Code names the folder of a call and waits for LM to have heard it. */
+      const toldFolder = (m: any) => {
+        if (m.type !== "control_request" || m.request?.subtype !== "hook_callback") return false;
+        const { tool_use_id: id, cwd: folder, agent_id: helper } = m.request.input ?? {};
+        if (typeof id === "string" && typeof folder === "string" && isAbsolute(folder)) {
+          folders.set(id, folder);
+          const call = made.get(id);
+          if (call) call.cwd = folder;
+          if (!helper) cwd = folder;
+        }
+        io.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
+        return true;
+      };
+      /** While one call waits for the owner, Claude Code's other calls still name their folders. The rest is read later, in order. */
+      const listening = async (answer: Promise<boolean>) => {
+        let over = false;
+        const end = answer.then(() => { over = true; }, () => { over = true; });
+        asking = true;
+        try {
+          while (!over) {
+            // An error stays in `reading` for the loop below.
+            const got = await Promise.race([end, read()]).catch(() => undefined);
+            if (!got) break;
+            reading = undefined;
+            if (got.done || !toldFolder(got.value)) kept.push(got);
+            if (got.done) break;
+          }
+          return await answer;
+        } finally { asking = false; }
+      };
       try {
-        const input = claudeInput(turn, turn.wake ? claudeCodeVersion(this.binary) : null, asked);
+        const input = claudeInput(turn, turn.wake ? version : null, asked);
         if (input.channel) turn.inputChannel?.(input.channel);
+        if (turn.nativeTools && !turn.nativeTools.benchmark) io.send(TELL_FOLDER);
         io.send(input.message);
-        const stream = io.messages();
         for (;;) {
-          const next = stream.next();
+          const next = nextMessage();
           next.catch(() => {});
           // A task that finished during the turn may still start one more.
           const got = settled ? await Promise.race([next, Bun.sleep(grace)]) : await next;
@@ -476,30 +568,41 @@ export class Claude implements Adapter {
           const m = got.value;
           if (working(m)) settled = false;
           if (tookUp(m, asked)) begun = true;
+          const answering = m.type === "assistant" ? m.message : m.type === "stream_event" ? m.event?.message : undefined;
+          // Claude Code's own notes, such as an API error, come as a message of the model "<synthetic>".
+          if (!m.parent_tool_use_id && typeof answering?.model === "string" && !answering.model.startsWith("<")) model = answering.model;
+          // A result is told below, with the window that it names, unless the turn was stopped.
+          if (tokens.read(m) && (m.type !== "result" || turn.signal.aborted)) meter();
           if (turn.signal.aborted) return { outcome: "aborted", ...(session ? { session } : {}) };
           if (steering && ((m.type === "user" && m.isReplay && m.uuid === steering.uuid) ||
             (m.type === "command_lifecycle" && m.state === "started" && m.command_uuid === steering.uuid))) {
             steering.accept();
             steering = undefined;
             steer(); // Anything that arrived meanwhile goes as the next message.
+          } else if (toldFolder(m)) {
+            // The call itself follows.
           } else if (turn.nativeTools && m.type === "control_request" && m.request?.subtype === "can_use_tool") {
             const input = m.request.input ?? {};
             const tool = "claude." + m.request.tool_name;
             let message = "Owner declined.";
-            // cwd follows the session into a worktree, so the owner sees where a command really runs. A command's
-            // description is the model's own words: another wording is still the same command.
-            const { description: _, ...exact } = input as Record<string, unknown>;
-            const ok = await turn.nativeTools.confirm(tool, nativeAction(tool, input, cwd, text => scrub(text, secret)),
-              { exact: { input: m.request.tool_name === "Bash" ? exact : input, cwd }, waiting: note => { message = note; } });
+            // The owner sees where a command really runs. Without that, a yes counts for this call only and nothing is allowed by itself.
+            const folder = folders.get(m.request.tool_use_id);
+            const ok = await listening(turn.nativeTools.confirm(tool, nativeAction(tool, input, folder ?? (m.request.tool_name === "Bash" ? NO_FOLDER : undefined), text => scrub(text, secret)),
+              { ...(folder ? { exact: exactCall(m.request.tool_name, input, folder) } : {}), waiting: note => { message = note; } }));
             if (!turn.signal.aborted) io.send({ type: "control_response", response: {
               subtype: "success", request_id: m.request_id,
               response: ok ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message },
             } });
           } else if (turn.nativeTools && m.type === "control_request") {
             io.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "Unsupported control request" } });
+          } else if (turn.nativeTools && stoppedByCheck(m)) {
+            checked(m.tool_use_id, "stopped");
           } else if (turn.nativeTools && m.type === "user" && Array.isArray(m.message?.content)) {
             for (const block of m.message.content) {
               if (block.type !== "tool_result") continue;
+              if (!block.is_error) checked(block.tool_use_id, "ran");
+              made.delete(block.tool_use_id);
+              folders.delete(block.tool_use_id);
               const name = nativeCalls.get(block.tool_use_id), worked = workdirs.get(block.tool_use_id);
               if (worked) {
                 workdirs.delete(block.tool_use_id);
@@ -527,6 +630,8 @@ export class Claude implements Adapter {
               unsubscribe = turn.onSteering(steer);
               steer(); // Catch arrivals during startup.
             }
+          } else if (m.type === "system" && m.subtype === "compact_boundary") {
+            if (!m.parent_tool_use_id) turn.compacted?.();
           } else if (turn.nativeTools && m.type === "system" && m.subtype === "background_tasks_changed") {
             background = Array.isArray(m.tasks) ? m.tasks.length : 0;
             // Its own work has ended. One more turn may follow, but a stopped task brings none.
@@ -545,24 +650,11 @@ export class Claude implements Adapter {
           } else if (m.type === "assistant") {
             // It carried on after an earlier error, such as an unreadable image.
             if (!m.error && !m.parent_tool_use_id) failed = "";
-            const usage = m.message.usage;
-            if (usage) {
-              const cached = usage.cache_read_input_tokens ?? 0;
-              const current = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + cached;
-              inputTokens += current;
-              outputTokens += usage.output_tokens ?? 0;
-              cachedInputTokens += cached;
-              // A subagent has its own context window.
-              if (!m.parent_tool_use_id) {
-                context = current + (usage.output_tokens ?? 0);
-                model = m.message.model ?? model;
-              }
-              turn.usage({ context, window: contextWindowFor(model) ?? 200_000, inputTokens, outputTokens, cachedInputTokens });
-            }
             for (const block of m.message.content ?? []) {
               if (turn.nativeTools && block.type === "tool_use" && !block.name?.startsWith("mcp__loxomi__")) {
                 const name = block.name?.startsWith("mcp__") ? "claude.mcp" : "claude." + block.name;
                 nativeCalls.set(block.id, name);
+                made.set(block.id, { tool: String(block.name), input: block.input ?? {}, cwd: folders.get(block.id) ?? cwd });
                 // A subagent's cd stays its own, and its calls are delegated help, so only the main agent's count.
                 const worked = !m.parent_tool_use_id && turn.nativeTools.workdir ? workdirOf(String(block.name), block.input, cwd) : undefined;
                 if (worked) workdirs.set(block.id, worked);
@@ -581,14 +673,7 @@ export class Claude implements Adapter {
             session = m.session_id ?? session;
             // A subagent can run on another model, so take the one that answered here.
             const meta = (m.modelUsage?.[model] ?? Object.values(m.modelUsage ?? {})[0]) as { contextWindow?: number } | undefined;
-            if (context)
-              turn.usage({
-                context,
-                window: meta?.contextWindow ?? contextWindowFor(model) ?? 200_000,
-                inputTokens,
-                outputTokens,
-                cachedInputTokens,
-              });
+            meter(meta?.contextWindow);
             if (m.is_error || m.subtype !== "success" || failed) {
               const error = [failed, m.result, ...(m.errors ?? [])].join(" ");
               if (rejected || limited(error)) return { outcome: "limit" };
@@ -602,6 +687,9 @@ export class Claude implements Adapter {
                 return { outcome: "auth" };
               if (turn.resume && /no conversation found|session not found/i.test(error))
                 return { outcome: "resume" };
+              if (TOO_LONG.test(error)) throw answersTooLong("Claude Code");
+              if (failed.startsWith("model_not_found"))
+                throw new Error("This Claude account can't use " + (this.model ?? "its default model") + ", or that model doesn't exist. Choose another model.");
               throw new Error("Claude Code reported a failed turn. Check the session before retrying.");
             }
             const text = scrub(m.result ?? "", secret);
@@ -625,7 +713,7 @@ export class Claude implements Adapter {
         if (turn.signal.aborted) return { outcome: "aborted", ...(session ? { session } : {}) };
         if (settled) return { outcome: "end", ...(session ? { session } : {}) };
         if (rejected || limited(failed)) return { outcome: "limit" };
-        throw new Error("Claude Code disconnected without a completed turn");
+        throw cutOff("Claude Code", await io.ended());
       } finally {
         unsubscribe?.();
         await io.close();

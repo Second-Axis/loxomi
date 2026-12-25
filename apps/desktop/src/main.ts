@@ -8,9 +8,9 @@
 //   password, passphrase) come back as prompts the Home window shows; answers go only to the
 //   process's stdin.
 // - Quitting closes the windows, the app's web server and every SSH link. LM hosts on this Mac keep
-//   running (they're detached `lm agents start` hosts, so scheduled agents keep working). Remote LM
-//   keeps running too unless the owner removes the machine with "Stop LM there" ticked.
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session, shell, type IpcMainInvokeEvent } from "electron";
+//   running (they're detached `lm agents start` hosts, so agents keep working). Remote LM keeps running
+//   too unless the owner removes the machine with "Also stop LM's agents" ticked. LM says so once (quit.ts).
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen, session, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -24,6 +24,7 @@ import {
 } from "./machines";
 import { menuTemplate } from "./menu";
 import { Projects } from "./projects";
+import { BUTTONS, mayQuit, working, type Notice, type Place } from "./quit";
 import { earlierCheckout, isCheckout, Settings, type BuildInfo } from "./settings";
 import { Teams, type TeamView } from "./teams";
 import { TOOL_IDS, Tools, type ToolId } from "./tools";
@@ -35,6 +36,8 @@ const NAME = "LM";
 // Test runs (LM_DESKTOP_TEST=1) never show a window, so nobody can drive a test instance by accident,
 // and open folders only inside their own HOME.
 const TEST = process.env.LM_DESKTOP_TEST === "1";
+/** Whether LM asks and warns in Mac dialogs. A test run does so only if it answers them itself. */
+const ASKS = !TEST || process.env.LM_DESKTOP_TEST_ASKS === "1";
 app.setName(NAME);
 // The app's data follows HOME (macOS would otherwise use the account's real Library), so a test run
 // with its own HOME is fully separate. For the owner this is the usual ~/Library/Application Support/LM.
@@ -125,7 +128,7 @@ async function findEarlierCheckout() {
 /** Projects whose host still runs the LM of an earlier version of the app. */
 const outdated = new Set<string>();
 /** After an app update: move idle hosts to this version. A host with work in progress keeps running and is
- *  offered as Restart Host. Agents, tasks and conversations are in ~/.loxomi and stay. */
+ *  offered as Restart Agents. Agents, tasks and conversations are in ~/.loxomi and stay. */
 async function updateHosts(left?: string) {
   if (settings.checkout || !builtin.isReady) return;
   const older = await builtin.olderHosts(left).catch(() => new Map<number, string>());
@@ -144,7 +147,7 @@ function updateHost(id: string, ask = true): Promise<void> {
 async function moveHost(id: string, ask: boolean) {
   const p = projects.find(id);
   if (!p || busy.has(id) || (ask && !await hosts.idle(p.path))) return;
-  busy.set(id, { state: "starting", detail: "Updating the LM host…" });
+  busy.set(id, { state: "starting", detail: "Updating LM for this project…" });
   push();
   try {
     await hosts.stop(p.path);
@@ -248,6 +251,9 @@ function savedBounds(): Electron.Rectangle | undefined {
 let sentOut: BrowserWindow | undefined;
 /** Test runs open nothing in the owner's browser; the test reads the address here and plays the browser. */
 const testLinks: string[] = [];
+/** Test runs: the windows that came forward, by id, the last one at the end. */
+const testFronts: number[] = [];
+function forward(win: BrowserWindow) { if (TEST) testFronts.push(win.id); else win.focus(); }
 function openOutside(win: BrowserWindow, url: string) {
   sentOut = win;
   if (TEST) testLinks.push(url); else void shell.openExternal(url);
@@ -330,7 +336,8 @@ function showHome(view?: typeof homeView) {
   if (view) homeView = view;
   if (home && !home.isDestroyed()) {
     if (home.isMinimized()) home.restore();
-    if (!TEST) { home.show(); home.focus(); }
+    if (!TEST) home.show();
+    forward(home);
     push();
     return home;
   }
@@ -382,7 +389,7 @@ async function openLocal(path: string, withoutTools = false) {
     const team = teams.forFolder(real);
     if (team) {
       // On Home the project's row says so already.
-      if (!TEST && !projects.list().some(l => l.path === real)) {
+      if (ASKS && !projects.list().some(l => l.path === real)) {
         const r = await dialog.showMessageBox({ type: "info", message: `This folder is your team's project ${team.name}`, buttons: ["Open Team Project", "Cancel"], defaultId: 0, cancelId: 1,
           detail: `It opens on ${team.owner}'s Mac, with the team's agents and Queue. LM starts no agents of its own in this folder.` });
         if (r.response !== 0) return;
@@ -392,14 +399,14 @@ async function openLocal(path: string, withoutTools = false) {
     p = projects.add(real);
   }
   catch (e) {
-    if (TEST) { console.error("open refused: " + (e as Error).message); return; }
+    if (!ASKS) { console.error("open refused: " + (e as Error).message); return; }
     await dialog.showMessageBox({ type: "warning", message: "Can't open that folder", detail: (e as Error).message });
     return;
   }
   app.addRecentDocument(p.path);
   errors.delete(p.id);
   const existing = windowFor("local", p.id);
-  if (existing) { if (!TEST) existing.focus(); push(); return existing; }
+  if (existing) { forward(existing); push(); return existing; }
   await updating.get(p.id);
   if (busy.get(p.id)?.state === "starting") return;
   waitingFolder = undefined;
@@ -407,7 +414,7 @@ async function openLocal(path: string, withoutTools = false) {
     await tools.refresh();
     if (!tools.hasEngine) { waitingFolder = p.path; showHome("projects"); push(); return; }
   }
-  busy.set(p.id, { state: "starting", detail: builtin.isReady || settings.checkout ? "Connecting to the LM host…" : "Getting LM ready…" });
+  busy.set(p.id, { state: "starting", detail: builtin.isReady || settings.checkout ? "Connecting…" : "Getting LM ready…" });
   push();
   try {
     await lmReady();
@@ -437,13 +444,13 @@ async function openLocal(path: string, withoutTools = false) {
 /** A window on the app's own web page that has no LM host behind it on this Mac. */
 async function teamWindow(id: string, title: string, url: (base: string) => string, again = false) {
   const existing = windowFor("local", id);
-  if (existing && !again) { if (!TEST) existing.focus(); push(); return existing; }
+  if (existing && !again) { forward(existing); push(); return existing; }
   let base: string;
   try { base = await webReady(); teamError = ""; }
   catch (e) { teamError = (e as Error).message; showHome("projects"); push(); return; }
   if (!existing) return projectWindow(url(base), title, "local", id);
   void existing.loadURL(signedInUrl(url(base), ownerKeys().code(Number(new URL(base).port))));
-  if (!TEST) existing.focus();
+  forward(existing);
   return existing;
 }
 const joinTeam = () => teamWindow(JOIN, JOIN_TITLE, joinUrl);
@@ -466,7 +473,8 @@ function teamsChanged() {
   push();
 }
 function backFromBrowser() {
-  if (TEST || !sentOut || sentOut.isDestroyed()) return;
+  if (!sentOut || sentOut.isDestroyed()) return;
+  if (TEST) return forward(sentOut);
   if (sentOut.isMinimized()) sentOut.restore();
   sentOut.show();
   app.focus({ steal: true });
@@ -483,13 +491,13 @@ async function stopHost(id: string) {
   const p = projects.find(id);
   if (!p) return;
   const win = windowFor("local", id);
-  if (win && !TEST) {
-    const r = await dialog.showMessageBox(win, { type: "question", buttons: ["Stop Host", "Cancel"], defaultId: 1, cancelId: 1,
-      message: `Stop the LM host for ${p.name}?`, detail: "Its agents stop working until the host starts again. The window closes." });
+  if (win && ASKS) {
+    const r = await dialog.showMessageBox(win, { type: "question", buttons: ["Stop Agents", "Cancel"], defaultId: 1, cancelId: 1,
+      message: `Stop the agents of ${p.name}?`, detail: "They stop working until you open the project again. The window closes." });
     if (r.response !== 0) return;
   }
   win?.close();
-  busy.set(id, { state: "stopping", detail: "Stopping the LM host…" });
+  busy.set(id, { state: "stopping", detail: "Stopping the agents…" });
   push();
   try { await hosts.stop(p.path); errors.delete(id); }
   catch (e) { errors.set(id, (e as Error).message); }
@@ -627,7 +635,7 @@ function watch(op: Op) {
       const win = op.window;
       if (!win || win.isDestroyed()) unlist(op);
       // A link that ends for good (not a reconnect) while its window is open says why and offers to reconnect.
-      if (win && !win.isDestroyed() && end.code && !quitting && !TEST) {
+      if (win && !win.isDestroyed() && end.code && !quitting && ASKS) {
         void dialog.showMessageBox(win, { type: "warning", message: `Lost the connection to ${op.machineName}`,
           detail: end.error?.message ?? "The SSH connection ended.", buttons: ["Reconnect", "Close Window"], defaultId: 0, cancelId: 1 })
           .then(r => { win.close(); if (r.response === 0 && op.path) startConnect(op.machine, op.path); });
@@ -667,7 +675,7 @@ function startConnect(machine: string, rawPath: string): Started {
   const path = rawPath.trim();
   const key = "connect\u0000" + machine + "\u0000" + path;
   const existing = ops.get(key);
-  if (existing?.window && !existing.window.isDestroyed()) { if (!TEST) existing.window.focus(); return { ok: true, key }; }
+  if (existing?.window && !existing.window.isDestroyed()) { forward(existing.window); return { ok: true, key }; }
   if (existing?.proc.live) return { ok: true, key };
   let link: Link;
   try { link = machines.connect(machine, path); }
@@ -905,10 +913,36 @@ function buildMenu() {
         buttons: ["OK"] });
       void r;
     },
+    quit: () => void quit(),
   }, !app.isPackaged || process.env.LM_DESKTOP_DEVTOOLS === "1")));
 }
 
 // ---------------------------------------------------------------- lifecycle
+
+/** Open while LM asks before it quits. */
+let asking: AbortController | undefined;
+/** LM's own Quit, in the menu and with ⌘Q. An update, a logout and a restart of the Mac end LM with macOS's quit instead, as
+ *  Quit in the Dock does. LM can't tell those apart and must hold none of them up, so they go straight to before-quit. */
+async function quit() {
+  if (asking) return;
+  asking = new AbortController();
+  const now = !ASKS || await mayQuit({ said: settings.saidAgentsGoOn, saidNow: () => settings.agentsGoOnSaid(), show: showNotice, signal: asking.signal,
+    working: async () => web.status.state === "ready" && web.url ? working(web.url, places(), ownerKeys()) : [] });
+  asking = undefined;
+  if (now) app.quit();
+}
+/** Every project that LM shows. A team's counts only while its window is open: its answer comes from another Mac. */
+const places = (): Place[] => [
+  ...projects.list().map(p => ({ id: p.id })),
+  ...[...ops.values()].flatMap(o => { const id = o.webListed && o.proc.live && o.link?.uiProject(); return id ? [{ id, on: o.machineName }] : []; }),
+  ...teams.list().filter(t => !t.ended && windowFor("local", t.id)).map(t => ({ id: t.id, on: t.owner + "'s Mac", team: true as const })),
+];
+/** On a window, because macOS closes only such a message when the signal comes. */
+async function showNotice(n: Notice, signal: AbortSignal) {
+  const front = BrowserWindow.getFocusedWindow(), before = home, on = front ?? showHome("projects");
+  if (on !== front && on !== before) await new Promise<void>(done => on.once("ready-to-show", () => done()));
+  return (await dialog.showMessageBox(on, { type: "info", ...n, buttons: BUTTONS, defaultId: 0, cancelId: 1, signal })).response;
+}
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -949,6 +983,7 @@ else {
       version: build.commit ? build.commit.slice(0, 12) : "", copyright: "Copyright © 2026 Aakash Bhatnagar" });
     registerIpc();
     buildMenu();
+    powerMonitor.on("shutdown", () => asking?.abort());
     showHome();
     void webReady().catch(() => push());
     void useLm();
@@ -963,6 +998,7 @@ else {
   let cleaned = false;
   app.on("before-quit", e => {
     quitting = true;
+    asking?.abort();
     if (cleaned) return;
     e.preventDefault();
     const running = [...ops.values()];
@@ -974,4 +1010,4 @@ else {
 }
 
 // The end-to-end test reads state through Playwright's evaluate in this (main) process only.
-if (process.env.LM_DESKTOP_TEST === "1") (globalThis as Record<string, unknown>).__lm = { snapshot: () => snapshot(), links: () => [...testLinks] };
+if (process.env.LM_DESKTOP_TEST === "1") (globalThis as Record<string, unknown>).__lm = { snapshot: () => snapshot(), links: () => [...testLinks], fronts: () => [...testFronts] };

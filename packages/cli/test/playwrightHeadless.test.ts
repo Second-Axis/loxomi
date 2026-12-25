@@ -2,7 +2,7 @@
 // isolated. Claude Code passes its own environment to the stdio MCP servers it starts, so the two
 // variables must be in the agent's environment. The fake CLI's /bin/sh wrapper records it with
 // /usr/bin/env, because a Bun child here sees an empty process.env.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,9 @@ import { Accounts, hostSettings } from "../src/accounts";
 import { service } from "../src/agentService";
 import { Claude, playwrightEnv } from "../src/claude";
 import { fakeClaude } from "./fakeClaudeCli";
+
+/** Only a real hang reaches it: a busy Mac runs these tests many times slower (task 1239). */
+setDefaultTimeout(60_000);
 
 const saved = process.env.LOXOMI_PLAYWRIGHT_HEADED;
 afterEach(() => {

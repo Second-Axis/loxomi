@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { answerOf } from "../answer";
 
 export interface GitLayout {
   /** Main repository metadata, never the enclosing working directory. */
@@ -84,8 +85,8 @@ export function linkedCheckouts(repo: GitLayout, admins = registeredAdmins(repo)
 export function gitIdentity(root: string, home = homedir()): Record<string, string> {
   let result;
   try {
-    result = Bun.spawnSync(["git", "config", "--null", "--get-regexp", "^user\\.(name|email)$"], {
-      cwd: root, stdin: "ignore", stderr: "ignore", stdout: "pipe",
+    result = answerOf(["git", "config", "--null", "--get-regexp", "^user\\.(name|email)$"], {
+      cwd: root,
       env: { HOME: home, PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" },
       timeout: 2000,
     });
@@ -93,9 +94,9 @@ export function gitIdentity(root: string, home = homedir()): Record<string, stri
     // A missing Git executable must not prevent other shell commands.
     return {};
   }
-  if (result.exitCode !== 0) return {};
+  if (result.code !== 0) return {};
   const identity = new Map<string, string>();
-  for (const record of result.stdout.toString().split("\0")) {
+  for (const record of result.out.split("\0")) {
     const pair = /^(user\.(?:name|email))\n([^\r\n\0]+)$/.exec(record);
     if (pair) identity.set(pair[1]!, pair[2]!);
   }

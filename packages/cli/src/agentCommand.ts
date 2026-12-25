@@ -1,6 +1,8 @@
 import { readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import { hostArgs, hostMode, service, serviceCommand } from "./agentService";
 import { Accounts, childEnv, hostSettings } from "./accounts";
+import { lockAgentDirectory, workspaceId } from "./agentStore";
 import { resetAgents, resetOptions, resetPaths } from "./agentReset";
 import { ask } from "./input";
 import { ensureFactory, type AccountSource } from "./factoryInit";
@@ -29,7 +31,8 @@ const help = [
   "lm agents create NAME --description TEXT --skill FILE [--access review|coding] [--mode on-demand|webhook|interval] [--minutes N]",
   "lm agents configure NAME [--mode MODE] [--minutes N] [--skill FILE] [--description TEXT]",
   "lm agents pause NAME | resume NAME",
-  "lm agents dreaming [on|off]   Now and then an idle agent looks back at its work and proposes improvements. Uses the account's limits.",
+  "lm agents dreaming [on|off|follow]   Idle agents get a short turn when something waits for them, at most one an hour, and three a day",
+  "  of their own. Uses the account's limits. on|off --all is for every project on this computer without a choice of its own; follow does that.",
   "lm agents prompt NAME [show] [--json]   Owner instructions and the effective instructions for one agent",
   "lm agents prompt NAME set|append (--file FILE | --text TEXT | -) [--if-revision N]",
   "  set replaces the agent's playbook text, append adds to it. Harness rules always stay. - or piped input reads stdin.",
@@ -71,9 +74,12 @@ export function describePrompt(r: { name: string; mode: string; revision: number
   ].join("\n");
 }
 export function describeDreaming(d: DreamView) {
-  return "Dreaming is " + (d.on ? "on" : "off") + " in this project." +
-    (d.on ? " " + d.today + " of at most " + d.most + " dreams in the last 24 hours, counted over all projects on this computer." : "") +
-    (d.last ? " Last one here: " + new Date(d.last).toLocaleString() + "." : "") + (d.waits ? "\nNobody dreams now. " + d.waits : d.less ? "\n" + d.less : "");
+  const time = (at: number) => new Date(at).toLocaleString();
+  return ["Dreaming is " + (d.on ? "on" : "off") + " in this project" + (d.own === null ? ", like in all projects on this computer without a choice of their own." : ". For all other projects on this computer it is " + (d.all ? "on" : "off") + "."),
+    ...(d.on || d.today ? [d.today + (d.today === 1 ? " turn" : " turns") + " in the last 24 hours, at most " + d.each + " for each agent." + (d.last ? " Last one: " + time(d.last) + "." : "")] : []),
+    ...(d.waits ? ["Nobody dreams now" + (d.since ? ", since " + time(d.since) : "") + ". " + d.waits + (d.until ? " That ends around " + time(d.until) + "." : "")]
+      : d.on ? [(d.next ? "Next turn: " + time(d.next) + ", or earlier if something new waits for an agent." : "The next turn comes when an agent is free and something waits for it."), ...(d.less ? [d.less] : [])] : []),
+    "In the last 24 hours agents started " + d.jobs.started + (d.jobs.started === 1 ? " job" : " jobs") + " by themselves, and " + d.jobs.finished + " such " + (d.jobs.finished === 1 ? "job was" : "jobs were") + " finished."].join("\n");
 }
 const ANSWER_MS = 3000;
 async function rpc(cwd: string, body?: unknown, path = "/agents", method = "POST") {
@@ -112,6 +118,27 @@ async function working(cwd: string) {
   return status.some((s) => s.running);
 }
 
+/** Whether a host runs in this workspace, however busy it is: it holds the workspace's lock for as long as it lives. */
+function hosted(cwd: string) {
+  const dir = join(new Accounts().root, "agents", workspaceId(cwd));
+  if (!existsSync(dir)) return false;
+  try { lockAgentDirectory(dir).close(); }
+  catch (error) {
+    if (/already running/.test((error as Error).message)) return true;
+    throw error;
+  }
+  return false;
+}
+/** Asks up to `times` times until the host answers. False when it doesn't, or once over() says to stop asking. */
+async function answers(cwd: string, over = () => false, times = 100) {
+  for (let i = 0; i < times; i++) {
+    await Bun.sleep(100);
+    if (await rpc(cwd).catch(() => null)) return true;
+    if (over()) break;
+  }
+  return false;
+}
+
 async function stop(cwd: string, installed: boolean) {
   // A launchd KeepAlive job would immediately respawn after a plain RPC.
   if (installed) serviceCommand(cwd, [], "stop");
@@ -145,12 +172,15 @@ export async function prepareHost(cwd: string, args: string[], root = new Accoun
 }
 
 async function start(cwd: string, args: string[], installed: boolean) {
-  if (await rpc(cwd).catch(() => null)) {
+  const answered = await rpc(cwd).catch(() => null);
+  if (answered || hosted(cwd)) {
     if (args.includes("--parallel-workers")) throw new Error("Restart the agent host to change parallel worker count.");
     if (args.includes("--local-only"))
       throw new Error("Agent host already running. Restart with --local-only to skip the remote connector.");
     if (args.includes("--default-access"))
       throw new Error("Agent host already running. The access default was not changed. Restart the host to apply it.");
+    const end = Date.now() + 10_000;
+    if (!answered && !await answers(cwd, () => Date.now() > end)) throw new Error("An agent host runs in this workspace but does not answer. Try again in a moment.");
     return "Agent host already running.";
   }
   const argv = installed ? undefined : await prepareHost(cwd, args);
@@ -167,11 +197,8 @@ async function start(cwd: string, args: string[], installed: boolean) {
     stderr: "ignore",
   });
   child?.unref();
-  for (let i = 0; i < 100; i++) {
-    await Bun.sleep(100);
-    if (await rpc(cwd).catch(() => null)) return "Loxomi agent host is running.";
-    if (child && child.exitCode !== null) break;
-  }
+  // On a busy computer a host can need longer than 10 seconds. While its process lives it is starting, so that is no failure.
+  if (await answers(cwd, () => !!child && child.exitCode !== null, child ? 600 : 100)) return "Loxomi agent host is running.";
   throw new Error("Host did not become ready. Use lm serve --agents in the foreground for diagnostics.");
 }
 export async function listAgents(cwd: string, asJson = false, summary = false) {
@@ -216,16 +243,13 @@ export async function agentsCommand(args: string[]) {
     return;
   }
   if (command === "install") {
-    if (await rpc(cwd).catch(() => null)) throw new Error("Stop the running foreground or background host first.");
+    if (await rpc(cwd).catch(() => null) || hosted(cwd)) throw new Error("Stop the running foreground or background host first.");
     await prepareHost(cwd, args.slice(1));
     serviceCommand(cwd, args.slice(1), "install");
-    for (let i = 0; i < 100; i++) {
-      await Bun.sleep(100);
-      if (await rpc(cwd).catch(() => null)) {
-        console.log("Login service installed and ready.");
-        listProject(cwd);
-        return;
-      }
+    if (await answers(cwd)) {
+      console.log("Login service installed and ready.");
+      listProject(cwd);
+      return;
     }
     throw new Error(
       "Login service installed but host readiness could not be verified. Check lm agents status.",
@@ -255,9 +279,9 @@ export async function agentsCommand(args: string[]) {
     return;
   }
   if (command === "dreaming") {
-    const [choice, ...more] = args.slice(1);
-    if (more.length || (choice !== undefined && choice !== "on" && choice !== "off")) throw new Error(help);
-    const { dreaming } = await rpc(cwd, choice && { dreaming: choice === "on" }, "/agents/settings", "PATCH") as { dreaming?: DreamView };
+    const all = args.includes("--all"), [choice, ...more] = args.slice(1).filter((a) => a !== "--all");
+    if (more.length || (choice !== undefined && !["on", "off", ...(all ? [] : ["follow"])].includes(choice)) || (all && !choice)) throw new Error(help);
+    const { dreaming } = await rpc(cwd, choice && { [all ? "dreamingAll" : "dreaming"]: choice === "follow" ? null : choice === "on" }, "/agents/settings", "PATCH") as { dreaming?: DreamView };
     if (!dreaming) throw new Error("Agents don't dream on this host. Update LM, or start it with a team and an owner.");
     console.log(describeDreaming(dreaming));
     return;

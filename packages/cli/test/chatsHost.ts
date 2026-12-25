@@ -3,12 +3,15 @@
 import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentLoop, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Attempt, type Pool, type Principal } from "@secondaxis/core";
+import { AgentLoop, AutoEngine, CapabilityBroker, Ledger, LocalWorkspace, WorkspaceManager, type Adapter, type Attempt, type Engine, type Limits, type Pool, type Principal, type ToolDef, type TurnFor } from "@secondaxis/core";
 import { HarnessServer } from "@secondaxis/server";
 import { Roles } from "../src/roles";
 import { factoryCommand } from "../src/factoryInit";
 import { TeamStore, teamSettingsApi } from "../src/teamCredentials";
 import { factoryRoutes, queueRole, taskQueueApi } from "../src/taskQueueApi";
+import { memberCapability } from "../src/memberMcps";
+import { fakeChatgptLogin } from "./fixtures/fakeProviders";
+import { opensWakes } from "./opensWakes";
 
 const LEAD_TEAM = new URL("../../core/test/fixtures/lead-team", import.meta.url).pathname;
 export const owner: Principal & { kind: "user" } = { kind: "user", id: "owner", name: "owner" };
@@ -24,7 +27,12 @@ function keys() {
   } as unknown as typeof Bun.secrets;
 }
 const ownerPool: Pool = { async accounts() { return [{ provider: "codex", name: "owner-codex", tags: [] }]; }, limits() { return undefined; }, record() {} };
+/** Until when the plan of this person's work on this account is used up. */
+export type Full = (person: string, account: string) => number | undefined;
 
+export type Own = (person: string, input: unknown) => string;
+type Wire = (agent: string, t: Attempt) => ReturnType<Adapter["run"]>;
+type More = { engine?: Engine; pool?: (pool: Pool) => Pool; full?: Full };
 export type Host = Awaited<ReturnType<typeof host>>;
 const homes = new Set<string>(), live = new Set<Host>();
 /** For afterEach of the test file. */
@@ -34,8 +42,11 @@ export function cleanup() {
   homes.clear();
 }
 
-/** wire: takes the turn on after the script, for a test that sends it through a real engine's adapter. */
-export async function host(script: Script, from?: { home: string; secrets: typeof Bun.secrets }, wire?: (agent: string, t: Attempt) => ReturnType<Adapter["run"]>) {
+/** wire: takes the turn on after the script, for a test that sends it through a real engine's adapter.
+ *  own: the tools of a teammate's own MCP server, called "linear". Without it nobody has one.
+ *  engine: whose accounts all stand-ins are. pool: what the engine gets instead of the team's pool.
+ *  full: the engine refuses a turn of someone whose plan is used up. */
+export async function host(script: Script, from?: { home: string; secrets: typeof Bun.secrets }, wire?: Wire, own?: Own, { engine: provider = "codex", pool: other = (p) => p, full }: More = {}) {
   const home = from?.home ?? mkdtempSync(join(tmpdir(), "lm-chats-")), cwd = join(home, "project"), secrets = from?.secrets ?? keys();
   homes.add(home);
   mkdirSync(cwd, { recursive: true });
@@ -43,12 +54,12 @@ export async function host(script: Script, from?: { home: string; secrets: typeo
   const ledger = new Ledger(join(home, "ledger.db"));
   const roles = new Roles(ledger, cwd, home, undefined, { parallelWorkers: 12 });
   const scope = roles.teamScope()!;
-  let probes = 0;
+  let probes = 0, logins = 0;
   const team = new TeamStore(scope.dir, scope.factory, owner, {
     keys: secrets, jobs: (agent, author, text) => roles.memberJob(agent, author, text), agents: () => roles.factoryAgents(),
     codex: {
       async start(dir: string) {
-        writeFileSync(join(dir, "auth.json"), "{}", { mode: 0o600 });
+        writeFileSync(join(dir, "auth.json"), JSON.stringify(fakeChatgptLogin("member" + ++logins + "@example.test", { user: "user-" + logins })), { mode: 0o600 });
         return { verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-EFGH", done: Promise.resolve(true) };
       },
       async probe() { return { type: "chatgpt", email: "member" + ++probes + "@example.test", plan: "plus", models: ["gpt-x"], defaultModel: "gpt-x" }; },
@@ -56,11 +67,14 @@ export async function host(script: Script, from?: { home: string; secrets: typeo
   });
   // As main.ts wires it.
   roles.allowMembers((a) => team.isMember(a), () => team.settings().capacity === "team", (a) => team.enginesFor(a).length > 0, () => team.joinedMembers());
-  const capacity = team.capacity(), taskHost = roles.taskHost()!;
+  const capacity = team.capacity(), taskHost = roles.taskHost()!, used = new Map<string, Limits>();
+  const teamPool = capacity.pool(full ? { ...ownerPool, limits: (name) => used.get(name), record: (name, l) => { used.set(name, l); } } : ownerPool);
+  const pool = other({ accounts: async (author, initiator) => (await teamPool.accounts(author, initiator)).map((a) => ({ ...a, provider })),
+    limits: (name) => teamPool.limits(name), record: (name, limits) => teamPool.record(name, limits), look: async (accounts) => teamPool.look?.(accounts) });
   const runs: { agent: string; author: string; account: string; prompt: string; instructions: string; tools: string[] }[] = [], errors: string[] = [], published: string[] = [];
   let author = "";
   const server = new HarnessServer({
-    ledger, owner, broker: new CapabilityBroker(), agents: roles, ownerTurnsOnly: true, identity: team.verifier(), grants: team.grants(), ...team.hooks(),
+    ledger, owner, broker: new CapabilityBroker({ persistPath: join(home, "broker.db") }), agents: roles, ownerTurnsOnly: true, identity: team.verifier(), grants: team.grants(), ...team.hooks(),
     factories: factoryRoutes(teamSettingsApi(team), taskQueueApi(taskHost, queueRole(taskHost, team))),
     makeLoop(sessionId, l, broker, awaitApproval) {
       // Undefined for the chat of someone who left, as in main.ts. Nobody can write in it.
@@ -68,6 +82,8 @@ export async function host(script: Script, from?: { home: string; secrets: typeo
       const adapter: Adapter = { async run(t) {
         runs.push({ agent: name, author: t.initiator?.id ?? author, account: t.account.name, prompt: t.prompt, instructions: t.instructions, tools: t.tools.map((x) => x.name) });
         if (t.wake) t.inputChannel?.("text");
+        const until = full?.(t.initiator?.id ?? author, t.account.name);
+        if (until) { t.quota({ used: 100, resetsAt: until }); return { outcome: "limit" }; }
         await script(name, t, async (tool, input) => {
           const output = await t.call({ id: crypto.randomUUID(), tool, input });
           t.previewSteering?.()?.accept();
@@ -79,11 +95,21 @@ export async function host(script: Script, from?: { home: string; secrets: typeo
         return { outcome: "end" };
       } };
       const engine = new AutoEngine({ owner: owner.id, cwd, scope: name, ...(role ? { accepts: role.accepts } : {}), members: capacity.members,
-        route: { preferred: "codex" }, adapters: { claude: adapter, codex: adapter }, pool: capacity.pool(ownerPool) });
+        ownersAlone: (session) => !role || roles.ownersChat(session),
+        route: { preferred: provider }, adapters: { claude: opensWakes(adapter), codex: opensWakes(adapter) }, pool });
       return new AgentLoop({ ledger: l, sessionId, broker, agent: { kind: "agent", id: name },
-        provider: { id: engine.id, authorize: (a: Principal) => engine.authorize(a), run: (r: Parameters<AutoEngine["run"]>[0]) => { author = r.author.id; return engine.run(r); } },
-        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, ...(role.board ? { board: role.board } : {}), ...(role.team ? { team: role.team } : {}), ...(role.approvals ? { approvals: role.approvals } : {}) } : {}),
+        provider: { id: engine.id, authorize: (a: Principal) => engine.authorize(a), run: (r: Parameters<AutoEngine["run"]>[0]) => { author = r.author.id; return engine.run(r); },
+          room: (at: TurnFor) => engine.room(at), roomKey: (at: TurnFor) => engine.roomKey(at) },
+        ...(role ? { roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, ...(role.board ? { board: role.board } : {}), ...(role.team ? { team: role.team } : {}), ...(role.approvals ? { approvals: role.approvals } : {}) } : {}),
         owner, onApprovalNeeded: awaitApproval, policy: { publish: { "*": "ask" } },
+        // As memberMcps.ts mounts them.
+        ...(own ? { initiatorTools: async (who) => {
+          const capability = memberCapability(who.id, "linear");
+          broker.registerCapability(capability, { kind: "user", id: who.id });
+          const tool: ToolDef = { spec: { name: "mcp__linear__list_issues", description: "Issues", inputSchema: { type: "object" } }, grounded: false, capability: () => capability,
+            run: async (input) => own(who.id, input) };
+          return { tools: [tool], close() {} };
+        } } : {}),
         tools: [...role?.tools ?? [], { spec: { name: "publish", description: "Publish", inputSchema: { type: "object" } }, grounded: false, capability: () => null,
           run: async () => { published.push(name); return JSON.stringify("published"); } }], workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)) });
     },
@@ -106,7 +132,7 @@ export async function host(script: Script, from?: { home: string; secrets: typeo
     throw new Error("Waited too long for " + what);
   };
   const h = {
-    home, secrets, ledger, roles, team, server, runs, errors, published, http, until, O, base, factory: (roles as any).factory as import("@secondaxis/core").FactoryRuntime,
+    home, secrets, ledger, roles, team, server, url, runs, errors, published, http, until, O, base, factory: (roles as any).factory as import("@secondaxis/core").FactoryRuntime,
     queue: taskHost.queue,
     idle: () => until("agents idle", () => (roles.manage("list_agents", {}) as { running: boolean; queued: number }[]).every((j) => !j.running && !j.queued)),
     /** A sign-in as LM's page does it. */
@@ -137,12 +163,12 @@ export async function host(script: Script, from?: { home: string; secrets: typeo
   return h;
 }
 /** The next host in the same home. killed: it finds the files as they were at that moment, without anything this one does as it stops. */
-export async function next(h: Host, script: Script, killed = false) {
+export async function next(h: Host, script: Script, killed = false, own?: Own, wire?: Wire, more?: More) {
   const copy = h.home + "-killed";
   if (killed) cpSync(h.home, copy, { recursive: true });
   h.stop();
   if (killed) { rmSync(h.home, { recursive: true }); renameSync(copy, h.home); }
-  return host(script, h);
+  return host(script, h, wire, own, more);
 }
 
 export const KABIR = "kabir.singh@corp.example.com", RIYA = "riya";

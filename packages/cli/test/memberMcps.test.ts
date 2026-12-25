@@ -14,7 +14,8 @@ const owner: Principal = { kind: "user", id: "alice" }, bob = { kind: "user", id
 
 function mcpServer(respond?: (req: Request) => Response | undefined | Promise<Response | undefined>) {
   const auth: (string | null)[] = [];
-  const server = Bun.serve({ port: 0, async fetch(req) {
+  // On 127.0.0.1 by name: without it, macOS can give out a port that another program has on 127.0.0.1, and that one answers.
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     auth.push(req.headers.get("authorization") ?? req.headers.get("x-api-key"));
     const special = await respond?.(req.clone());
     if (special) return special;

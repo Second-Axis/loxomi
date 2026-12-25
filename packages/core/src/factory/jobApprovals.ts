@@ -8,9 +8,16 @@ import { APPROVE, DENY, type AskState, type OwnerAsk } from "./asks";
 // Approve and Deny, so every place that shows an ask shows it too. The broker
 // decides who may answer and keeps the decision. This table only says which
 // task waits, for what, and whether the call still waits for the answer itself.
+//
+// A call to a teammate's own MCP server is theirs to approve, and nobody else's
+// (task 1366, docs/factory-team.md). Its row names them, and only they read the
+// action: the task's history, which the owner and every agent read, says that
+// the job waits and for which tool.
 
 /** The reason on the coordinator's one wake about a waiting approval. */
 export const APPROVAL_WAITING = "approval_waiting";
+/** The tag of a task that the host made only to hold requests of a turn that had no task (task 1257). */
+export const APPROVAL_TASK = "approval";
 /** How much of an action a card shows. A native preview has the same limit. */
 export const ACTION_LIMIT = 4000;
 export type JobApprovalState = "open" | "approved" | "denied" | "closed";
@@ -25,7 +32,9 @@ export type JobApproval = {
   action: string;
   /** The worker's own words for why. */
   reason?: string;
-  /** The exact action, as a hash. Undefined: the host cannot tell a repeated call from another one. */
+  /** The teammate who decides, by their id. Undefined: the owner. */
+  askedOf?: string;
+  /** The exact action, as a hash. Undefined: the host cannot tell a repeated call from another one, so the request ends with its call. */
   digest?: string;
   filed: number;
   state: JobApprovalState;
@@ -42,7 +51,7 @@ export type JobApproval = {
 };
 type Row = {
   id: string; task: number; worker: string; session: string; tool: string; action: string; reason: string | null; digest: string | null;
-  filed: number; state: JobApprovalState; parked: number; used: number; delivered: number; told: number | null; closed_by: string | null; closed: number | null;
+  filed: number; state: JobApprovalState; parked: number; used: number; delivered: number; told: number | null; closed_by: string | null; closed: number | null; asked_of: string | null;
 };
 
 export class JobApprovals {
@@ -57,11 +66,12 @@ export class JobApprovals {
       CREATE INDEX IF NOT EXISTS job_approvals_open ON job_approvals(task, filed) WHERE state='open';
       CREATE INDEX IF NOT EXISTS job_approvals_session ON job_approvals(session, digest);
     `);
+    if (!db.query("SELECT 1 FROM pragma_table_info('job_approvals') WHERE name='asked_of'").get()) db.exec("ALTER TABLE job_approvals ADD COLUMN asked_of TEXT");
   }
 
   private read(r: Row): JobApproval {
     return { id: r.id, task: r.task, worker: r.worker, session: r.session, tool: r.tool, action: r.action,
-      ...(r.reason ? { reason: r.reason } : {}), ...(r.digest ? { digest: r.digest } : {}), filed: r.filed, state: r.state,
+      ...(r.reason ? { reason: r.reason } : {}), ...(r.asked_of ? { askedOf: r.asked_of } : {}), ...(r.digest ? { digest: r.digest } : {}), filed: r.filed, state: r.state,
       parked: !!r.parked, used: !!r.used, taken: r.delivered === 2, ...(r.told !== null ? { told: r.told } : {}),
       ...(r.closed_by ? { by: JSON.parse(r.closed_by) as Principal } : {}), ...(r.closed !== null ? { closed: r.closed } : {}) };
   }
@@ -76,15 +86,26 @@ export class JobApprovals {
   open(task?: number): JobApproval[] {
     return task === undefined ? this.all("WHERE state='open' ORDER BY filed, id") : this.all("WHERE task=? AND state='open' ORDER BY filed, id", task);
   }
+  /** The open ones of a task that this teammate decides, or without one those that the owner does, oldest first. */
+  openFor(task: number, person?: string): JobApproval[] {
+    return this.open(task).filter((a) => a.askedOf === person);
+  }
+  /** Every one of a task, whatever its state, the latest first. */
+  of(task: number): JobApproval[] {
+    return this.all("WHERE task=? ORDER BY filed DESC, id DESC", task);
+  }
+  /** Whether a task waits for the owner. */
   waits(task: number): boolean {
-    return !!this.db.query("SELECT 1 FROM job_approvals WHERE task=? AND state='open' LIMIT 1").get(task);
+    return !!this.db.query("SELECT 1 FROM job_approvals WHERE task=? AND state='open' AND asked_of IS NULL LIMIT 1").get(task);
   }
 
-  file(a: { id: string; task: number; worker: string; session: string; tool: string; action: string; reason?: string; digest?: string }) {
+  file(a: { id: string; task: number; worker: string; session: string; tool: string; action: string; reason?: string; askedOf?: string; digest?: string;
+    /** When the call asked. Default: now. */
+    filed?: number }) {
     this.db.transaction(() => {
-      this.db.run("INSERT INTO job_approvals(id,task,worker,session,tool,action,reason,digest,filed,state) VALUES(?,?,?,?,?,?,?,?,?,'open')",
-        [a.id, a.task, a.worker, a.session, a.tool, a.action.slice(0, ACTION_LIMIT), a.reason ?? null, a.digest ?? null, Date.now()]);
-      this.log(a.task, { kind: "agent", id: a.worker }, a.action.slice(0, ACTION_LIMIT), { ask: a.id, state: "open", approval: a.tool });
+      this.db.run("INSERT INTO job_approvals(id,task,worker,session,tool,action,reason,digest,filed,asked_of,state) VALUES(?,?,?,?,?,?,?,?,?,?,'open')",
+        [a.id, a.task, a.worker, a.session, a.tool, a.action.slice(0, ACTION_LIMIT), a.reason ?? null, a.digest ?? null, a.filed ?? Date.now(), a.askedOf ?? null]);
+      this.log(a.task, { kind: "agent", id: a.worker }, a.askedOf ? null : a.action.slice(0, ACTION_LIMIT), { ask: a.id, state: "open", approval: a.tool });
     }).immediate();
   }
 
@@ -145,9 +166,14 @@ export class JobApprovals {
     }
   }
 
-  /** Open since before this time, and the coordinator does not know. */
+  /** They left the project. Their calls are nobody else's to approve, so these end. */
+  left(person: string, actor: Principal) {
+    for (const a of this.all("WHERE state='open' AND asked_of=? ORDER BY filed, id", person)) this.close(a.id, actor, "The person who decides about this call left the project.");
+  }
+
+  /** Waiting for the owner since before this time, and the coordinator does not know. */
   untold(before: number): JobApproval[] {
-    return this.all("WHERE state='open' AND told IS NULL AND filed<=? ORDER BY filed, id LIMIT 100", before);
+    return this.all("WHERE state='open' AND asked_of IS NULL AND told IS NULL AND filed<=? ORDER BY filed, id LIMIT 100", before);
   }
   /** event 0: nobody to tell. */
   tell(id: string, event: number) {
@@ -165,7 +191,7 @@ export function approvalAsk(a: JobApproval): OwnerAsk {
   return {
     id: a.id, task: a.task, kind: "step", action: a.action, approval: { tool: a.tool },
     changes: a.reason ? "The worker says: " + a.reason : "It runs once, exactly as shown.",
-    canUndo: false, answers: [APPROVE, DENY], by: { kind: "agent", id: a.worker }, worker: a.worker, at, state,
+    canUndo: false, answers: [APPROVE, DENY], ...(a.askedOf ? { askedOf: a.askedOf } : {}), by: { kind: "agent", id: a.worker }, worker: a.worker, at, state,
     ...(state === "answered" ? { answer: { decision: a.state as "approved" | "denied", answer, words: answer, by: a.by!,
       at: new Date(a.closed!).toISOString(), via: "queue" as const } } : {}),
   };

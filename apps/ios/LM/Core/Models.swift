@@ -95,6 +95,8 @@ struct Worker: Identifiable, Hashable, Sendable {
     var you: Bool
     /// The chat of a teammate who left. It can only be read, and the description says so.
     var ended: Bool
+    /// The owner's rows only: teammates can read this chat.
+    var shared: Bool
     var id: String { agentId }
 
     init?(json: JSONValue) {
@@ -116,6 +118,7 @@ struct Worker: Identifiable, Hashable, Sendable {
         jobOpen = json["jobOpen"]?.bool == true
         you = json["you"]?.bool == true
         ended = json["ended"]?.bool == true
+        shared = json["shared"]?.bool == true
     }
 
     /// The name people know it by, as in the web console (lib/activity.ts chatName). An older host has no names for
@@ -375,14 +378,16 @@ struct TaskSummary: Identifiable, Hashable, Sendable {
     var parent: Int?
     var children: [Int]
     var related: [Int]
-    /// "team" or "private". Nil from an older host.
+    /// Who may reply besides the people it belongs to: "team" for everyone, "private" for nobody. Nil from an older host.
     var visibility: String?
+    /// Everyone in the project sees every task, so only this is worth saying.
+    var whoCanReply: String? { visibility == "team" ? "Everyone in this project" : nil }
     /// Who asked for it, by name. Nil when that is the viewer, or nobody did.
     var askedBy: String?
     var updatedAt: String
     var createdAt: String
     var caps: TaskCaps?
-    /// The question open for the owner. Only the owner's own reads carry it.
+    /// The question open for whoever reads this. The host sends nobody a question that was put to someone else.
     var ownerAsk: OwnerAsk?
     /// What its card and its screen say.
     var message: TaskMessage
@@ -404,13 +409,13 @@ struct TaskSummary: Identifiable, Hashable, Sendable {
         children = (json["children"]?.array ?? []).compactMap(\.int)
         related = (json["related"]?.array ?? []).compactMap(\.int)
         visibility = json["visibility"]?.string
-        askedBy = json["askedBy"]?.string.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) }
+        askedBy = json["askedBy"]?.string.flatMap { $0.isEmpty ? nil : String($0.prefix(200)) }
         updatedAt = json["updatedAt"]?.string ?? ""
         createdAt = json["createdAt"]?.string ?? ""
         caps = json["caps"].flatMap { $0.object == nil ? nil : TaskCaps(json: $0) }
         ownerAsk = OwnerAsk(json: json["ownerAsk"])
         message = TaskMessage(json: json["message"])
-            ?? .plain(status: status, needsOwner: needsOwner, owner: caps?.canEdit ?? true, at: updatedAt)
+            ?? .plain(status: status, needsOwner: needsOwner, owner: caps?.canResolve ?? true, at: updatedAt)
     }
 
     var isOpen: Bool { status != "done" && status != "cancelled" }
@@ -454,9 +459,33 @@ struct QueueWorker: Hashable, Sendable, Identifiable {
     var name: String
 }
 
+/// A time in which the Mac slept while jobs were open. The host sends the owner those of the last day.
+struct MacPause: Hashable, Sendable, Identifiable {
+    var from: Date
+    var to: Date
+    var id: Date { from }
+
+    init?(json: JSONValue) {
+        guard let from = json["from"]?.int, let to = json["to"]?.int, from < to else { return nil }
+        self.from = Date(timeIntervalSince1970: Double(from) / 1000)
+        self.to = Date(timeIntervalSince1970: Double(to) / 1000)
+    }
+
+    /// The desktop's line (pauseText in lib/tasks.ts), in device time and format. The day is named unless it is today.
+    func text(now: Date = .now, locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let time = Date.FormatStyle(locale: locale, timeZone: timeZone).hour().minute()
+        let dated = time.weekday(.abbreviated).month(.abbreviated).day()
+        let start = from.formatted(calendar.isDate(from, inSameDayAs: now) ? time : dated)
+        let end = to.formatted(calendar.isDate(to, inSameDayAs: from) ? time : dated)
+        return "The Mac was asleep from \(start) to \(end). Agents were paused in that time."
+    }
+}
+
 enum Board: Hashable, Sendable {
-    /// names: what retired agents were called, by id.
-    case ready(canCreate: Bool, canEdit: Bool, workers: [QueueWorker], tasks: [TaskSummary], next: String?, names: [String: String] = [:])
+    /// names: what retired agents were called, by id. paused: when the Mac slept, the newest last. An older host sends neither.
+    case ready(canCreate: Bool, canEdit: Bool, workers: [QueueWorker], tasks: [TaskSummary], next: String?, names: [String: String] = [:], paused: [MacPause] = [])
     case unavailable(String)
 
     /// Decodes the host's board ({viewer:{...}, workers, tasks}) and the bridge's (flat, access:"ready").
@@ -473,14 +502,16 @@ enum Board: Hashable, Sendable {
         let tasks = (json["tasks"]?.array ?? []).compactMap { TaskSummary(json: $0) }
         let next = json["next"]?.string.flatMap { $0.wholeMatch(of: /[A-Za-z0-9_-]{1,256}/) != nil ? $0 : nil }
         self = .ready(canCreate: viewer["canCreate"]?.bool == true, canEdit: viewer["canEdit"]?.bool == true,
-                      workers: workers, tasks: tasks, next: next, names: (json["names"]?.object ?? [:]).compactMapValues(\.string))
+                      workers: workers, tasks: tasks, next: next, names: (json["names"]?.object ?? [:]).compactMapValues(\.string),
+                      paused: Array((json["agents"]?["paused"]?.array ?? []).compactMap(MacPause.init(json:)).suffix(5)))
     }
 
-    var tasks: [TaskSummary] { if case .ready(_, _, _, let t, _, _) = self { return t }; return [] }
-    var canEdit: Bool { if case .ready(_, let e, _, _, _, _) = self { return e }; return false }
-    var canCreate: Bool { if case .ready(let c, _, _, _, _, _) = self { return c }; return false }
-    var workers: [QueueWorker] { if case .ready(_, _, let w, _, _, _) = self { return w }; return [] }
-    var names: [String: String] { if case .ready(_, _, _, _, _, let n) = self { return n }; return [:] }
+    var tasks: [TaskSummary] { if case .ready(_, _, _, let t, _, _, _) = self { return t }; return [] }
+    var canEdit: Bool { if case .ready(_, let e, _, _, _, _, _) = self { return e }; return false }
+    var canCreate: Bool { if case .ready(let c, _, _, _, _, _, _) = self { return c }; return false }
+    var workers: [QueueWorker] { if case .ready(_, _, let w, _, _, _, _) = self { return w }; return [] }
+    var names: [String: String] { if case .ready(_, _, _, _, _, let n, _) = self { return n }; return [:] }
+    var paused: [MacPause] { if case .ready(_, _, _, _, _, _, let p) = self { return p }; return [] }
 }
 
 struct TaskActivity: Identifiable, Hashable, Sendable {
@@ -493,9 +524,11 @@ struct TaskActivity: Identifiable, Hashable, Sendable {
     var to: String?
     /// The host's typed code on a note, such as initiator_unattributed (lib/tasks.ts initiatorCodes).
     var code: String?
-    /// A question for the owner: open, answered, withdrawn or closed, and what the agent does instead of a withdrawn one.
+    /// A question to a person: open, answered, withdrawn or closed, and what the agent does instead of a withdrawn one.
     var state: String?
     var answer: String?
+    /// The teammate it was put to: "you" or their name. Nil: the owner.
+    var asked: String?
     /// The tool of a call that waited for approval.
     var approval: String?
     init?(json: JSONValue) {
@@ -510,6 +543,7 @@ struct TaskActivity: Identifiable, Hashable, Sendable {
         code = json["code"]?.string
         state = json["state"]?.string
         answer = json["answer"]?.string
+        asked = json["asked"]?.string
         approval = json["approval"]?.string
     }
     var date: Date? { ISO8601.parse(at) }
@@ -540,8 +574,9 @@ struct TaskActivity: Identifiable, Hashable, Sendable {
             case "answered": "answered the question"
             case "withdrawn": "took the question back"
             case "closed": "closed the task with the question open"
-            default: "asked the owner"
+            default: "asked " + (asked ?? "the owner")
             }
+        case "owner_text": "wrote to the owner"
         case "needs_owner": to == "false" ? "cleared the owner flag" : "flagged it for the owner"
         default: kind.replacingOccurrences(of: "_", with: " ")
         }

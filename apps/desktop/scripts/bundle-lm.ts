@@ -29,11 +29,11 @@ export const BUN = {
 } as const;
 
 /** What the host reads at run time, and what an SSH machine needs to install it. Tests and the demo packages'
- *  code stay out; the demos' package.json files stay for the frozen lockfile. */
+ *  code stay out; the demos' package.json files stay for the frozen lockfile. apps/desktop/package.json holds the version. */
 const SOURCES = ["package.json", "bun.lock", "loxomi", "LICENSE", "THIRD_PARTY_NOTICES.md", "packages", "templates",
-  "apps/factory-ui/lib", ...["packages/*/test/**", "packages/mcp-mocks/src/**", "packages/todo-api/src/**", "packages/todo-ui/**"].map(p => ":(exclude,glob)" + p)];
+  "apps/factory-ui/lib", "apps/desktop/package.json", ...["packages/*/test/**", "packages/mcp-mocks/src/**", "packages/todo-api/src/**", "packages/todo-ui/**"].map(p => ":(exclude,glob)" + p)];
 
-/** "All rights reserved" packages: the host loads the Agent SDK lazily and works without it. */
+/** "All rights reserved" packages. LM depends on none since task 1297; one that comes back with an update never ships. */
 export const NOT_SHIPPED = /^@anthropic-ai\/claude-agent-sdk(-.+)?$/;
 /** Licenses that allow shipping a copy with its notice. Anything else stops the build. */
 export const REDISTRIBUTABLE = /^(MIT|MIT-0|ISC|0BSD|BSD-2-Clause|BSD-3-Clause|Apache-2\.0|BlueOak-1\.0\.0|Unlicense|CC0-1\.0|Python-2\.0)$/;
@@ -49,7 +49,9 @@ const LAUNCHER = `#!/bin/zsh -f
 set -eu
 umask 077
 export LOXOMI_COMMAND=lm
-exec "\${0:A:h}/bin/bun" --no-env-file "\${0:A:h}/packages/cli/src/main.ts" "$@"
+main=main.ts
+if [[ \${1-} == (--version|-v) ]]; then main=version.ts; fi
+exec "\${0:A:h}/bin/bun" --no-env-file "\${0:A:h}/packages/cli/src/$main" "$@"
 `;
 
 async function pinnedBun(cache: string, arch: "arm64" | "x64") {

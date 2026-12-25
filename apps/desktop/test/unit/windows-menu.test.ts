@@ -38,10 +38,13 @@ test("menu bar: standard macOS menus, shortcuts and Open Recent", () => {
   expect(recent[0]!.label).toBe("demo");
   recent[0]!.click!();
   file.find(i => i.label === "Join a Team…")!.click!();
-  const app = menu[0]!.submenu as { label?: string; role?: string; click?: () => void }[];
+  const app = menu[0]!.submenu as { label?: string; role?: string; accelerator?: string; click?: () => void }[];
   app.find(i => i.label === "Settings…")!.click!();
-  expect(calls).toEqual(["openRecent:p1", "joinTeam", "showHome:settings"]);
-  expect(app.some(i => i.role === "quit")).toBe(true);
+  // Quit is LM's own entry, not macOS's, so that LM can say that its agents go on (quit.ts).
+  expect(app.at(-1)).toMatchObject({ label: "Quit LM", accelerator: "CmdOrCtrl+Q" });
+  expect(app.some(i => i.role === "quit")).toBe(false);
+  app.at(-1)!.click!();
+  expect(calls).toEqual(["openRecent:p1", "joinTeam", "showHome:settings", "quit"]);
   const empty = menuTemplate("LM", [], a)[1]!.submenu as { label?: string; submenu?: { label?: string; enabled?: boolean }[] }[];
   expect(empty.find(i => i.label === "Open Recent")!.submenu![0]).toEqual({ label: "No Recent Projects", enabled: false });
 });

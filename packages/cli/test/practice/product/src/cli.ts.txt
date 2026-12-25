@@ -1,0 +1,58 @@
+import { borrow, giveBack, isLate, openLoan, wait } from "./loans";
+import { reminders } from "./reminders";
+import { report, reportText } from "./report";
+import { find, load, save } from "./store";
+
+const args = process.argv.slice(2), json = args.includes("--json");
+const [command, a, b] = args.filter((x) => x !== "--json");
+const print = (value: unknown, text: string) => console.log(json ? JSON.stringify(value, null, 2) : text);
+const need = (value: string | undefined, what: string) => { if (!value) throw new Error(`Say which ${what}. See docs/commands.md.`); return value; };
+
+try {
+  const data = load();
+  switch (command) {
+    case "tools": {
+      const rows = data.tools.map((t) => ({ id: t.id, name: t.name, about: t.about, out: !!openLoan(data, t.id), waiting: t.waiting.length }));
+      print(rows, rows.map((t) => `${t.id}  ${t.name}  ${t.out ? "out" : "here"}${t.waiting ? `, ${t.waiting} waiting` : ""}`).join("\n"));
+      break;
+    }
+    case "loans": {
+      const rows = data.loans.filter((l) => !l.returned).map((l) => ({
+        id: l.id, tool: find(data.tools, l.tool, "tool").name, member: find(data.members, l.member, "member").name, due: l.due, late: isLate(l),
+      }));
+      print(rows, rows.map((l) => `${l.id}  ${l.tool}  ${l.member}  due ${l.due}${l.late ? "  LATE" : ""}`).join("\n") || "Nothing is out.");
+      break;
+    }
+    case "borrow": {
+      const loan = borrow(data, need(a, "tool"), need(b, "member"));
+      save(data);
+      print(loan, `Loan ${loan.id}, due ${loan.due}.`);
+      break;
+    }
+    case "wait": {
+      const place = wait(data, need(a, "tool"), need(b, "member"));
+      save(data);
+      print({ place }, `Number ${place} in line.`);
+      break;
+    }
+    case "return": {
+      const { loan, fee, next } = giveBack(data, need(a, "loan"));
+      save(data);
+      print({ loan, fee, next: next?.id ?? null }, `Loan ${loan.id} is closed.${fee ? ` ${fee} euros for being late.` : ""}${next ? ` Next: ${next.name}.` : ""}`);
+      break;
+    }
+    case "remind": {
+      const mails = reminders(data);
+      print(mails, mails.map((m) => `${m.to}: ${m.text}`).join("\n") || "No reminders today.");
+      break;
+    }
+    case "report":
+      print(report(data), reportText(data));
+      break;
+    default:
+      throw new Error("Unknown command. See docs/commands.md.");
+  }
+} catch (error) {
+  console.error((error as Error).message);
+  process.exitCode = 1;
+}

@@ -1,0 +1,10 @@
+{
+  "name": "lend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lend": "bun src/cli.ts",
+    "test": "bun test",
+    "release": "bun scripts/release.ts"
+  }
+}

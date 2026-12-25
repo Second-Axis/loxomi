@@ -87,7 +87,7 @@ export function repickModels(state: string, providers: ReadonlySet<Engine>): Pen
 }
 
 function summary(value: string) {
-  return modelChoices().find((c) => c.id === value || c.arg === value)?.summary ?? value;
+  try { return modelChoice(value).summary; } catch { return value; }
 }
 
 function updateConfig(path: string, changes: Record<string, string>) {

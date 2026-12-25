@@ -38,6 +38,7 @@ struct BoardThreadView: View {
         }
         .navigationTitle(past ? title : "Post")
         .navigationBarTitleDisplayMode(.inline)
+        .titleStays()
         .refreshable { await thread.refresh() }
         .task(id: phase != .background) { if phase != .background { await thread.follow() } }
     }

@@ -10,6 +10,7 @@ const { createRoot } = await import("react-dom/client");
 const { UIProvider } = await import("../app/ui");
 const { default: AgentSettings } = await import("../app/agent-settings");
 const { default: Board } = await import("../app/tasks/board");
+const { pauseText } = await import("../lib/tasks");
 
 let failures = 0, passes = 0;
 async function test(name: string, check: () => Promise<void>) {
@@ -107,7 +108,7 @@ await test("Dreaming is a switch that saves at once, and says what it costs, why
   let host = await mount(<AgentSettings project="p1"/>);
   const toggle = () => host.querySelector<HTMLButtonElement>("[role=switch]")!;
   assert.equal(clean(host.querySelector(`label[for="${toggle().id}"]`)!.textContent), "Dreaming");
-  assert.match(clean(document.getElementById(toggle().getAttribute("aria-describedby")!)!.textContent), /looks back at its last jobs .* This uses your accounts' limits\.$/);
+  assert.match(clean(document.getElementById(toggle().getAttribute("aria-describedby")!)!.textContent), /^Idle agents get a short turn when something waits for them: .* At most one an hour, .* This uses your accounts' limits, but only while plenty is left\.$/);
   assert.equal(toggle().getAttribute("aria-checked"), "false");
   assert.doesNotMatch(clean(host.textContent), /in the last 24 hours/);
   await act(async () => toggle().click());
@@ -128,6 +129,73 @@ await test("Dreaming is a switch that saves at once, and says what it costs, why
   dreaming = { on: true, today: 1, most: 6, less: "LM can't see how much of the account is used, so agents stop at 6 dreams in 24 hours and don't dream while a limit is near." };
   host = await mount(<AgentSettings project="p1"/>);
   assert.match(clean(host.textContent), /1 of at most 6 in the last 24 hours, in all projects on this computer together\. LM can't see how much of the account is used, so agents stop at 6 dreams/);
+});
+
+await test("the owner keeps the Mac awake, and the page says what that can't do", async () => {
+  await view?.unmount();
+  let awake: object | undefined = { on: false, battery: false, holding: false };
+  settings = b => {
+    if (b.keepAwakeOnBattery) return reply(503, { error: "Agent host stopping." });
+    if (b.keepAwake !== undefined) awake = { on: b.keepAwake, battery: false, holding: false, waits: "This Mac runs on battery now, so it may go to sleep." };
+    return reply(200, ok({ awake }));
+  };
+  let host = await mount(<AgentSettings project="p1"/>);
+  const switches = () => [...host.querySelectorAll<HTMLButtonElement>("[role=switch]")];
+  const label = (s: HTMLElement) => clean(host.querySelector(`label[for="${s.id}"]`)!.textContent);
+  assert.deepEqual(switches().map(s => [label(s), s.getAttribute("aria-checked")]), [["Keep this Mac awake while agents work", "false"]]);
+  assert.match(clean(document.getElementById(switches()[0]!.getAttribute("aria-describedby")!)!.textContent), /all projects on the Mac .* Closing the lid still puts the Mac to sleep, unless it has power and an external display\./);
+  await act(async () => switches()[0]!.click());
+  await settle();
+  assert.deepEqual(calls.at(-1), { op: "agent-settings", project: "p1", keepAwake: true });
+  assert.deepEqual(switches().map(s => [label(s), s.getAttribute("aria-checked")]), [["Keep this Mac awake while agents work", "true"], ["Also on battery", "false"]]);
+  assert.match(clean(host.textContent), /This Mac runs on battery now, so it may go to sleep\./);
+  // The second choice fails: it stays off, and the page says so.
+  await act(async () => switches()[1]!.click());
+  await settle();
+  assert.deepEqual(calls.at(-1), { op: "agent-settings", project: "p1", keepAwakeOnBattery: true });
+  assert.equal(switches()[1]!.getAttribute("aria-checked"), "false");
+  assert.match(clean(host.querySelector("[role=alert]")!.textContent), /^Not saved\. Agent host stopping\./);
+  await view!.unmount();
+  awake = { on: true, battery: true, holding: true };
+  host = await mount(<AgentSettings project="p1"/>);
+  assert.match(clean(host.textContent), /This project keeps the Mac awake now\./);
+  await view!.unmount();
+  awake = undefined;   // An older host, or not a Mac.
+  host = await mount(<AgentSettings project="p1"/>);
+  assert.equal(switches().length, 0);
+  await view!.unmount();
+});
+
+await test("Dreaming says when the next turn is or why there is none, and has a switch for all projects", async () => {
+  const at = Date.parse("2026-12-28T17:00:00Z"), time = (n: number) => clean(new Date(n).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
+  let dreaming: Record<string, unknown> = { on: false, own: null, all: false, today: 1, most: 48, each: 12, next: at, jobs: { started: 3, finished: 2 } };
+  settings = b => {
+    if (b.dreamingAll !== undefined) dreaming = { ...dreaming, all: b.dreamingAll };
+    if (b.dreaming !== undefined) dreaming = { ...dreaming, own: b.dreaming };
+    dreaming = { ...dreaming, on: dreaming.own ?? dreaming.all };
+    return reply(200, ok({ dreaming }));
+  };
+  const host = await mount(<AgentSettings project="p1"/>);
+  const toggles = () => [...host.querySelectorAll<HTMLButtonElement>("[role=switch]")], shown = () => toggles().map(t => t.getAttribute("aria-checked"));
+  const follow = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => clean(b.textContent) === "Follow all projects here");
+  const press = async (button: HTMLButtonElement) => { await act(async () => button.click()); await settle(); };
+  assert.deepEqual(toggles().map(t => clean(host.querySelector(`label[for="${t.id}"]`)!.textContent)), ["Dreaming", "Dreaming in all projects"]);
+  assert.match(clean(host.textContent), /new ones too\. This project follows it\./);
+  assert.equal(follow(), undefined);
+  // Switched on for all, this project follows.
+  await press(toggles()[1]!);
+  assert.deepEqual([calls.at(-1), shown()], [{ op: "agent-settings", project: "p1", dreamingAll: true }, ["true", "true"]]);
+  assert.ok(clean(host.textContent).includes("Next turn: " + time(at) + ", or earlier if something new waits for an agent."));
+  assert.match(clean(host.textContent), /1 turn in the last 24 hours, at most 12 for each agent\./);
+  assert.match(clean(host.textContent), /Jobs that agents started by themselves in the last 24 hours: 3\. Finished: 2\./);
+  // Its own choice counts before that, until it follows again.
+  await press(toggles()[0]!);
+  assert.deepEqual([calls.at(-1), shown()], [{ op: "agent-settings", project: "p1", dreaming: false }, ["false", "true"]]);
+  assert.match(clean(host.textContent), /This project has its own choice\./);
+  dreaming = { ...dreaming, next: undefined, waits: "What is left on your account “Work” is for real work: it is 63% used, after 40% of its week.", since: at - 3600_000, until: at };
+  await press(follow()!);
+  assert.deepEqual([calls.at(-1), shown(), follow()], [{ op: "agent-settings", project: "p1", dreaming: null }, ["true", "true"], undefined]);
+  assert.ok(clean(host.textContent).includes("No turns now, since " + time(at - 3600_000) + ". What is left on your account “Work” is for real work: it is 63% used, after 40% of its week. That ends around " + time(at) + "."));
 });
 
 const task = (id: number, more: object = {}) => ({ id, revision: 1, title: "Job " + id, status: "queued", assignee: null,
@@ -156,6 +224,24 @@ await test("a failed measurement is said above the board, and an older host show
   board = { viewer: { role: "owner", canCreate: true }, workers: [], tasks: [task(1)] };
   host = await mount(<Board project="p1" factory="f"/>);
   assert.equal(host.querySelector("[data-agents-working]"), null);
+});
+
+await test("the Queue says in one line per pause when the Mac slept", async () => {
+  await view?.unmount();
+  const at = (h: number, m: number, days = 0) => { const d = new Date(); d.setDate(d.getDate() - days); d.setHours(h, m, 0, 0); return d.getTime(); };
+  const now = at(23, 0), time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  assert.equal(pauseText({ from: at(12, 31), to: at(13, 26) }, now), `The Mac was asleep from ${time(at(12, 31))} to ${time(at(13, 26))}. Agents were paused in that time.`);
+  const night = pauseText({ from: at(22, 0, 1), to: at(7, 30) }, now), weekday = (ms: number) => new Date(ms).toLocaleDateString([], { weekday: "short" });
+  assert.ok(night.includes("from " + weekday(at(22, 0, 1))) && night.includes("to " + weekday(at(7, 30))), night);
+  const paused = [{ from: at(12, 31), to: at(13, 26) }, { from: "x", to: 5 }, { from: at(14, 0), to: at(14, 20) }];
+  board = { viewer: { role: "owner", canCreate: true }, workers: [], agents: { working: 0, max: 999, paused }, tasks: [task(1)] };
+  let host = await mount(<Board project="p1" factory="f"/>);
+  assert.equal(host.querySelectorAll("[data-paused]").length, 2);
+  assert.match(clean(host.querySelector("[data-paused]")!.textContent), /The Mac was asleep from .* Agents were paused in that time\./);
+  await view!.unmount();
+  board = { viewer: { role: "owner", canCreate: true }, workers: [], agents: { working: 0, max: 999, paused: [] }, tasks: [task(1)] };
+  host = await mount(<Board project="p1" factory="f"/>);
+  assert.equal(host.querySelector("[data-paused]"), null);
 });
 
 await GlobalRegistrator.unregister();

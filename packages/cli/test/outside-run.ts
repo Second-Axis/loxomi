@@ -96,7 +96,7 @@ async function host() {
         ledger: l, sessionId, broker, agent: { kind: "agent", id: role.name }, owner, onApprovalNeeded: awaitApproval,
         ...(role.approvals ? { approvals: role.approvals } : {}), allowNative: role.allowNative, nativeTools: () => true, provider: auto as never,
         tools: [...role.tools, askUserTool({ ask: (r, signal) => server.askQuestion(sessionId, r, signal), chatOnly: true, outside: (question, author) => roles.askOutside(sessionId, author, question) })],
-        roleInstructions: () => `${role.instructions()}\nMARK:${role.name}`, turnPolicy: role.turnPolicy, gate: role.gate, workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
+        roleInstructions: () => `${role.instructions()}\nMARK:${role.name}`, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, gate: role.gate, workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
       });
     },
   });

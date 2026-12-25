@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One project: what waits on the owner, the orchestrator conversation, the Queue, agents and sessions.
+/// One project: what waits on whoever is here, their Orchestrator conversation, the Queue, agents and sessions.
 /// Names follow the desktop app (apps/factory-ui); buttons and titles use iOS capitalization.
 struct ProjectView: View {
     @Environment(AppModel.self) private var app
@@ -21,7 +21,6 @@ struct ProjectView: View {
                 if beside, case .chat(let session) = app.path.last { withAnimation { proxy.scrollTo(session) } }
             }
         }
-        // Not on the list: a resized window swaps that for the other kind.
         .task { await model.watch() }
         .task { await model.findMessageBoard() }
     }
@@ -30,19 +29,22 @@ struct ProjectView: View {
     /// column's stack, and the chat a link just opened would be gone. RouteRow marks the open row instead.
     @ViewBuilder private var list: some View {
         @Bindable var app = app
-        Group {
-            if beside { List { rows } } else { List(selection: $app.route) { rows } }
+        // One list for both widths, so it stays scrolled where it was when a phone opens or closes.
+        List(selection: beside ? .constant(nil) : $app.route) {
+            rows
         }
         .navigationTitle(summary?.name ?? "Project")
         .refreshable { await model.refresh() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("New Session", systemImage: "square.and.pencil") {
-                        Task {
-                            if let id = await model.newSession() {
-                                await model.refreshDirectory()
-                                app.route = .chat(id)
+                    if !model.member {
+                        Button("New Session", systemImage: "square.and.pencil") {
+                            Task {
+                                if let id = await model.newSession() {
+                                    await model.refreshDirectory()
+                                    app.route = .chat(id)
+                                }
                             }
                         }
                     }
@@ -65,7 +67,8 @@ struct ProjectView: View {
         }
 
         let approvals = model.pendingApprovals.count
-        let questions = model.directory?.workers.filter { $0.activity?.state == "waiting_answer" } ?? []
+        // The list doesn't say whose answer an agent waits for, so a teammate isn't told that it is theirs.
+        let questions = model.member ? [] : model.directory?.workers.filter { $0.activity?.state == "waiting_answer" } ?? []
         if approvals > 0 || !questions.isEmpty {
             Section("Waiting on You") {
                 if approvals > 0 {
@@ -102,7 +105,7 @@ struct ProjectView: View {
 
         Section("Work") {
             RouteRow(beside: beside, to: .board) {
-                // How many tasks need the owner, as in the desktop sidebar. No number when there are none.
+                // How many tasks need whoever is here, as in the desktop sidebar. No number when there are none.
                 let needs = model.needsYou.count
                 Label("Queue", systemImage: "rectangle.split.3x1")
                     .badge(needs)
@@ -113,9 +116,11 @@ struct ProjectView: View {
                 RouteRow(beside: beside, to: .messageBoard) { Label("Message board", systemImage: "newspaper") }
                     .accessibilityIdentifier("messageBoardRow")
             }
-            RouteRow(beside: beside, to: .approvals) {
-                Label("Approvals", systemImage: "checkmark.shield")
-                    .badge(approvals)
+            if !model.member {
+                RouteRow(beside: beside, to: .approvals) {
+                    Label("Approvals", systemImage: "checkmark.shield")
+                        .badge(approvals)
+                }
             }
         }
 
@@ -124,6 +129,10 @@ struct ProjectView: View {
                 Label("Accounts", systemImage: "person.crop.circle")
             }
             .accessibilityIdentifier("accountsRow")
+            RouteRow(beside: beside, to: .teammates) {
+                Label("Teammates", systemImage: "person.2")
+            }
+            .accessibilityIdentifier("teammatesRow")
         }
 
         let agents = model.directory?.agents ?? []

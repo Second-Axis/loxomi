@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { principal } from "../settings";
 import { Failure } from "../projects";
 import { GoogleError, startSignin, type Signin } from "./google";
-import { decodeInvite, type Invite } from "./invite";
+import { bareCode, decodeInvite, type Invite } from "./invite";
 import { dropLive, greet, pageConfig, relayRequest, signedIn, teamKeys, tooOld, type PageConfig } from "./relay";
 import { canJoin, forget, markReturned, record, save, teamId, type TeamRecord } from "./store";
 import type { Joined, JoinStep } from "./types";
@@ -126,8 +126,9 @@ export async function join(b: Record<string, unknown>): Promise<JoinStep | { ok:
   switch (b.op) {
     case "join-start": {
       const text = typeof b.code === "string" ? b.code : "", invite = decodeInvite(text);
-      if (!invite) throw problem("bad_code", /^\s*sau_/.test(text)
-        ? "This is only a part of the code. Ask the owner to update LM, make a new code and send all of it."
+      if (!invite) throw problem("bad_code", bareCode(text)
+        ? "This code doesn't work in LM on your Mac. Ask the owner to turn on Remote access in LM's Settings, then to choose New sign-in code for you, and to send you the new message. " +
+          "If Remote access is on already, their LM says what else is missing, or it needs an update."
         : "This isn't a whole code. Copy all of it from the owner's message. It starts with lm1_.");
       return begin(invite);
     }

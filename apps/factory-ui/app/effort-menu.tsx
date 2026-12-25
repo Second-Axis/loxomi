@@ -150,7 +150,9 @@ export function EffortMenu({ disabled, act }: { disabled: boolean; act: Act }) {
     if (outcome.reply) setReply(outcome.reply);
     setSave(outcome.save);
   };
-  return <DropdownMenu onOpenChange={open => { if (open && save.state !== "saving") setSave({ state: "idle" }); }}>
+  // Non-modal like the Picker beside it: the menu stays open after a pick, and one click into the message box closes it and
+  // puts the cursor there. A modal menu took that click and gave the keys to this button, where they picked again (task 1445).
+  return <DropdownMenu modal={false} onOpenChange={open => { if (open && save.state !== "saving") setSave({ state: "idle" }); }}>
     <DropdownMenuTrigger asChild disabled={disabled}>
       <button type="button" className="picker effort" aria-label={model.trigger} title={model.reason}>
         <Icon name="effort"/><span>Effort</span><Icon name="choose" className="chevron"/>

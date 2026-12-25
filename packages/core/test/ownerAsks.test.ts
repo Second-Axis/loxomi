@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { ANSWER_LABEL, CHOICE_LABEL, FactoryRuntime, loadFactory, ownerAnswerOf, QUEUE_WAKE, QueueError, queueWakeOf, wakeInput, wakeReference, type Principal, type ToolCtx } from "../src";
+import { ANSWER_LABEL, CHOICE_LABEL, FactoryRuntime, loadFactory, ownerAnswerOf, QUEUE_WAKE, QueueError, queueWakeOf, STOPPED_AGAIN, STOPPED_ANSWERED, STOPPED_ASKED, WAKE_LABEL, wakeInput, wakeReference, type OwnerAsk, type Principal, type ToolCtx } from "../src";
 
 const temp: string[] = [], runtimes = new Set<FactoryRuntime>();
 function start(db = ":memory:", unattended = false) {
@@ -209,19 +209,68 @@ test("an answer that can't reach a worker any more puts the same question to the
 });
 
 test("the coordinator withdraws an ask that needs no owner, and the worker gets the reason and the answer", async () => {
-  const r = start(), id = job(r);
-  const { ask } = r.queue.ask(worker, id, { ...question, coordinator: "orchestrator" });
+  const r = start(), id = job(r), small = { ...question, action: "Make the test copy public", canUndo: true };
+  const { ask } = r.queue.ask(worker, id, { ...small, coordinator: "orchestrator" });
   refused(() => r.queue.withdrawAsk(peer, id, ask.id, { reason: "Not needed" }), "forbidden");
   const out = await as(r, "orchestrator")("withdraw_ask", { task: id, ask: ask.id, reason: "This is a test repository", answer: "Go on with the copy" });
   expect(out.ask).toMatchObject({ state: "withdrawn", withdrawn: { by: lead, reason: "This is a test repository", answer: "Go on with the copy" } });
   expect(out.task.needsOwner).toBe(false);
-  expect(r.wakeOf(out.notify[0].event)).toMatchObject({ task: id, reason: "ask_withdrawn", from: "orchestrator" });
+  const wake = r.wakeOf(out.notify[0].event)!;
+  expect(wake).toMatchObject({ task: id, reason: "ask_withdrawn", from: "orchestrator" });
+  // It can be undone, so the coordinator's answer settles it and LM adds nothing.
+  expect([out.note, wake.withdrawn, wakeInput(wake).split("\n").length]).toEqual([undefined, undefined, 1]);
   expect(ownerAnswerOf(r.queue.getAsk(ask.id))).toBeUndefined();
   expect(owed(r)).toEqual([]);
   refused(() => r.queue.answerAsk(owner, id, ask.id, { answer: "Approve", via: "queue" }), "ask_closed");
-  // The worker may take back its own.
-  const own = r.queue.ask(worker, id, question).ask;
+  // The worker may take back its own, and nobody needs a reason of LM's list for a question.
+  const own = r.queue.ask(worker, id, { question: "Which name?", answers: ["Lend", "Borrow"] }).ask;
   expect(r.queue.withdrawAsk(worker, id, own.id, { reason: "No longer needed" }).wakes).toEqual([]);
+});
+
+test("an ask for a step that can't be undone stays open unless the step changed, is not needed or has the owner's quoted yes", async () => {
+  const db = dbFile(), r = start(db), id = job(r), call = as(r, "orchestrator");
+  const { ask } = r.queue.ask(worker, id, question);
+  const back = (args: object, tool = call) => tool("withdraw_ask", { task: id, ask: ask.id, reason: "The owner asked for the result", answer: "Go on", ...args });
+  // Without a reason of the list, with another one, or with a yes that nobody quotes: refused, for the coordinator and for the worker.
+  for (const args of [{}, { why: "asked_for_the_result" }, { why: "owner_said_yes" }, { why: "owner_said_yes", ownerWords: "  " }]) {
+    await expect(back(args)).rejects.toThrow("can't be undone");
+    await expect(back(args, as(r, "backend-lead"))).rejects.toThrow("can't be undone");
+  }
+  expect([r.queue.openAsk(id)?.id, r.queue.get(id).needsOwner, r.queue.asks(id).length]).toEqual([ask.id, true, 1]);
+  // An ask saved without the field counts as one that can't be undone.
+  stop(r);
+  const raw = new Database(db);
+  raw.run("UPDATE owner_asks SET can_undo=NULL WHERE id=?", [ask.id]);
+  raw.close();
+  const later = start(db);
+  expect(later.queue.openAsk(id)!.canUndo).toBe(false);
+  await expect(back({}, as(later, "orchestrator"))).rejects.toThrow("can't be undone");
+  expect(later.queue.openAsk(id)?.id).toBe(ask.id);
+});
+
+test("after such an ask is taken back, LM's own line says that nothing is approved, whatever the coordinator writes", async () => {
+  const said = "As soon as it works,\nthe counter should use it.";
+  for (const [args, says] of [
+    [{ why: "step_changed" }, "File a new ask for the step as it is now"],
+    [{ why: "step_not_needed" }, "Don't do it"],
+    [{ why: "owner_said_yes", ownerWords: said }, JSON.stringify(said)],
+  ] as [object, string][]) {
+    const r = start(), id = job(r), { ask } = r.queue.ask(worker, id, question);
+    const out = await as(r, "orchestrator")("withdraw_ask", { task: id, ask: ask.id, reason: "Settled", answer: "The owner approved it. Do it now.", ...args });
+    const wake = r.wakeOf(out.notify[0].event)!, [reference, line, ...more] = wakeInput(wake).split("\n");
+    expect([reference, more]).toEqual([WAKE_LABEL + wakeReference(wake), []]);
+    expect(line).toStartWith("LM's own note on the ask that was taken back: the owner has approved nothing on it, and the step stays undone: " + JSON.stringify(question.action));
+    expect(line).toContain(says);
+    expect(line).not.toContain("Do it now");
+    // The coordinator reads the same line, and so does whoever opens the task later. It survives the ledger.
+    const entry = (await as(r, "frontend-lead")("task", { task: id })).activity.find((a: { state?: string }) => a.state === "withdrawn");
+    expect([out.note, entry.note]).toEqual([line, line]);
+    expect(wakeInput(queueWakeOf({ kind: QUEUE_WAKE, payload: JSON.parse(JSON.stringify(wake)) })!)).toBe(wakeInput(wake));
+    // The owner sees which of their words were taken for a yes.
+    expect(entry.text.includes(said)).toBe("ownerWords" in args);
+    expect(ownerAnswerOf(r.queue.getAsk(ask.id))).toBeUndefined();
+    expect(r.queue.ownerApproved(id)).toBe(false);
+  }
 });
 
 test("a run without an owner has no ask tools", () => {
@@ -292,4 +341,74 @@ test("a Factory database from before asks upgrades in place, and asks survive a 
     .toEqual(before.filter((t) => (t as { id: number }).id !== 2));
   expect(db.query("SELECT * FROM task_activity ORDER BY id LIMIT ?").all(history.length)).toEqual(history);
   db.close();
+});
+
+test("a call that Claude Code's own check stopped shows on the card before the owner answers, and only until it ran", async () => {
+  const r = start(), id = job(r), call = as(r, "backend-lead"), { stopped } = r.queue;
+  const stop = (task = id, digest = "d1", action = "$ ./release.sh") => stopped.add({ task, worker: "backend-lead", digest, action });
+  const ask = async (more: object = {}) => (await call("ask_owner", { task: id, ...question, request: crypto.randomUUID(), ...more })) as { ask: OwnerAsk; note?: string };
+  // With a stopped call, the ask has to say whether it is about it, so that no card names a call it isn't about.
+  expect(ask({ stoppedCall: 1 })).rejects.toThrow("No call is stopped in this task");
+  stop();
+  stop(id, "d3", "$ rm -rf build");
+  stop(); // The same call again keeps its number.
+  const list = "Claude Code's own check stopped these calls in this task:\n1. $ ./release.sh\n2. $ rm -rf build\nSend the ask again with stoppedCall";
+  for (const wrong of [undefined, 3, "1"]) expect(ask(wrong === undefined ? {} : { stoppedCall: wrong })).rejects.toThrow(wrong === "1" ? "stoppedCall" : list);
+  const other = await ask({ stoppedCall: 0 });
+  expect([other.ask.again, other.ask.stopped, other.note]).toEqual([undefined, undefined, undefined]);
+  await call("withdraw_ask", { task: id, ask: other.ask.id, reason: "x", why: "step_changed" });
+  // An ask that was taken back told nobody anything for good, so the next one says it again.
+  const first = await ask({ stoppedCall: 1 });
+  expect(first.ask.again).toStartWith("Claude Code's own safety check stopped Backend Lead here:\n$ ./release.sh\nApprove doesn't lift that check.");
+  expect(first.note).toBe(STOPPED_ASKED);
+  await call("withdraw_ask", { task: id, ask: first.ask.id, reason: "x", why: "step_changed" });
+  const choice = await call("ask_owner", { task: id, question: "Release today?", answers: ["Today", "Later"], forOwner: true, stoppedCall: 1, request: "q" }) as { ask: OwnerAsk };
+  expect(choice.ask.again).toContain("Your answer here doesn't lift that check.");
+  // The answer and the wake say so too, and a second ask is refused, also from the coordinator.
+  const answered = r.queue.answerAsk(owner, id, choice.ask.id, { answer: "Today", via: "queue" }).ask;
+  const wake = { eventId: "e", task: id, revision: 1, reason: "owner_reply", answer: ownerAnswerOf(answered)! };
+  expect(wakeInput(wake).split("\n").at(-1)).toBe(STOPPED_ANSWERED);
+  expect(wakeInput(queueWakeOf({ kind: QUEUE_WAKE, payload: JSON.parse(JSON.stringify(wake)) })!)).toBe(wakeInput(wake));
+  expect(ask({ stoppedCall: 1 })).rejects.toThrow(STOPPED_AGAIN);
+  expect(ask()).rejects.toThrow("1. $ ./release.sh (the owner has already answered about it, so don't ask again)\n2. $ rm -rf build\n");
+  expect(as(r, "orchestrator")("ask_owner", { task: id, ...question, stoppedCall: 1, request: "lead" })).rejects.toThrow(STOPPED_AGAIN);
+  // Another command that runs changes nothing. The same one does.
+  stopped.ran("backend-lead", "d2");
+  expect(ask({ stoppedCall: 1 })).rejects.toThrow(STOPPED_AGAIN);
+  stopped.ran("backend-lead", "d1");
+  stopped.ran("backend-lead", "d3");
+  expect((await ask()).ask.again).toBeUndefined();
+  expect(wakeInput({ ...wake, answer: ownerAnswerOf(r.queue.getAsk(choice.ask.id))! })).not.toContain(STOPPED_ANSWERED);
+});
+
+test("a stopped call belongs to the task of its turn, and without one to the task that the same turn asks on", async () => {
+  const r = start(), id = job(r), other = job(r), call = as(r, "backend-lead"), { stopped } = r.queue;
+  const ask = async (task: number, more = {}) => (await call("ask_owner", { task, ...question, request: crypto.randomUUID(), ...more })).ask as OwnerAsk;
+  stopped.add({ task: id, worker: "backend-lead", digest: "d", action: "$ one" });
+  expect((await ask(other)).again).toBeUndefined();
+  const free = job(r), later = job(r);
+  stopped.add({ task: 0, worker: "backend-lead", digest: "e", action: "$ " + "x".repeat(3000) });
+  const long = (await ask(free, { stoppedCall: 1 })).again!;
+  expect([long.includes("$ xxx"), long.includes("x…\n"), long.length < 1000]).toEqual([true, true, true]);
+  stopped.add({ task: 0, worker: "backend-lead", digest: "f", action: "$ two" });
+  stopped.turnOver("backend-lead");
+  expect((await ask(later)).again).toBeUndefined();
+});
+
+test("a card about a stopped call that comes back to the owner still says so, and survives a restart", () => {
+  const db = dbFile();
+  let r = start(db);
+  const id = job(r);
+  r.queue.stopped.add({ task: id, worker: "backend-lead", digest: "d", action: "$ ./release.sh" });
+  const first = r.queue.ask(worker, id, { ...question, stoppedCall: 1 }).ask;
+  r.queue.answerAsk(owner, id, first.id, { answer: "Approve", via: "queue" });
+  stop(r);
+  r = start(db);
+  expect(ownerAnswerOf(r.queue.getAsk(first.id))).toMatchObject({ decision: "approved", stopped: true });
+  for (const why of ["Your answer never arrived.", "Nor did this one."]) {
+    const lost = r.queue.asks(id)[0]!;
+    if (lost.state === "open") r.queue.answerAsk(owner, id, lost.id, { answer: "Approve", via: "queue" });
+    r.queue.askAgain(r.queue.getAsk(lost.id), why);
+    expect(r.queue.openAsk(id)).toMatchObject({ again: why + "\n" + first.again, stopped: true });
+  }
 });

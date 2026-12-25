@@ -12,6 +12,7 @@ import { Roles } from "../../src/roles";
 import { ownerOnlyTools } from "../../src/teamChat";
 import { factoryRoutes, queueRole, taskQueueApi } from "../../src/taskQueueApi";
 import { TeamStore, teamSettingsApi } from "../../src/teamCredentials";
+import { opensWakes } from "../opensWakes";
 
 export const OWNER: Principal = { kind: "user", id: "olivia" };
 export type Call = (tool: string, input?: object) => Promise<any>;
@@ -70,10 +71,10 @@ export async function bringHost(script: Script, from?: { home: string; secrets: 
         return { outcome: "end" };
       } };
       const engine = new AutoEngine({ owner: OWNER.id, cwd, scope: name, ...(own ? { accepts: own.accepts } : {}), members: capacity.members,
-        route: live ? { preferred: live.account.provider, only: live.account.provider } : { preferred: "codex" }, adapters: { claude: live?.adapter ?? adapter, codex: live?.adapter ?? adapter },
+        route: live ? { preferred: live.account.provider, only: live.account.provider } : { preferred: "codex" }, adapters: { claude: live?.adapter ?? opensWakes(adapter), codex: live?.adapter ?? opensWakes(adapter) },
         pool: capacity.pool(live ? { ...ownerPool, async accounts() { return [live.account]; } } : ownerPool) });
       return new AgentLoop({ ledger: l, sessionId, broker, agent: { kind: "agent", id: name }, provider: engine,
-        ...(own ? { roleInstructions: own.instructions, turnPolicy: own.turnPolicy, factoryAgent: true, othersWork: own.othersWork, ownerOnlyTools: ownerOnlyTools() } : {}), tools: [...(own?.tools ?? []), ...(live?.tools ?? [])],
+        ...(own ? { roleInstructions: own.instructions, turnPolicy: own.turnPolicy, turnFacts: own.turnFacts, factoryAgent: true, othersWork: own.othersWork, ownerOnlyTools: ownerOnlyTools() } : {}), tools: [...(own?.tools ?? []), ...(live?.tools ?? [])],
         ...localPermissions(OWNER.id, cwd, loadDeveloperPolicy(cwd, OWNER.id, home), l, sessionId, undefined, own), onApprovalNeeded: awaitApproval } as ConstructorParameters<typeof AgentLoop>[0]);
     },
   });

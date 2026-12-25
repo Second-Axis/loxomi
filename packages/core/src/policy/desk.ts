@@ -32,9 +32,12 @@ export const INTERRUPTED = { kind: "system", id: "interrupted" } as const satisf
 
 /** What a worker reads when its call goes on without the owner's answer. */
 export const waitingForOwner = (tool: string) =>
-  "waiting for the owner's approval: " + tool + " has not run. This is not a denial. The owner sees the exact action on this task's card. " +
-  "Go on with other work that does not need it. If there is none, set the task to blocked with that reason and end your turn. " +
-  "Do not repeat the call now and do not get around it. Loxomi wakes you with the answer. After a yes, make exactly the same call again and it runs once.";
-/** What it reads when the request is closed because nobody answered in time. */
+  "waiting for the owner's approval: " + tool + " has not run. This is not a denial. The owner sees the exact action in the Queue. " +
+  "Go on with other work that does not need it. If there is none, set your task, if this turn has one, to blocked with that reason and end your turn. " +
+  "Do not repeat the call now and do not get around it. Loxomi wakes you with the answer. After a yes, make exactly the same call again, in the same folder, and it runs once.";
+/** What it reads when the owner said yes, but the folder it was for is another one by now. */
+export const folderReplaced = (tool: string) =>
+  "error: the owner approved " + tool + ", but its folder was replaced while the call waited, so nothing ran. This is not a denial. If you still need it, look at the folder and make the call again: the owner is asked anew.";
+/** What it reads when the request is closed without an answer, the owner's or that of the teammate whose tool it is. */
 export const nobodyAnswered = (tool: string) =>
-  "error: the owner did not answer in time, so the request for " + tool + " is closed and nothing ran. This is not a denial. Ask again only if you still need it.";
+  "error: nobody answered, so the request for " + tool + " is closed and nothing ran. This is not a denial. Ask again only if you still need it.";

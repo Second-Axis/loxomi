@@ -91,10 +91,10 @@ try {
   await box.fill("Read README.md and tell me what this project is.");
   await box.press("Enter");
   await win.waitForSelector("text=Read README.md and tell me what this project is.");
-  // No model account exists in the test HOME, so the host answers the turn with its own failure notice.
-  await win.waitForSelector("text=/Turn failed|No matching subscription/", { timeout: 60_000 });
+  // No model account exists in the test HOME, so the host says that the message waits for one (task 1494).
+  await win.getByText(/No Claude or Codex account is connected yet/).first().waitFor({ timeout: 60_000 });
   await shot(win, shots, "02-conversation");
-  pass("conversation: a message goes to the isolated host and its answer (no model account: 'Turn failed') comes back live");
+  pass("conversation: a message goes to the isolated host and its answer (no model account is connected yet) comes back live");
 
   // ---------------------------------------------------------------- board
   await win.getByRole("button", { name: "Queue" }).click();
@@ -180,11 +180,11 @@ try {
   assert.ok(!s.projects.some(p => p.error), "no start error: " + JSON.stringify(s.projects.map(p => p.error)));
   pass("relaunch: Home shows both hosts running; opening demo attaches to its running host and its data is there");
 
-  // ---------------------------------------------------------------- Stop Host from Home
-  await homeWin.locator('[data-project]').filter({ hasText: "notes" }).getByRole("button", { name: "Stop Host" }).click({ force: true });
+  // ---------------------------------------------------------------- Stop Agents in Home
+  await homeWin.locator('[data-project]').filter({ hasText: "notes" }).getByRole("button", { name: "Stop Agents" }).click({ force: true });
   await until("notes host to stop", () => lm(notes, "status").code !== 0, 30_000);
   await until("Home to show it", async () => (await snapshot(app)).projects.find(p => p.name === "notes")?.host?.state === "stopped", 30_000);
-  pass("Stop Host in Home stops that project's host and the list shows it stopped");
+  pass("Stop Agents in Home stops that project's host and the list shows it stopped");
   await app.close();
 } finally {
   await app.close().catch(() => {});

@@ -1,0 +1,26 @@
+import { addDays, today } from "./dates";
+import { isLate } from "./loans";
+import type { Data } from "./store";
+
+/** The report that the board of the association gets each Friday, about the last seven days. */
+export function report(data: Data) {
+  const from = addDays(today(), -6);
+  const during = (day: string | undefined) => !!day && day >= from && day <= today();
+  const back = data.loans.filter((loan) => during(loan.returned));
+  return {
+    from, to: today(),
+    borrowed: data.loans.filter((loan) => during(loan.start)).length,
+    returned: back.length,
+    returnedLate: back.filter((loan) => isLate(loan)).length,
+  };
+}
+
+export function reportText(data: Data) {
+  const r = report(data);
+  return [
+    `Lend, ${r.from} to ${r.to}`,
+    `Borrowed: ${r.borrowed}`,
+    `Returned: ${r.returned}`,
+    `Returned late: ${r.returnedLate}`,
+  ].join("\n");
+}

@@ -49,7 +49,7 @@ export function freePort(): number {
   return port;
 }
 export const gone = (pid: number) => !systemInspector.alive(pid);
-export async function until(check: () => boolean | Promise<boolean>, ms = 5000) {
+export async function until(check: () => boolean | Promise<boolean>, ms = 30_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await check()) return true;

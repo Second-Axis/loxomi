@@ -231,10 +231,11 @@ final class HostClient: LMClient {
         try await call(Self.tasksPath(factory) + "/\(id)/messages", body: ["text": .string(text), "requestKey": .string(requestKey)])
     }
 
-    func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, urgency: Urgency, requestKey: String) async throws -> TaskSummary? {
+    func createTask(_ p: ProjectRef, factory: String, title: String?, request: String, assignee: String?, urgency: Urgency, requestKey: String) async throws -> TaskSummary? {
         try check(p)
         var body: [String: JSONValue] = ["request": .string(request), "requestKey": .string(requestKey), "urgency": .string(urgency.rawValue)]
         if let title, !title.isEmpty { body["title"] = .string(title) }
+        if let assignee { body["assignee"] = .string(assignee) }
         return TaskSummary(json: try await call(Self.tasksPath(factory), body: .object(body))["task"])
     }
 
@@ -282,6 +283,34 @@ final class HostClient: LMClient {
         } catch let e as LMError where e.code == "already_resolved" || e.code == "stale" {
             throw LMError(status: 409, code: e.code, message: e.code == "stale" ? "No longer waiting" : "Already decided")
         }
+    }
+
+    // MARK: Settings › Teammates. These routes give the bare code: a host without POST /factory is older than LM.app's own.
+
+    func setCapacity(_ p: ProjectRef, factory: String, _ capacity: Capacity, revision: Int?) async throws {
+        try check(p)
+        var body: [String: JSONValue] = ["capacity": .string(capacity.rawValue)]
+        if let revision { body["revision"] = .number(Double(revision)) }
+        try await call(Self.factoryPath(factory) + "/settings", method: "PATCH", body: .object(body))
+    }
+
+    private static func memberPath(_ factory: String, _ member: String) throws -> String {
+        guard let escaped = member.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "_.-"))) else {
+            throw LMError(status: 400, code: nil, message: "Invalid request.")
+        }
+        return try factoryPath(factory) + "/members/" + escaped
+    }
+
+    func setMember(_ p: ProjectRef, factory: String, member: String, role: TeamRole, newCode: Bool) async throws -> IssuedCode {
+        try check(p)
+        var body: [String: JSONValue] = ["role": .string(role.rawValue)]
+        if newCode { body["reissue"] = true }
+        return IssuedCode(json: try await call(Self.memberPath(factory, member), method: "PUT", body: .object(body)))
+    }
+
+    func removeMember(_ p: ProjectRef, factory: String, member: String) async throws {
+        try check(p)
+        try await call(Self.memberPath(factory, member), method: "DELETE")
     }
 
     // MARK: Settings › Accounts (the host's own routes, which wrap a sign-in in `signin`)

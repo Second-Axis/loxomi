@@ -669,6 +669,44 @@ test("a native Claude approval shows the full command and cwd, or the file and c
   }
 });
 
+test("an idle orchestrator is woken once about a worker's approval, and not about one that is already answered", async () => {
+  const root = empty(), notices: string[] = [];
+  let busy: (() => void) | undefined;
+  const h = host(root, async t => {
+    const message = String(JSON.parse(t.prompt.split("\n").at(-1)!)[2] ?? "");
+    if (t.instructions.includes(spec.instructions)) return void await t.call({ id: crypto.randomUUID(), tool: "deploy", input: {} });
+    if (message.startsWith("Worker approval waiting")) notices.push(message);
+    if (message === "hold") await new Promise<void>(resolve => { busy = resolve; });
+  }, "claude", [deploy]);
+  try {
+    const worker = h.create();
+    const live = () => h.server.liveApprovals(owner).filter(a => a.sessionId === worker.session);
+    // The owner writes to the worker directly, so the orchestrator has no turn that the notice could join.
+    h.send(spec.name, "task");
+    await until(() => live().length === 1);
+    const { id } = live()[0]!;
+    await until(() => notices.length === 1);
+    expect(notices[0]).toContain(id);
+    h.server.resolveApproval(id, owner, "approved");
+    await h.idle();
+    expect(notices).toHaveLength(1);
+    // Answered before the notice had its turn.
+    h.send("orchestrator", "hold");
+    await until(() => !!busy);
+    h.send(spec.name, "task");
+    await until(() => live().length === 1);
+    await Bun.sleep(20);
+    h.server.resolveApproval(live()[0]!.id, owner, "denied");
+    busy!();
+    await h.idle();
+    expect(notices).toHaveLength(1);
+  } finally {
+    busy?.();
+    await h.idle();
+    h.close();
+  }
+});
+
 test("owner races, cancellation and restart reconcile the relayed prompt without stale asks", async () => {
   const root = empty();
   let h: ReturnType<typeof host> | undefined;
@@ -976,6 +1014,46 @@ test.if(process.platform === "darwin")("agents uninstall removes the login servi
   } finally { other.stop(true); }
   writeFileSync(location(root, root), "{");
   expect(await uninstall()).toEqual(unknown(location(root, root)));
+}, 60_000);
+
+// The command itself, with a temporary home, against a host that holds the workspace's lock like a real one and may answer late.
+test("agents start and install know a running host that is slow to answer, and never say that its options were applied", async () => {
+  const home = realpathSync(empty()), root = join(home, ".loxomi");
+  for (const dir of [root, join(root, "servers")]) mkdirSync(dir, { mode: 0o700 });
+  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = String(free.port);
+  free.stop(true);
+  /** One command in a project of its own. first and later: how long that project's host takes to answer. */
+  const agents = async (first: number, later: number, ...args: string[]) => {
+    const cwd = realpathSync(mkdtempSync(join(home, "project-"))), started = join(cwd, "hosts.log"), saved = service(cwd, [], home);
+    // Notes every host that the command brings up. None may come up beside the running one.
+    writeFileSync(join(cwd, "preload.ts"), `if (process.argv.includes("serve")) require("node:fs").appendFileSync(${JSON.stringify(started)}, "started");`);
+    writeFileSync(join(cwd, "bunfig.toml"), `preload = [${JSON.stringify(join(cwd, "preload.ts"))}]\n`);
+    if (args[0] === "install") {
+      // In the way of a wrong install, which would otherwise load a real login service.
+      mkdirSync(dirname(saved.path), { recursive: true });
+      writeFileSync(saved.path, "");
+    }
+    let asked = 0;
+    const held = new AgentStore(root, cwd, true);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: async () => { await Bun.sleep(asked++ ? later : first); return Response.json([]); } });
+    try {
+      writeFileSync(location(cwd, root), JSON.stringify({ base: "http://127.0.0.1:" + server.port, token: "x", sessions: {} }));
+      const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../src/main.ts"), "agents", ...args], {
+        cwd, env: { HOME: home, PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, text: out + err, hosts: existsSync(started) };
+    } finally { server.stop(true); held.close(); }
+  };
+  const says = (code: number, text: string) => ({ code, text: expect.stringContaining(text), hosts: false });
+  const slow = 3500, never = 60_000;
+  await Promise.all([0, slow].flatMap((first) => [
+    async () => expect(await agents(first, 0, "start", "--default-access", "review", "--port", port)).toEqual(says(1, "Agent host already running. The access default was not changed.")),
+    async () => expect(await agents(first, 0, "start", "--local-only", "--port", port)).toEqual(says(1, "Agent host already running. Restart with --local-only")),
+    // Nothing to apply: it only has to be up.
+    async () => expect(await agents(first, 0, "start", "--port", port)).toEqual(says(0, "Agent host already running.")),
+    ...(process.platform === "darwin" ? [async () => expect(await agents(first, 0, "install")).toEqual(says(1, "Stop the running foreground or background host first."))] : []),
+  ]).concat(async () => expect(await agents(never, never, "start", "--port", port)).toEqual(says(1, "An agent host runs in this workspace but does not answer."))).map((run) => run()));
 }, 60_000);
 
 test("agents stop interrupts the whole busy workspace, detaches clients and is idempotent, and the next host goes on with each turn once", async () => {

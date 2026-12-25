@@ -5,7 +5,8 @@
 // - Nothing happens without connector.json {enabled: true}. The file holds no
 //   secret; the connector reads the existing 0600 connector.secret itself.
 // - One connector per machine: an O_EXCL lock file names the LM that runs it.
-//   A live holder means this LM doesn't start one; a dead holder's lock is retaken.
+//   A live holder means this LM doesn't start one; a dead holder's lock is retaken, also
+//   if another program has its process number now. Only one LM at a time looks and takes.
 // - The child gets a minimal environment (HOME, PATH, USER, TMPDIR, LANG). It reads
 //   connector.json itself from the directory named in its argv. Provider keys and
 //   the rest of LM's environment never reach it.
@@ -25,10 +26,13 @@
 //   the same backoff. The connector reconnects to it by itself.
 // - Each state change is written to connector-status.json (no secrets or identities)
 //   for the local Settings op; LM never reads connector.secret's contents, only stats it.
-import { closeSync, constants, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+// - Every LM on this machine shares that file. While one of them runs the connector, the
+//   others leave the file alone, so all projects show the state of the one that does.
+import { closeSync, constants, openSync, readFileSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { CHILD_ENV_KEEP, readConnectorConfig, readConnectorStatus, secretProblem, writeConnectorStatus, type ConnectorConfig, type ConnectorState } from "../../remote/src/connectorConfig";
+import { CHILD_ENV_KEEP, connectorStatusPath, readConnectorConfig, secretProblem, writeConnectorStatus, type ConnectorConfig, type ConnectorState } from "../../remote/src/connectorConfig";
 import { remoteDir } from "../../remote/src/host";
+import { processes } from "./protocol";
 
 export const EXIT_REPLACED = 3;
 export const EXIT_REPLACED_OLD_RELAY = 4;
@@ -37,6 +41,8 @@ const MAX_BACKOFF_MS = 60_000;
 const STABLE_MS = 60_000;
 /** No relay socket for this long (after launch or a close) → LM restarts the connector. */
 export const RECONNECT_GRACE_MS = 90_000;
+/** macOS: open() also locks the file or folder for this process, or fails with EAGAIN. The lock ends with the process. */
+const O_EXLOCK = process.platform === "darwin" ? 0x20 : 0;
 
 export type { ConnectorState };
 export interface ConnectorStatus { state: ConnectorState; detail: string; since: number; pid?: number }
@@ -61,6 +67,8 @@ export interface RemoteConnectorOpts {
   /** Lock owner id; defaults to this process. */
   pid?: number;
   alive?: (pid: number) => boolean;
+  /** When a process began, or null if that can't be read. */
+  born?: (pid: number) => number | null;
   baseEnv?: NodeJS.ProcessEnv;
   log?: (line: string) => void;
   insecureLoopback?: boolean;
@@ -97,6 +105,7 @@ export class RemoteConnector {
   private readonly now: () => number;
   private readonly pid: number;
   private readonly alive: (pid: number) => boolean;
+  private readonly born: (pid: number) => number | null;
   private readonly log: (line: string) => void;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (t: unknown) => void;
@@ -114,6 +123,10 @@ export class RemoteConnector {
   private startedAt = 0;
   private backoff = 1000;
   private locked = false;
+  /** When this process began. */
+  private began: number | null = null;
+  /** The text of a lock whose holder was found to be the process that wrote it. */
+  private confirmed = "";
   private stopping = false;
   /** Settings for which the connector was replaced by a current connector: not retried until they change. */
   private replacedFor = "";
@@ -128,6 +141,8 @@ export class RemoteConnector {
     this.now = o.now ?? Date.now;
     this.pid = o.pid ?? process.pid;
     this.alive = o.alive ?? ((pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } });
+    // On Linux, the start time that ps gives moves when the clock is set. There the process number alone counts.
+    this.born = o.born ?? ((pid) => process.platform === "darwin" ? processes(pid).get(pid)?.born || null : null);
     this.log = o.log ?? ((line) => console.log(line));
     this.setTimer = o.setTimer ?? ((fn, ms) => { const t = setTimeout(fn, ms); (t as { unref?: () => void }).unref?.(); return t; });
     this.clearTimer = o.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
@@ -188,6 +203,8 @@ export class RemoteConnector {
       this.replacedFor = "";
       return;
     }
+    // An LM of an older version writes its own state over this one, for example during an update.
+    if (this.locked && this.writer() !== this.pid) this.record();
     const key = JSON.stringify(config);
     if ((this.child || this.relay || this.relayRetry !== undefined) && this.childKey !== key) {
       // Settings changed: restart with the new ones.
@@ -202,7 +219,7 @@ export class RemoteConnector {
 
   private launch(config: ConnectorConfig, key: string) {
     const problem = secretProblem(this.dir);
-    if (problem) { this.set("error", problem); return; }
+    if (problem && !this.otherHolder()) { this.set("error", problem); return; }
     if (!this.takeLock()) return;
     if (config.local && !this.relayUp) {
       // The relay first; its "relay.start" line brings poll() back here for the connector.
@@ -372,41 +389,64 @@ export class RemoteConnector {
   }
 
   private record() {
-    if (this.o.statusFile === false) return;
+    const { state, detail, since } = this.current;
+    // Another LM runs the connector, or is about to: the file is that one's.
+    if (this.o.statusFile === false || state === "locked" || !this.locked && this.otherHolder()) return;
     try {
-      const { state, detail, since } = this.current;
-      // Another LM runs the connector: its address still stands.
-      const mcpUrl = state === "locked" ? readConnectorStatus(this.dir, { alive: this.alive }).mcpUrl : state === "off" ? undefined : this.mcpUrl;
+      const mcpUrl = state === "off" ? undefined : this.mcpUrl;
       writeConnectorStatus({ version: 1, state, detail, since: new Date(since).toISOString(), host: this.pid, ...(mcpUrl ? { mcpUrl } : {}) }, this.dir);
     } catch (e) {
       this.log("Remote access · can't write connector-status.json: " + (e as Error).message);
     }
   }
 
+  /** The LM that wrote connector-status.json last, or 0. */
+  private writer(): number {
+    try { return Number((JSON.parse(readFileSync(connectorStatusPath(this.dir), "utf8")) as { host?: unknown }).host) || 0; } catch { return 0; }
+  }
+
   private lockPath() { return join(this.dir, "connector.lock"); }
+
+  /** Another running LM that holds the lock, or 0. After a restart of the Mac, its number can belong to another program:
+   *  that one began at another time than the lock says. If its start can't be read, it counts as the holder. */
+  private otherHolder(): number {
+    try {
+      const text = readFileSync(this.lockPath(), "utf8"), { pid, at, born } = JSON.parse(text) as { pid?: number; at?: string; born?: number };
+      if (!pid || pid === this.pid || !this.alive(pid)) return 0;
+      if (text === this.confirmed) return pid;
+      const began = this.born(pid);
+      if (began === null) return pid;
+      // An older LM doesn't write its start. It began before it took the lock; 10 s are for a clock that was corrected.
+      if (born ? began !== born : began > Date.parse(at ?? "") + 10_000) return 0;
+      this.confirmed = text;
+      return pid;
+    } catch { return 0; }
+  }
 
   private takeLock(): boolean {
     if (this.locked) return true;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fd = openSync(this.lockPath(), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-        try { writeSync(fd, JSON.stringify({ pid: this.pid, at: new Date(this.now()).toISOString() })); } finally { closeSync(fd); }
-        this.locked = true;
-        return true;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") { this.set("error", "Can't take the connector lock: " + (e as Error).message); return false; }
-        let holder = 0;
-        try { holder = Number((JSON.parse(readFileSync(this.lockPath(), "utf8")) as { pid?: unknown }).pid) || 0; } catch { holder = 0; }
-        if (holder && holder !== this.pid && this.alive(holder)) {
-          this.set("locked", "Another Loxomi host on this machine is running the connector (pid " + holder + ").");
-          return false;
-        }
-        // A dead holder (or our own leftover): retake it.
-        try { unlinkSync(this.lockPath()); } catch { /* raced */ }
+    // Asked first: an older LM takes a lock that is still empty for a dead one.
+    this.began ??= this.born(this.pid);
+    let turn: number | undefined;
+    try {
+      turn = openSync(this.dir, constants.O_RDONLY | constants.O_NONBLOCK | O_EXLOCK);
+      const holder = this.otherHolder();
+      if (holder) {
+        this.set("locked", "Another Loxomi host on this machine is running the connector (pid " + holder + ").");
+        return false;
       }
-    }
-    this.set("locked", "The connector lock is busy.");
-    return false;
+      // None, a dead holder's or our own leftover.
+      rmSync(this.lockPath(), { force: true });
+      const fd = openSync(this.lockPath(), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { writeSync(fd, JSON.stringify({ pid: this.pid, at: new Date(this.now()).toISOString(), born: this.began ?? undefined })); } finally { closeSync(fd); }
+      this.locked = true;
+      return true;
+    } catch (e) {
+      // Another LM looks or takes it right now.
+      if (["EAGAIN", "EEXIST"].includes((e as NodeJS.ErrnoException).code!)) this.set("locked", "The connector lock is busy.");
+      else this.set("error", "Can't take the connector lock: " + (e as Error).message);
+      return false;
+    } finally { if (turn !== undefined) closeSync(turn); }
   }
 
   private releaseLock() {

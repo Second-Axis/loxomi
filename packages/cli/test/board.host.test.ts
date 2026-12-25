@@ -68,7 +68,7 @@ async function host(script: Script, o: { home?: string; template?: string; secre
         provider: { id: engine.id, authorize: (a: Principal) => engine.authorize(a), run: (r: Parameters<AutoEngine["run"]>[0]) => engine.run(r) },
         tools: [...role.tools, { spec: { name: "deploy", description: "Protected", inputSchema: { type: "object" } }, grounded: false, capability: () => null,
           run: async () => { confirmed.push(role.name); return "deployed"; } }],
-        roleInstructions: role.instructions, turnPolicy: role.turnPolicy, owner, onApprovalNeeded: awaitApproval, policy: { deploy: { "*": "ask" as const } },
+        roleInstructions: role.instructions, turnPolicy: role.turnPolicy, turnFacts: role.turnFacts, owner, onApprovalNeeded: awaitApproval, policy: { deploy: { "*": "ask" as const } },
         workspaces: new WorkspaceManager("lazy", async () => new LocalWorkspace(cwd)),
       });
     },
@@ -179,7 +179,8 @@ test("a mention wakes an idle agent for the person whose turn wrote it, and a tw
     if (name === "backend-lead" && t.prompt.includes("Ask the frontend"))
       return void await call("factory_board_write", { action: "post", title: "Tabs?", text: "@frontend-lead, tabs or spaces?" });
     const other = name === "backend-lead" ? "frontend-lead" : "backend-lead";
-    const wake = JSON.parse(/\{"queueWake":(\{[^}]*\})\}/.exec(t.prompt.split("\n").at(-1)!)![1]!);
+    const wake = JSON.parse(/\{"queueWake":(\{[^}]*\})\}/.exec(t.prompt.split("\n").at(-2)!)![1]!);
+    expect(t.prompt.split("\n").at(-1)).toStartWith("factory_board works in this turn, ");
     expect(wake).toEqual({ post: expect.any(Number), reason: "mention", from: other });
     expect(t.wake).toBe(true);
     const { post } = await call("factory_board", { post: wake.post });

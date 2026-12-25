@@ -1,6 +1,6 @@
 import { shellGuard } from "./shellGuard";
 import { AGENT_MARK } from "./underAgent";
-import { nativeAction } from "./approvalRelay";
+import { nativeAction, NO_FOLDER } from "./approvalRelay";
 import { shellCommandName } from "./shellCommandName";
 import { EffortUnsupported, isEffortChoice, type Account, type Adapter, type Attempt, type Limits, type Outcome, type UserPrincipal } from "@secondaxis/core";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -10,9 +10,9 @@ import { Accounts, childEnv } from "./accounts";
 import { memberCodex } from "./memberCodex";
 import { linkLogin } from "./sharing";
 import { codexHome } from "./subscriptions";
-import { doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, notTheirs, scrub, transport, type CredentialSource } from "./protocol";
+import { cutOff, doctrine, nativeDoctrine, isSubscriptionAccount, isTeamAccount, limited, notTheirs, scrub, transport, type CredentialSource } from "./protocol";
 
-type Window = { usedPercent: number; resetsAt?: number };
+type Window = { usedPercent: number; resetsAt?: number; windowDurationMins?: number | null };
 type Snapshot = {
   primary?: Window;
   secondary?: Window;
@@ -31,6 +31,8 @@ export function codexTurnStart(thread: string, turn: Pick<Attempt, "prompt" | "i
     ...(effort ? { effort } : {}),
   };
 }
+/** In front of instructions that changed in a thread that goes on. */
+export const NEW_INSTRUCTIONS = "These instructions from LM replace all earlier ones from LM in this conversation.\n\n";
 /** Shell and file access for one turn (turn/start `environments`). A thread
  *  keeps the environments it started with, and thread/resume cannot change
  *  them, so a coordinator thread that alternates between coordination-only
@@ -46,7 +48,9 @@ export function codexQuota(data: Snapshot): Limits {
       ? 100
       : Math.max(0, ...windows.map((w) => w.usedPercent));
   const reset = Math.max(0, ...windows.filter((w) => w.usedPercent >= used).map((w) => (w.resetsAt ?? 0) * 1000));
-  return { used, ...(reset ? { resetsAt: reset } : {}) };
+  // Only with every length: one window without would hide that it is the full one.
+  const plan = windows.every((w) => w.windowDurationMins) ? windows.map((w) => ({ used: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}), minutes: w.windowDurationMins! })) : [];
+  return { used, ...(reset ? { resetsAt: reset } : {}), ...(plan.length ? { plan } : {}) };
 }
 class UnsupportedModel extends Error {}
 /** The team's OpenAI key goes to Codex over its stdin, once it runs, and stays in its memory: every program on this Mac can
@@ -215,7 +219,10 @@ export class Codex implements Adapter {
     const command = isSubscriptionAccount(turn.account) || apart ? this.member(this.binary) : [this.binary];
     const io = transport([...command, "app-server", ...launch.args, ...guard, ...disabled], launch.env, turn, () => !!active);
     const rpc = (id: number, method: string, params: unknown) => io.send({ id, method, params });
-    let lastUsageTotal: number | undefined;
+    // Codex reports tokens after each request to the model: `last` is that request, `total` its thread so far. A helper that
+    // it starts is a thread of its own. A resumed thread first repeats its last report, under the turn that this belonged to.
+    const reported = new Set<string>(), turns = new Set<string>();
+    const meter = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, context: 0, window: 0 };
     let steerId = 100;
     let steering: { id: number; accept(): void } | undefined;
     let refused = false;
@@ -248,6 +255,8 @@ export class Codex implements Adapter {
         steering = undefined;
       }
     };
+    /** Starts the turn, once the thread has the current instructions. */
+    let begin: (() => void) | undefined;
     // Reasoning levels the selected model advertises (model/list).
     let efforts: string[] | undefined;
     const settings = {
@@ -281,7 +290,7 @@ export class Codex implements Adapter {
               },
             });
           } else if (/^item\/(commandExecution|fileChange)\/requestApproval$/.test(m.method)) {
-            const tool = "codex." + m.method.split("/")[1], cwd = typeof p.cwd === "string" ? p.cwd : turn.cwd;
+            const tool = "codex." + m.method.split("/")[1], named = typeof p.cwd === "string", cwd = named ? p.cwd : turn.cwd;
             // The request without its own ids and the model's words for it: the same step asks the same way again.
             const { threadId: _t, turnId: _u, itemId, approvalId: _a, startedAtMs: _s, reason: _r, ...step } = p;
             const change = changes.get(itemId);
@@ -289,8 +298,9 @@ export class Codex implements Adapter {
             const ok = turn.nativeTools && !benchmark && p.threadId === thread && active && p.turnId === active &&
               await turn.nativeTools.confirm(tool, nativeAction(tool, {
                 command: p.command, reason: p.reason, grantRoot: p.grantRoot, ...(change ? { changes: change } : {}),
-              }, cwd), tool === "codex.fileChange" && !change ? undefined
-                : { exact: { input: { ...step, ...(change ? { changes: change } : {}) }, cwd }, waiting: text => { note = text; } });
+              }, named || tool === "codex.fileChange" ? cwd : NO_FOLDER), tool === "codex.fileChange" && !change ? undefined
+                // A change names its files. A command runs in a folder, and only Codex knows which.
+                : { ...(change || named ? { exact: { input: { ...step, ...(change ? { changes: change } : {}) }, cwd } } : {}), waiting: text => { note = text; } });
             // Codex tells the model only that the user rejected the step. This says why, and it goes first, so that it is
             // there when Codex goes on.
             if (note && !turn.signal.aborted) {
@@ -372,9 +382,19 @@ export class Codex implements Adapter {
               ". Your effort choice is unchanged; pick another level or model.");
           // Codex requires a user-role input item: a wake is the reference text only.
           if (turn.wake) turn.inputChannel?.("text");
-          rpc(5, "turn/start", { ...codexTurnStart(thread, turn, effort.sent), environments: codexEnvironments(turn) });
+          begin = () => rpc(5, "turn/start", { ...codexTurnStart(thread, turn, effort.sent), environments: codexEnvironments(turn) });
+          // A thread keeps the instructions it started with, whatever thread/resume says, until Codex shortens it. New ones go
+          // in as one more message of the same rank.
+          if (turn.resume && turn.changed) rpc(8, "thread/inject_items", { threadId: thread, items: [{ type: "message", role: "developer",
+            content: [{ type: "input_text", text: NEW_INSTRUCTIONS + settings.developerInstructions }] }] });
+          else begin();
+        } else if (m.id === 8) {
+          // An older Codex can't do that. A new thread starts with the current ones.
+          if (m.error) return { outcome: "resume" as const };
+          begin?.();
         } else if (m.id === 5 && m.result) {
           active = m.result.turn.id;
+          turns.add(active);
           if (turn.onSteering) {
             unsubscribe = turn.onSteering(notify);
             notify(); // Catch arrivals during thread startup.
@@ -385,7 +405,20 @@ export class Codex implements Adapter {
           return { outcome: failure(m.error), ...(thread ? { session: thread } : {}) };
         } else if (m.method === "account/rateLimits/updated") {
           turn.quota(codexQuota(p.rateLimits));
+        } else if (m.method === "turn/started") {
+          turns.add(p.turn.id);
+        } else if (m.method === "thread/tokenUsage/updated") {
+          const { last, total, modelContextWindow } = p.tokenUsage, main = p.threadId === thread;
+          // The same total again is no new request: a repeated report, or a new estimate of the conversation's size.
+          const report = p.threadId + " " + total?.totalTokens, repeated = total?.totalTokens != null && reported.has(report);
+          reported.add(report);
+          if (repeated || !active || (p.turnId ? !turns.has(p.turnId) : !main)) continue;
+          for (const key of ["inputTokens", "outputTokens", "cachedInputTokens"] as const) meter[key] += last[key] ?? 0;
+          // How full the conversation is: the main agent's last request.
+          if (main) Object.assign(meter, { context: last.totalTokens, window: modelContextWindow ?? 0 });
+          turn.usage({ ...meter });
         } else if (p.threadId === thread && thread) {
+          if (m.method === "item/completed" && p.item?.type === "contextCompaction") turn.compacted?.();
           if (turn.nativeTools && (m.method === "item/started" || m.method === "item/completed") &&
               ["commandExecution", "fileChange", "mcpToolCall"].includes(p.item?.type)) {
             if (p.item.type === "fileChange" && Array.isArray(p.item.changes)) changes.set(p.item.id, p.item.changes);
@@ -397,20 +430,6 @@ export class Codex implements Adapter {
               if (worked) turn.nativeTools.workdir?.(worked);
             }
             if (m.method === "item/completed") steer();
-          } else if (m.method === "thread/tokenUsage/updated") {
-            // Resume replays the previous turn. Stream retries can also repeat a
-            // sample. Equal-sized requests still advance the cumulative total.
-            if (!active || (p.turnId && p.turnId !== active)) continue;
-            const { last, total, modelContextWindow } = p.tokenUsage;
-            if (total?.totalTokens != null && total.totalTokens === lastUsageTotal) continue;
-            lastUsageTotal = total?.totalTokens;
-            turn.usage({
-              inputTokens: last.inputTokens,
-              outputTokens: last.outputTokens,
-              cachedInputTokens: last.cachedInputTokens,
-              context: last.totalTokens,
-              window: modelContextWindow ?? 0,
-            });
           } else if (m.method === "item/completed" && ["agentMessage", "plan"].includes(p.item.type)) {
             turn.text(scrub(p.item.text, apiKey));
           } else if (m.method === "turn/completed" && (!active || p.turn.id === active)) {
@@ -424,7 +443,7 @@ export class Codex implements Adapter {
       // Its home was deleted in Settings after selection picked it (task 343), so Codex could not start: next account.
       if (!active && !isTeamAccount(turn.account) && !isSubscriptionAccount(turn.account) && !existsSync(home) && !this.store.has(turn.account.name))
         return { outcome: "auth" as const };
-      throw new Error("Codex disconnected without a completed turn");
+      throw cutOff("Codex", await io.ended());
     } finally {
       unsubscribe?.();
       await io.close();
